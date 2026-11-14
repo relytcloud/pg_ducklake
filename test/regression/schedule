@@ -76,6 +76,7 @@ test: volatile_buffer
 test: volatile_buffer_dml
 test: volatile_buffer_merge
 test: array_params
+test: prepare
 
 test: ducklake/add_files/add_file_epoch_partitioned
 test: ducklake/add_files/add_file_repeated_bucket
