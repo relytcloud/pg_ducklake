@@ -14,3 +14,35 @@ SELECT * FROM col_store_table ORDER BY id DESC LIMIT 3;
 
 DROP TABLE row_store_table;
 DROP TABLE col_store_table;
+-- CREATE TABLE AS EXECUTE has no SELECT to create and fill a DuckLake table from
+CREATE TABLE ctas_exec_source (a int, b text);
+INSERT INTO ctas_exec_source VALUES (1, 'one'), (2, 'two');
+PREPARE ctas_exec_stmt AS SELECT * FROM ctas_exec_source;
+CREATE TABLE ctas_exec_target USING ducklake AS EXECUTE ctas_exec_stmt;
+ERROR:  CREATE TABLE ... AS EXECUTE is not supported for DuckLake tables
+HINT:  Use CREATE TABLE ... AS SELECT instead.
+SELECT count(*) FROM pg_class WHERE relname = 'ctas_exec_target';
+ count 
+-------
+     0
+(1 row)
+
+-- CREATE TABLE AS SELECT and a heap table from EXECUTE still work
+CREATE TABLE ctas_exec_target USING ducklake AS SELECT * FROM ctas_exec_source;
+SELECT * FROM ctas_exec_target ORDER BY a;
+ a |  b  
+---+-----
+ 1 | one
+ 2 | two
+(2 rows)
+
+CREATE TABLE ctas_exec_heap AS EXECUTE ctas_exec_stmt;
+SELECT * FROM ctas_exec_heap ORDER BY a;
+ a |  b  
+---+-----
+ 1 | one
+ 2 | two
+(2 rows)
+
+DEALLOCATE ctas_exec_stmt;
+DROP TABLE ctas_exec_source, ctas_exec_target, ctas_exec_heap;

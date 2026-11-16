@@ -907,6 +907,13 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 				if (!IsA(cstmt->query, Query))
 					elog(ERROR, "expected analyzed Query in DuckLake CTAS");
 				preserved_ctas_query = castNode(Query, cstmt->query);
+				/* The table is created and filled from the SELECT, which EXECUTE hides in a utility Query. */
+				if (preserved_ctas_query->commandType == CMD_UTILITY &&
+				    IsA(preserved_ctas_query->utilityStmt, ExecuteStmt)) {
+					ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					                errmsg("CREATE TABLE ... AS EXECUTE is not supported for DuckLake tables"),
+					                errhint("Use CREATE TABLE ... AS SELECT instead.")));
+				}
 				ctas_query_copy = (Node *)copyObjectImpl(preserved_ctas_query);
 			}
 
