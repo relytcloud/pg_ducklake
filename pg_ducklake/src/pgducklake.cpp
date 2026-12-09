@@ -107,13 +107,14 @@ DECLARE_PG_FUNCTION(ducklake_initialize) {
 }
 
 /*
- * ducklake_migrate_catalog() -- run by the extension upgrade script. Migrates a
- * DuckLake catalog in the 1.0 format to the latest format; a no-op otherwise.
+ * ducklake_upgrade_ducklake_1_0_to_1_1() -- run by the extension upgrade script. Migrates a
+ * DuckLake catalog in the 1.0 format to format 1.1; a no-op otherwise.
  */
-DECLARE_PG_FUNCTION(ducklake_migrate_catalog) {
+DECLARE_PG_FUNCTION(ducklake_upgrade_ducklake_1_0_to_1_1) {
 	if (!creating_extension) {
-		ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-		                errmsg("ducklake._migrate_catalog() can only be called during ALTER EXTENSION UPDATE")));
+		ereport(ERROR,
+		        (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+		         errmsg("ducklake._upgrade_ducklake_1_0_to_1_1() can only be called during ALTER EXTENSION UPDATE")));
 	}
 
 	SPI_connect();

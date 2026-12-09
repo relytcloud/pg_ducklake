@@ -61,7 +61,7 @@ ducklake_attach_catalog(bool migrate) {
 	    "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " PGDUCKLAKE_DUCKDB_CATALOG
 	    "(METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG;
 	if (migrate) {
-		query += ", AUTOMATIC_MIGRATION true";
+		query += ", DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION true";
 	} else if (creating_extension) {
 		/* First-time init: pass DATA_PATH so DuckLake stores it in catalog metadata. */
 		auto data_path = duckdb::StringUtil::Format("%s/pg_ducklake", DataDir);
