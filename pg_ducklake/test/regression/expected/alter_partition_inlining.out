@@ -42,11 +42,11 @@ FROM ducklake.ducklake_inlined_data_tables idt
 JOIN ducklake.ducklake_table dt USING (table_id)
 WHERE dt.table_name = 'api_part' AND dt.end_snapshot IS NULL
 \gset
-SELECT row_id, a, b FROM ducklake.:"seed_inlined" ORDER BY row_id;
- row_id | a | b 
---------+---+---
-      0 | 1 | 1
-      1 | 2 | 2
+SELECT _ducklake_row_id, a, b FROM ducklake.:"seed_inlined" ORDER BY _ducklake_row_id;
+ _ducklake_row_id | a | b 
+------------------+---+---
+                0 | 1 | 1
+                1 | 2 | 2
 (2 rows)
 
 CALL ducklake.set_partition('api_part'::regclass, 'a');      -- bumps schema_version
@@ -98,18 +98,18 @@ WHERE dt.table_name = 'api_part' AND dt.end_snapshot IS NULL
 ORDER BY idt.schema_version DESC LIMIT 1
 \gset
 -- Old (seed-sv) heap table: still holds the pre-ALTER rows, no new row here.
-SELECT 'old' AS which, row_id, a, b FROM ducklake.:"old_inlined" ORDER BY row_id;
- which | row_id | a | b 
--------+--------+---+---
- old   |      0 | 1 | 1
- old   |      1 | 2 | 2
+SELECT 'old' AS which, _ducklake_row_id, a, b FROM ducklake.:"old_inlined" ORDER BY _ducklake_row_id;
+ which | _ducklake_row_id | a | b 
+-------+------------------+---+---
+ old   |                0 | 1 | 1
+ old   |                1 | 2 | 2
 (2 rows)
 
 -- New (bumped-sv) heap table: receives the post-ALTER row only.
-SELECT 'new' AS which, row_id, a, b FROM ducklake.:"new_inlined" ORDER BY row_id;
- which | row_id | a | b 
--------+--------+---+---
- new   |      2 | 3 | 3
+SELECT 'new' AS which, _ducklake_row_id, a, b FROM ducklake.:"new_inlined" ORDER BY _ducklake_row_id;
+ which | _ducklake_row_id | a | b 
+-------+------------------+---+---
+ new   |                2 | 3 | 3
 (1 row)
 
 DROP TABLE api_part;

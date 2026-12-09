@@ -209,19 +209,19 @@ DuckDBManager::OnPostInit(duckdb::ClientContext &context) {
 	duckdb::OptimizerExtension::Register(dbconfig, UnsupportedTypeOptimizer::GetOptimizerExtension());
 
 	auto &extension_manager = database->instance->GetExtensionManager();
-	auto extension_active_load = extension_manager.BeginLoad("pgduckdb");
+	auto extension_active_load = extension_manager.BeginLoad(duckdb::ExtensionLoadOptions("pgduckdb"));
 	D_ASSERT(extension_active_load);
 	duckdb::ExtensionInstallInfo extension_install_info;
 	extension_active_load->FinishLoad(extension_install_info);
 
 	QueryOrThrow(context, "SET default_collation =" +
-	                                duckdb::KeywordHelper::WriteQuoted(duckdb_default_collation));
+	                                duckdb::KeywordHelper::WriteQuotedAndEscaped(duckdb_default_collation, '\''));
 	QueryOrThrow(context, "ATTACH DATABASE ':memory:' AS pg_temp;");
 
 	if (IsMotherDuckEnabled()) {
 		auto timeout = FindMotherDuckBackgroundCatalogRefreshInactivityTimeout();
 		if (timeout != nullptr) {
-			auto quoted_timeout = duckdb::KeywordHelper::WriteQuoted(timeout);
+			auto quoted_timeout = duckdb::KeywordHelper::WriteQuotedAndEscaped(timeout, '\'');
 			QueryOrThrow(context,
 			                   "SET motherduck_background_catalog_refresh_inactivity_timeout=" + quoted_timeout);
 		}
@@ -246,7 +246,7 @@ DuckDBManager::OnPostInit(duckdb::ClientContext &context) {
 		for (auto &dir : duckdb::StringUtil::Split(duckdb_allowed_directories, ',')) {
 			duckdb::StringUtil::Trim(dir);
 			if (!dir.empty()) {
-				dirs.push_back(duckdb::KeywordHelper::WriteQuoted(dir));
+				dirs.push_back(duckdb::KeywordHelper::WriteQuotedAndEscaped(dir, '\''));
 			}
 		}
 		if (!dirs.empty()) {
@@ -265,12 +265,12 @@ DuckDBManager::RefreshConnectionState(duckdb::ClientContext &context) {
 	std::string disabled_filesystems = DisabledFileSystems();
 	if (disabled_filesystems != "") {
 		QueryOrThrow(context,
-		                   "SET disabled_filesystems=" + duckdb::KeywordHelper::WriteQuoted(disabled_filesystems));
+		                   "SET disabled_filesystems=" + duckdb::KeywordHelper::WriteQuotedAndEscaped(disabled_filesystems, '\''));
 	}
 
 	if (strlen(duckdb_azure_transport_option_type) > 0) {
 		QueryOrThrow(context, "SET azure_transport_option_type=" +
-		                                duckdb::KeywordHelper::WriteQuoted(duckdb_azure_transport_option_type));
+		                                duckdb::KeywordHelper::WriteQuotedAndEscaped(duckdb_azure_transport_option_type, '\''));
 	}
 
 	const auto extensions_table_last_seq = GetSeqLastValue("extensions_table_seq");

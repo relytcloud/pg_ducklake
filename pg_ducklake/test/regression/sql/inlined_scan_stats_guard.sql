@@ -135,8 +135,8 @@ ALTER TABLE issg_half ALTER COLUMN d TYPE TIMESTAMP;
 INSERT INTO issg_half VALUES ('2025-01-01 00:00:00');
 COMMIT;
 
--- Half populated: min set, max NULL.
-SELECT min_value, max_value AS half
+-- The retype drops the table-level bounds: no row means unknown.
+SELECT min_value, max_value AS unknown
 FROM ducklake.ducklake_table_column_stats
 WHERE table_id = (SELECT table_id FROM ducklake.ducklake_table WHERE table_name = 'issg_half');
 
@@ -145,8 +145,8 @@ WHERE table_id = (SELECT table_id FROM ducklake.ducklake_table WHERE table_name 
 SET ducklake.enable_direct_insert = true;
 INSERT INTO issg_half VALUES ('2026-06-01 00:00:00');
 
--- max must still be NULL. min is untouched: the batch is above it.
-SELECT min_value, max_value AS still_null
+-- The bounds must stay unknown.
+SELECT min_value, max_value AS still_unknown
 FROM ducklake.ducklake_table_column_stats
 WHERE table_id = (SELECT table_id FROM ducklake.ducklake_table WHERE table_name = 'issg_half');
 

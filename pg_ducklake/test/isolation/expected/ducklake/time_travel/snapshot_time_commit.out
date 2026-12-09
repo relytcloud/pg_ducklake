@@ -1,0 +1,50 @@
+Parsed test spec with 2 sessions
+
+starting permutation: w_begin w_insert r_mark r_read r_wait w_commit r_snapshot_time r_at_mark r_changes
+step w_begin: BEGIN;
+step w_insert: INSERT INTO upstream_iso_snapshot_time VALUES (1);
+step r_mark: 
+  INSERT INTO upstream_iso_snapshot_time_mark
+    SELECT clock_timestamp() FROM pg_sleep(0.05);
+
+step r_read: SELECT i FROM upstream_iso_snapshot_time ORDER BY i;
+i
+-
+0
+(1 row)
+
+step r_wait: SELECT pg_sleep(0.05) IS NOT NULL AS waited;
+waited
+------
+t     
+(1 row)
+
+step w_commit: COMMIT;
+step r_snapshot_time: 
+  SELECT max(snapshot_time) > (SELECT tmid FROM upstream_iso_snapshot_time_mark)
+           AS committed_after_mark
+    FROM ducklake.ducklake_snapshot;
+
+committed_after_mark
+--------------------
+t                   
+(1 row)
+
+step r_at_mark: 
+  SELECT upstream_iso_snapshot_time_at(tmid) AS rows_at_mark
+    FROM upstream_iso_snapshot_time_mark;
+
+rows_at_mark
+------------
+           0
+(1 row)
+
+step r_changes: 
+  SELECT upstream_iso_snapshot_time_changes(tmid) AS changes_since_mark
+    FROM upstream_iso_snapshot_time_mark;
+
+changes_since_mark
+------------------
+                 1
+(1 row)
+

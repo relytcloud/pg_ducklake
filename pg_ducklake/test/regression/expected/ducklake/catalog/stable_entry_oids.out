@@ -1,0 +1,110 @@
+-- Upstream: test/sql/catalog/stable_entry_oids.test
+-- Skip: DuckLake views and macros have no PostgreSQL DDL; schema and table oids are ported.
+-- Schemas and tables keep their DuckDB catalog oid across catalog changes.
+CREATE SCHEMA upstream_stable_oids;
+CREATE TABLE upstream_stable_oids.t (i integer) USING ducklake;
+SELECT ducklake.raw_query($$
+  SET VARIABLE upstream_schema_oid = (SELECT oid FROM duckdb_schemas()
+    WHERE database_name = 'pgducklake' AND schema_name = 'upstream_stable_oids')
+$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT ducklake.raw_query($$
+  SET VARIABLE upstream_table_oid = (SELECT table_oid FROM duckdb_tables()
+    WHERE database_name = 'pgducklake' AND schema_name = 'upstream_stable_oids')
+$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT * FROM ducklake.query($$
+  SELECT getvariable('upstream_schema_oid') IS NOT NULL AS has_schema_oid,
+         getvariable('upstream_table_oid') IS NOT NULL AS has_table_oid
+$$);
+ has_schema_oid | has_table_oid 
+----------------+---------------
+ t              | t
+(1 row)
+
+CREATE SCHEMA upstream_stable_oids_other;
+CREATE TABLE upstream_stable_oids_other.t (i integer) USING ducklake;
+ALTER TABLE upstream_stable_oids.t ADD COLUMN j integer;
+ALTER TABLE upstream_stable_oids.t RENAME TO t2;
+SELECT * FROM ducklake.query($$
+  SELECT (SELECT oid FROM duckdb_schemas() WHERE database_name = 'pgducklake' AND schema_name = 'upstream_stable_oids')
+           = getvariable('upstream_schema_oid') AS same_schema_oid,
+         (SELECT table_oid FROM duckdb_tables() WHERE database_name = 'pgducklake' AND schema_name = 'upstream_stable_oids'
+           AND table_name = 't2') = getvariable('upstream_table_oid') AS same_table_oid
+$$);
+ same_schema_oid | same_table_oid 
+-----------------+----------------
+ t               | t
+(1 row)
+
+-- also within the transaction that alters the table
+BEGIN;
+ALTER TABLE upstream_stable_oids.t2 ADD COLUMN k integer;
+SELECT * FROM ducklake.query($$
+  SELECT (SELECT table_oid FROM duckdb_tables() WHERE database_name = 'pgducklake' AND schema_name = 'upstream_stable_oids'
+           AND table_name = 't2') = getvariable('upstream_table_oid') AS same_table_oid
+$$);
+ same_table_oid 
+----------------
+ t
+(1 row)
+
+COMMIT;
+-- entries created in a transaction keep their oid when it commits
+BEGIN;
+CREATE SCHEMA upstream_stable_oids_s2;
+CREATE TABLE upstream_stable_oids_s2.t (i integer) USING ducklake;
+SELECT ducklake.raw_query($$
+  SET VARIABLE upstream_created_oids = [
+    (SELECT oid FROM duckdb_schemas() WHERE database_name = 'pgducklake' AND schema_name = 'upstream_stable_oids_s2'),
+    (SELECT table_oid FROM duckdb_tables() WHERE database_name = 'pgducklake' AND schema_name = 'upstream_stable_oids_s2')]
+$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+COMMIT;
+SELECT * FROM ducklake.query($$
+  SELECT [(SELECT oid FROM duckdb_schemas() WHERE database_name = 'pgducklake' AND schema_name = 'upstream_stable_oids_s2'),
+          (SELECT table_oid FROM duckdb_tables() WHERE database_name = 'pgducklake' AND schema_name = 'upstream_stable_oids_s2')]
+           = getvariable('upstream_created_oids') AS same_oids,
+         len(list_filter(getvariable('upstream_created_oids'), lambda x: x IS NOT NULL)) AS created
+$$);
+ same_oids | created 
+-----------+---------
+ t         |       2
+(1 row)
+
+SELECT ducklake.raw_query($$ RESET VARIABLE upstream_schema_oid $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT ducklake.raw_query($$ RESET VARIABLE upstream_table_oid $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT ducklake.raw_query($$ RESET VARIABLE upstream_created_oids $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+DROP SCHEMA upstream_stable_oids CASCADE;
+NOTICE:  drop cascades to table upstream_stable_oids.t2
+DROP SCHEMA upstream_stable_oids_other CASCADE;
+NOTICE:  drop cascades to table upstream_stable_oids_other.t
+DROP SCHEMA upstream_stable_oids_s2 CASCADE;
+NOTICE:  drop cascades to table upstream_stable_oids_s2.t

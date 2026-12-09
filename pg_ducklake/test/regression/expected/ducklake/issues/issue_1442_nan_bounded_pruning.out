@@ -1,0 +1,158 @@
+-- Upstream: test/sql/issues/issue_1442_nan_bounded_pruning.test
+-- Float filters that no NaN satisfies prune files whether or not they hold NaN.
+CALL ducklake.set_option('data_inlining_row_limit', 0);
+-- Runs twice: the first EXPLAIN ANALYZE of a session is not analyzed.
+CREATE FUNCTION upstream_issue_1442_files_read(q text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE line text; plan text;
+BEGIN
+  FOR i IN 1..2 LOOP
+    plan := '';
+    FOR line IN EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ' || q LOOP
+      plan := plan || line || E'\n';
+    END LOOP;
+  END LOOP;
+  RETURN substring(plan from 'Total Files Read: \d+');
+END $$;
+CREATE TABLE upstream_issue_1442_t (x double precision) USING ducklake;
+SELECT ducklake.raw_query($$
+    COPY (SELECT range::DOUBLE AS x FROM range(0, 10)) TO '/tmp/pg_ducklake_testdata/upstream_issue_1442_f0.parquet'
+$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT ducklake.raw_query($$
+    COPY (SELECT range::DOUBLE AS x FROM range(10, 20)) TO '/tmp/pg_ducklake_testdata/upstream_issue_1442_f1.parquet'
+$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT ducklake.raw_query($$
+    COPY (SELECT range::DOUBLE AS x FROM range(20, 30)) TO '/tmp/pg_ducklake_testdata/upstream_issue_1442_f2.parquet'
+$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT ducklake.raw_query($$
+    CALL ducklake_add_data_files('pgducklake', 'upstream_issue_1442_t',
+        '/tmp/pg_ducklake_testdata/upstream_issue_1442_f[012].parquet', schema => 'public')
+$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+-- The NaN status of added files is unknown, but the upper bound excludes NaN.
+SELECT upstream_issue_1442_files_read('SELECT count(*) FROM upstream_issue_1442_t WHERE x BETWEEN 12 AND 14');
+ upstream_issue_1442_files_read 
+--------------------------------
+ Total Files Read: 1
+(1 row)
+
+SELECT count(*) FROM upstream_issue_1442_t WHERE x BETWEEN 12 AND 14;
+ count 
+-------
+     3
+(1 row)
+
+-- A NaN would match, so files with unknown NaN status are kept.
+SELECT upstream_issue_1442_files_read('SELECT count(*) FROM upstream_issue_1442_t WHERE x >= 22');
+ upstream_issue_1442_files_read 
+--------------------------------
+ Total Files Read: 3
+(1 row)
+
+-- A file of NULLs holds no NaN either.
+SELECT ducklake.raw_query($$
+    COPY (SELECT NULL::DOUBLE AS x) TO '/tmp/pg_ducklake_testdata/upstream_issue_1442_null.parquet'
+$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT ducklake.raw_query($$
+    CALL ducklake_add_data_files('pgducklake', 'upstream_issue_1442_t',
+        '/tmp/pg_ducklake_testdata/upstream_issue_1442_null.parquet', schema => 'public')
+$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT upstream_issue_1442_files_read('SELECT count(*) FROM upstream_issue_1442_t WHERE x IS NOT NULL');
+ upstream_issue_1442_files_read 
+--------------------------------
+ Total Files Read: 3
+(1 row)
+
+SELECT count(*) FROM upstream_issue_1442_t WHERE x IS NOT NULL;
+ count 
+-------
+    30
+(1 row)
+
+CREATE TABLE upstream_issue_1442_double (x double precision) USING ducklake;
+INSERT INTO upstream_issue_1442_double VALUES (1), (2), ('NaN');
+INSERT INTO upstream_issue_1442_double VALUES (10), (11);
+-- The first file holds NaN, but no NaN satisfies the filter.
+SELECT upstream_issue_1442_files_read('SELECT count(*) FROM upstream_issue_1442_double WHERE x > 5 AND x <= 15');
+ upstream_issue_1442_files_read 
+--------------------------------
+ Total Files Read: 1
+(1 row)
+
+SELECT count(*) FROM upstream_issue_1442_double WHERE x > 5 AND x <= 15;
+ count 
+-------
+     2
+(1 row)
+
+SELECT count(*) FROM upstream_issue_1442_double WHERE x > 5;
+ count 
+-------
+     3
+(1 row)
+
+SELECT count(*) FROM upstream_issue_1442_double WHERE x = 'NaN'::double precision;
+ count 
+-------
+     1
+(1 row)
+
+CREATE TABLE upstream_issue_1442_real (x real) USING ducklake;
+INSERT INTO upstream_issue_1442_real VALUES (1), (2), ('NaN');
+INSERT INTO upstream_issue_1442_real VALUES (10), (11);
+SELECT upstream_issue_1442_files_read('SELECT count(*) FROM upstream_issue_1442_real WHERE x > 5::real AND x <= 15::real');
+ upstream_issue_1442_files_read 
+--------------------------------
+ Total Files Read: 1
+(1 row)
+
+SELECT count(*) FROM upstream_issue_1442_real WHERE x > 5::real AND x <= 15::real;
+ count 
+-------
+     2
+(1 row)
+
+SELECT count(*) FROM upstream_issue_1442_real WHERE x > 5::real;
+ count 
+-------
+     3
+(1 row)
+
+SELECT count(*) FROM upstream_issue_1442_real WHERE x = 'NaN'::real;
+ count 
+-------
+     1
+(1 row)
+
+DROP FUNCTION upstream_issue_1442_files_read;
+DROP TABLE upstream_issue_1442_t;
+DROP TABLE upstream_issue_1442_double;
+DROP TABLE upstream_issue_1442_real;

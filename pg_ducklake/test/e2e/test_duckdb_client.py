@@ -334,9 +334,9 @@ async def test_native_copy_loses_snapshot_claim_without_replay(local_lake, pg):
     )
     owned = await pg.fetch(
         f"SELECT convert_from(writer, 'UTF8') AS writer, count(*) AS rows, "
-        f"min(row_id) AS min_row_id, max(row_id) AS max_row_id, "
-        f"min(begin_snapshot) AS begin_snapshot, "
-        f"count(DISTINCT begin_snapshot) AS snapshot_count, "
+        f"min(_ducklake_row_id) AS min_row_id, max(_ducklake_row_id) AS max_row_id, "
+        f"min(_ducklake_begin_snapshot) AS begin_snapshot, "
+        f"count(DISTINCT _ducklake_begin_snapshot) AS snapshot_count, "
         f"count(DISTINCT xmin::text) AS owner_count "
         f"FROM ducklake.{inlined_table} GROUP BY writer ORDER BY writer"
     )
@@ -529,8 +529,8 @@ async def test_native_reservation_queue_orders_and_avoids_retags(local_lake, pg)
     assert [
         tuple(row)
         for row in await pg.fetch(
-            f"SELECT row_id, id, convert_from(writer, 'UTF8') "
-            f"FROM ducklake.{inlined_table} ORDER BY row_id"
+            f"SELECT _ducklake_row_id, id, convert_from(writer, 'UTF8') "
+            f"FROM ducklake.{inlined_table} ORDER BY _ducklake_row_id"
         )
     ] == [
         (0, 1, "head"),
@@ -636,7 +636,7 @@ async def test_native_reservation_queue_recovers_missing_head(
     assert [
         tuple(row)
         for row in await pg.fetch(
-            f"SELECT row_id, id FROM ducklake.{inlined_table} ORDER BY row_id"
+            f"SELECT _ducklake_row_id, id FROM ducklake.{inlined_table} ORDER BY _ducklake_row_id"
         )
     ] == [(0, 3), (1, 4)]
     stats = dict(

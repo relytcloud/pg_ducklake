@@ -165,7 +165,7 @@ ERROR:  ducklake_fdw: cannot read table "public"."no_such_table": Catalog Error:
 Did you mean "fdw_source"?
 
 LINE 1: SELECT * FROM "fdw_db_regression".public.no_such_table LIMIT 0
-                      ^
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 -- Cleanup
 DROP FOREIGN TABLE fdw_t2;
 DROP FOREIGN TABLE fdw_t;

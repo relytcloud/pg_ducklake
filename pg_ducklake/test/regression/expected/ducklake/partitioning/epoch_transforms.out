@@ -1,0 +1,281 @@
+-- Upstream: test/sql/partitioning/epoch_transforms.test
+-- Iceberg-style epoch_year/epoch_month/epoch_day/epoch_hour partition transforms.
+-- The TIMESTAMP_NS table is omitted: PostgreSQL has no nanosecond timestamp type.
+SET datestyle TO ISO;
+CALL ducklake.set_option('data_inlining_row_limit', 0);
+CREATE TABLE upstream_epoch_tbl (id integer, ts timestamp, v text) USING ducklake;
+CALL ducklake.set_partition('upstream_epoch_tbl'::regclass, 'epoch_year(ts)', 'epoch_month(ts)');
+INSERT INTO upstream_epoch_tbl
+SELECT i, TIMESTAMP '2020-01-01' + i * interval '1 hour', 'str_' || i FROM generate_series(0, 9999) AS g(i);
+SELECT table_id AS tid FROM ducklake.ducklake_table
+WHERE table_name = 'upstream_epoch_tbl' AND end_snapshot IS NULL \gset
+-- epoch ordinals: 2020 = 50 years since 1970, 2020-01 = 600 months since 1970-01
+SELECT extract(year FROM ts)::integer - 1970 AS epoch_year, count(*) FROM upstream_epoch_tbl GROUP BY 1 ORDER BY 1;
+ epoch_year | count 
+------------+-------
+         50 |  8784
+         51 |  1216
+(2 rows)
+
+SELECT transform FROM ducklake.ducklake_partition_column WHERE table_id = :tid ORDER BY partition_key_index;
+  transform  
+-------------
+ epoch_year
+ epoch_month
+(2 rows)
+
+SELECT partition_key_index, min(partition_value::bigint), max(partition_value::bigint)
+FROM ducklake.ducklake_file_partition_value WHERE table_id = :tid GROUP BY 1 ORDER BY 1;
+ partition_key_index | min | max 
+---------------------+-----+-----
+                   0 |  50 |  51
+                   1 | 600 | 613
+(2 rows)
+
+SELECT DISTINCT substring(path from 'epoch_year=(-?[0-9]+)/')::integer AS epoch_year_part,
+       substring(path from 'epoch_month=(-?[0-9]+)/')::integer AS epoch_month_part
+FROM ducklake.ducklake_data_file WHERE table_id = :tid ORDER BY 1, 2;
+ epoch_year_part | epoch_month_part 
+-----------------+------------------
+              50 |              600
+              50 |              601
+              50 |              602
+              50 |              603
+              50 |              604
+              50 |              605
+              50 |              606
+              50 |              607
+              50 |              608
+              50 |              609
+              50 |              610
+              50 |              611
+              51 |              612
+              51 |              613
+(14 rows)
+
+SELECT count(*) FROM upstream_epoch_tbl WHERE ts >= TIMESTAMP '2021-01-01';
+ count 
+-------
+  1216
+(1 row)
+
+SELECT count(*) FROM upstream_epoch_tbl WHERE ts < TIMESTAMP '2020-02-01';
+ count 
+-------
+   744
+(1 row)
+
+-- compaction merges files within epoch partitions and rebuilds the hive paths
+INSERT INTO upstream_epoch_tbl
+SELECT i, TIMESTAMP '2020-01-01' + i * interval '1 hour', 'str_' || i FROM generate_series(0, 9999) AS g(i);
+SELECT count(*) AS merges, sum(r['files_processed']::bigint) AS files_processed, sum(r['files_created']::bigint) AS files_created
+FROM ducklake.merge_adjacent_files('upstream_epoch_tbl'::regclass) r;
+ merges | files_processed | files_created 
+--------+-----------------+---------------
+     14 |              28 |            14
+(1 row)
+
+SELECT extract(year FROM ts)::integer - 1970 AS epoch_year, count(*) FROM upstream_epoch_tbl GROUP BY 1 ORDER BY 1;
+ epoch_year | count 
+------------+-------
+         50 | 17568
+         51 |  2432
+(2 rows)
+
+SELECT count(*) FROM ducklake.ducklake_data_file WHERE table_id = :tid AND end_snapshot IS NULL;
+ count 
+-------
+    14
+(1 row)
+
+SELECT DISTINCT substring(path from 'epoch_year=(-?[0-9]+)/')::integer AS epoch_year_part,
+       substring(path from 'epoch_month=(-?[0-9]+)/')::integer AS epoch_month_part
+FROM ducklake.ducklake_data_file WHERE table_id = :tid AND end_snapshot IS NULL ORDER BY 1, 2;
+ epoch_year_part | epoch_month_part 
+-----------------+------------------
+              50 |              600
+              50 |              601
+              50 |              602
+              50 |              603
+              50 |              604
+              50 |              605
+              50 |              606
+              50 |              607
+              50 |              608
+              50 |              609
+              50 |              610
+              50 |              611
+              51 |              612
+              51 |              613
+(14 rows)
+
+-- epoch_day() on DATE, including pre-1970 dates (negative ordinals) and NULL
+CREATE TABLE upstream_epoch_days (id integer, dt date) USING ducklake;
+CALL ducklake.set_partition('upstream_epoch_days'::regclass, 'epoch_day(dt)');
+INSERT INTO upstream_epoch_days VALUES
+ (1, DATE '1969-01-15'), (2, DATE '1969-12-31'), (3, DATE '1970-01-01'), (4, DATE '2020-01-01'), (5, NULL);
+SELECT id, dt FROM upstream_epoch_days ORDER BY id;
+ id |     dt     
+----+------------
+  1 | 1969-01-15
+  2 | 1969-12-31
+  3 | 1970-01-01
+  4 | 2020-01-01
+  5 | 
+(5 rows)
+
+SELECT pv.partition_value FROM ducklake.ducklake_file_partition_value pv JOIN ducklake.ducklake_table t USING (table_id)
+WHERE t.table_name = 'upstream_epoch_days' AND t.end_snapshot IS NULL ORDER BY pv.partition_value::bigint;
+ partition_value 
+-----------------
+ -351
+ -1
+ 0
+ 18262
+ 
+(5 rows)
+
+SELECT substring(f.path from 'epoch_day=([^/]+)/') AS epoch_day_part
+FROM ducklake.ducklake_data_file f JOIN ducklake.ducklake_table t USING (table_id)
+WHERE t.table_name = 'upstream_epoch_days' AND t.end_snapshot IS NULL ORDER BY 1;
+       epoch_day_part       
+----------------------------
+ -1
+ -351
+ 0
+ 18262
+ __HIVE_DEFAULT_PARTITION__
+(5 rows)
+
+SELECT count(*) FROM upstream_epoch_days WHERE dt < DATE '1970-01-01';
+ count 
+-------
+     2
+(1 row)
+
+-- epoch_hour() on TIMESTAMP, floored for pre-epoch values
+CREATE TABLE upstream_epoch_hours (id integer, ts timestamp) USING ducklake;
+CALL ducklake.set_partition('upstream_epoch_hours'::regclass, 'epoch_hour(ts)');
+INSERT INTO upstream_epoch_hours VALUES
+ (1, TIMESTAMP '1969-12-31 23:30:00'), (2, TIMESTAMP '1970-01-01 00:30:00'), (3, TIMESTAMP '2017-11-16 22:31:08');
+SELECT pv.partition_value FROM ducklake.ducklake_file_partition_value pv JOIN ducklake.ducklake_table t USING (table_id)
+WHERE t.table_name = 'upstream_epoch_hours' AND t.end_snapshot IS NULL ORDER BY pv.partition_value::bigint;
+ partition_value 
+-----------------
+ -1
+ 0
+ 419686
+(3 rows)
+
+SELECT id, ts FROM upstream_epoch_hours ORDER BY id;
+ id |         ts          
+----+---------------------
+  1 | 1969-12-31 23:30:00
+  2 | 1970-01-01 00:30:00
+  3 | 2017-11-16 22:31:08
+(3 rows)
+
+-- calendar and epoch transforms can be mixed
+CREATE TABLE upstream_epoch_mixed (id integer, ts timestamp) USING ducklake;
+CALL ducklake.set_partition('upstream_epoch_mixed'::regclass, 'year(ts)', 'epoch_month(ts)');
+INSERT INTO upstream_epoch_mixed VALUES (1, TIMESTAMP '2020-01-15 10:00:00'), (2, TIMESTAMP '2021-02-15 10:00:00');
+SELECT pc.transform FROM ducklake.ducklake_partition_column pc JOIN ducklake.ducklake_table t USING (table_id)
+WHERE t.table_name = 'upstream_epoch_mixed' AND t.end_snapshot IS NULL ORDER BY pc.partition_key_index;
+  transform  
+-------------
+ year
+ epoch_month
+(2 rows)
+
+SELECT count(*) FROM ducklake.ducklake_data_file f JOIN ducklake.ducklake_table t USING (table_id)
+WHERE t.table_name = 'upstream_epoch_mixed' AND t.end_snapshot IS NULL AND f.path ~ '(^|/)year=2020/' AND f.path LIKE '%epoch_month=600/%';
+ count 
+-------
+     1
+(1 row)
+
+-- the transform key name does not conflict with a column named epoch_year
+CREATE TABLE upstream_epoch_conflict (ts timestamp, epoch_year integer) USING ducklake;
+CALL ducklake.set_partition('upstream_epoch_conflict'::regclass, 'epoch_year(ts)', 'epoch_year');
+INSERT INTO upstream_epoch_conflict VALUES (TIMESTAMP '2020-06-01', 7);
+SELECT ts, epoch_year FROM upstream_epoch_conflict;
+         ts          | epoch_year 
+---------------------+------------
+ 2020-06-01 00:00:00 |          7
+(1 row)
+
+SELECT count(*) FROM ducklake.ducklake_data_file f JOIN ducklake.ducklake_table t USING (table_id)
+WHERE t.table_name = 'upstream_epoch_conflict' AND t.end_snapshot IS NULL AND f.path LIKE '%epoch_year=50/%'
+  AND f.path LIKE '%epoch_year_epoch_year=7/%';
+ count 
+-------
+     1
+(1 row)
+
+CALL ducklake.set_partition('upstream_epoch_tbl'::regclass, 'weeks(ts)');
+ERROR:  (PGDuckDB/ducklake_set_partition_cpp) Not implemented Error: Unsupported partition function weeks - only year, month, day, hour, epoch_year, epoch_month, epoch_day, epoch_hour, and bucket are supported
+-- partition evolution from a calendar to an epoch transform
+CREATE TABLE upstream_epoch_evo (id integer, ts timestamp) USING ducklake;
+CALL ducklake.set_partition('upstream_epoch_evo'::regclass, 'year(ts)');
+INSERT INTO upstream_epoch_evo VALUES (1, TIMESTAMP '2020-06-01');
+CALL ducklake.set_partition('upstream_epoch_evo'::regclass, 'epoch_year(ts)');
+INSERT INTO upstream_epoch_evo VALUES (2, TIMESTAMP '2021-06-01');
+SELECT id, ts FROM upstream_epoch_evo ORDER BY id;
+ id |         ts          
+----+---------------------
+  1 | 2020-06-01 00:00:00
+  2 | 2021-06-01 00:00:00
+(2 rows)
+
+SELECT pc.transform, pi.end_snapshot IS NULL AS active
+FROM ducklake.ducklake_partition_info pi
+JOIN ducklake.ducklake_partition_column pc USING (partition_id)
+JOIN ducklake.ducklake_table t ON t.table_id = pi.table_id
+WHERE t.table_name = 'upstream_epoch_evo' AND t.end_snapshot IS NULL ORDER BY pi.partition_id;
+ transform  | active 
+------------+--------
+ year       | f
+ epoch_year | t
+(2 rows)
+
+SELECT count(*) FILTER (WHERE f.path ~ '(^|/)year=2020/') AS calendar_dirs,
+       count(*) FILTER (WHERE f.path LIKE '%epoch_year=51/%') AS epoch_dirs
+FROM ducklake.ducklake_data_file f JOIN ducklake.ducklake_table t USING (table_id)
+WHERE t.table_name = 'upstream_epoch_evo' AND t.end_snapshot IS NULL;
+ calendar_dirs | epoch_dirs 
+---------------+------------
+             1 |          1
+(1 row)
+
+-- epoch transform metadata survives a fresh DuckDB instance
+CREATE TABLE upstream_epoch_reattach (dt date, v integer) USING ducklake;
+CALL ducklake.set_partition('upstream_epoch_reattach'::regclass, 'epoch_month(dt)');
+INSERT INTO upstream_epoch_reattach VALUES (DATE '2024-01-15', 1), (DATE '2024-02-10', 2), (DATE '2024-04-20', 3);
+CALL ducklake.recycle_ddb();
+SELECT dt, v FROM upstream_epoch_reattach ORDER BY v;
+     dt     | v 
+------------+---
+ 2024-01-15 | 1
+ 2024-02-10 | 2
+ 2024-04-20 | 3
+(3 rows)
+
+SELECT * FROM ducklake.get_partition('upstream_epoch_reattach'::regclass);
+ partition_key_index | column_name |  transform  
+---------------------+-------------+-------------
+                   0 | dt          | epoch_month
+(1 row)
+
+INSERT INTO upstream_epoch_reattach VALUES (DATE '2026-02-05', 4);
+SELECT pv.partition_value FROM ducklake.ducklake_file_partition_value pv JOIN ducklake.ducklake_table t USING (table_id)
+WHERE t.table_name = 'upstream_epoch_reattach' AND t.end_snapshot IS NULL ORDER BY pv.partition_value::bigint;
+ partition_value 
+-----------------
+ 648
+ 649
+ 651
+ 673
+(4 rows)
+
+DROP TABLE upstream_epoch_tbl, upstream_epoch_days, upstream_epoch_hours, upstream_epoch_mixed,
+  upstream_epoch_conflict, upstream_epoch_evo, upstream_epoch_reattach;

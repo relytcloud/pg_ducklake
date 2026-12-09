@@ -1,0 +1,57 @@
+NOTICE:  identifier "pg_regress/ducklake/transaction/failed_commit_releases_transaction" will be truncated to "pg_regress/ducklake/transaction/failed_commit_releases_transact"
+-- Upstream: test/sql/transaction/failed_commit_releases_transaction.test
+-- A failed commit releases its DuckLake transaction; later commits still work.
+CALL ducklake.set_option('data_inlining_row_limit', 0);
+CREATE TABLE upstream_failed_commit_rel (k integer, v integer) USING ducklake;
+INSERT INTO upstream_failed_commit_rel VALUES (1, 1);
+SELECT r['count']::bigint AS connections FROM ducklake.query($$ SELECT count FROM duckdb_connection_count() $$) AS r \gset
+CALL ducklake.set_option('require_commit_message', true);
+INSERT INTO upstream_failed_commit_rel VALUES (2, 2);
+ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+Commit Information for the snapshot is required but has not been provided. 
+ * Provide the information with "CALL ducklake.set_commit_message('author_name', 'commit_message'); 
+ * Set the required commit message to false with "CALL ducklake.set_option('require_commit_message', False)" '"
+INSERT INTO upstream_failed_commit_rel VALUES (2, 2);
+ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+Commit Information for the snapshot is required but has not been provided. 
+ * Provide the information with "CALL ducklake.set_commit_message('author_name', 'commit_message'); 
+ * Set the required commit message to false with "CALL ducklake.set_option('require_commit_message', False)" '"
+INSERT INTO upstream_failed_commit_rel VALUES (2, 2);
+ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+Commit Information for the snapshot is required but has not been provided. 
+ * Provide the information with "CALL ducklake.set_commit_message('author_name', 'commit_message'); 
+ * Set the required commit message to false with "CALL ducklake.set_option('require_commit_message', False)" '"
+SELECT ducklake.raw_query($$ SET immediate_transaction_mode = true $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+INSERT INTO upstream_failed_commit_rel VALUES (2, 2);
+ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+Commit Information for the snapshot is required but has not been provided. 
+ * Provide the information with "CALL ducklake.set_commit_message('author_name', 'commit_message'); 
+ * Set the required commit message to false with "CALL ducklake.set_option('require_commit_message', False)" '"
+SELECT ducklake.raw_query($$ RESET immediate_transaction_mode $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT r['count']::bigint = :connections AS connections_released
+FROM ducklake.query($$ SELECT count FROM duckdb_connection_count() $$) AS r;
+ connections_released 
+----------------------
+ t
+(1 row)
+
+CALL ducklake.set_option('require_commit_message', false);
+INSERT INTO upstream_failed_commit_rel VALUES (3, 3);
+SELECT * FROM upstream_failed_commit_rel ORDER BY k;
+ k | v 
+---+---
+ 1 | 1
+ 3 | 3
+(2 rows)
+
+DROP TABLE upstream_failed_commit_rel;

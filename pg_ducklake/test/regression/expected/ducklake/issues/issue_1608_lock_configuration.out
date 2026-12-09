@@ -1,0 +1,57 @@
+-- Upstream: test/sql/issues/issue_1608_lock_configuration.test
+-- A DuckLake keeps working after SET lock_configuration.
+CREATE TABLE upstream_issue_1608 USING ducklake AS SELECT g AS i FROM generate_series(0, 9) AS g;
+SELECT ducklake.raw_query($$ SET lock_configuration = true $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT count(*) FROM upstream_issue_1608;
+ count 
+-------
+    10
+(1 row)
+
+INSERT INTO upstream_issue_1608 VALUES (10);
+UPDATE upstream_issue_1608 SET i = i + 100 WHERE i = 0;
+DELETE FROM upstream_issue_1608 WHERE i = 1;
+BEGIN;
+INSERT INTO upstream_issue_1608 VALUES (11);
+COMMIT;
+SELECT count(*), max(i) FROM upstream_issue_1608;
+ count | max 
+-------+-----
+    11 | 100
+(1 row)
+
+SELECT ducklake.raw_query($$ CHECKPOINT pgducklake $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT count(*) FROM upstream_issue_1608;
+ count 
+-------
+    11
+(1 row)
+
+-- The metadata connection leaves the settings of the session alone.
+SELECT * FROM ducklake.query($$ SELECT current_setting('current_transaction_invalidation_policy') AS policy $$);
+     policy      
+-----------------
+ STANDARD_POLICY
+(1 row)
+
+SELECT ducklake.raw_query($$ SET threads = 2 $$);
+ERROR:  Invalid Input Error: Cannot change configuration option "threads" - the configuration has been locked
+-- A fresh DuckDB instance drops the lock.
+CALL ducklake.recycle_ddb();
+SELECT count(*) FROM upstream_issue_1608;
+ count 
+-------
+    11
+(1 row)
+
+DROP TABLE upstream_issue_1608;

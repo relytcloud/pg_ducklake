@@ -22,7 +22,7 @@ SELECT to_regclass('upstream_basic_tx') IS NULL AS creation_rolled_back;
 (1 row)
 
 CREATE TABLE upstream_basic_tx (i integer, j integer) USING ducklake;
-ERROR:  (PGDuckDB/ducklake_create_table_trigger_cpp) Binder Error: Catalog "pgducklake" does not exist!
+ERROR:  (PGDuckDB/ducklake_create_table_trigger_cpp) Catalog Error: "pgducklake" is not a catalog or schema
 BEGIN;
 INSERT INTO upstream_basic_tx VALUES (42, 84);
 ERROR:  relation "upstream_basic_tx" does not exist

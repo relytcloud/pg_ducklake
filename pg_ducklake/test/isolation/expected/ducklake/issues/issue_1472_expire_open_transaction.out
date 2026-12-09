@@ -1,0 +1,101 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1_warm s1_begin s1_count s2_insert3 s2_merge s2_other1 s2_expire s1_delete1 s1_commit s1_rollback s2_insert4 s1_begin s1_count s2_insert5 s2_merge s2_other2 s2_expire s1_delete4 s1_commit s1_rollback s2_rows s1_begin s1_count s2_create s2_insert7 s2_expire s1_create s1_commit s2_created
+step s1_warm: SELECT count(*) FROM upstream_iso_1472_other;
+count
+-----
+    0
+(1 row)
+
+step s1_begin: BEGIN;
+step s1_count: SELECT count(*) FROM upstream_iso_1472_t;
+count
+-----
+    2
+(1 row)
+
+step s2_insert3: INSERT INTO upstream_iso_1472_t VALUES (3);
+step s2_merge: SELECT count(*) AS merges FROM ducklake.merge_adjacent_files('upstream_iso_1472_t'::regclass);
+merges
+------
+     1
+(1 row)
+
+step s2_other1: INSERT INTO upstream_iso_1472_other VALUES (1);
+step s2_expire: 
+  SELECT * FROM ducklake.query('SELECT count(*) > 0 AS expired FROM ducklake_expire_snapshots(''pgducklake'', older_than => now())');
+
+expired
+-------
+t      
+(1 row)
+
+step s1_delete1: DELETE FROM upstream_iso_1472_t WHERE id = 1;
+step s1_commit: COMMIT;
+ERROR:  pg_ducklake commit hook failed to commit DuckDB: TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+Transaction conflict - attempting to delete from table - but another transaction has inserted into it
+step s1_rollback: ROLLBACK;
+step s2_insert4: INSERT INTO upstream_iso_1472_t VALUES (4);
+step s1_begin: BEGIN;
+step s1_count: SELECT count(*) FROM upstream_iso_1472_t;
+count
+-----
+    4
+(1 row)
+
+step s2_insert5: INSERT INTO upstream_iso_1472_t VALUES (5);
+step s2_merge: SELECT count(*) AS merges FROM ducklake.merge_adjacent_files('upstream_iso_1472_t'::regclass);
+merges
+------
+     1
+(1 row)
+
+step s2_other2: INSERT INTO upstream_iso_1472_other VALUES (2);
+step s2_expire: 
+  SELECT * FROM ducklake.query('SELECT count(*) > 0 AS expired FROM ducklake_expire_snapshots(''pgducklake'', older_than => now())');
+
+expired
+-------
+t      
+(1 row)
+
+step s1_delete4: DELETE FROM upstream_iso_1472_t WHERE id = 4;
+step s1_commit: COMMIT;
+ERROR:  pg_ducklake commit hook failed to commit DuckDB: TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+Transaction conflict - attempting to delete from table - but another transaction has inserted into it
+step s1_rollback: ROLLBACK;
+step s2_rows: SELECT id FROM upstream_iso_1472_t ORDER BY id;
+id
+--
+ 1
+ 2
+ 3
+ 4
+ 5
+(5 rows)
+
+step s1_begin: BEGIN;
+step s1_count: SELECT count(*) FROM upstream_iso_1472_t;
+count
+-----
+    5
+(1 row)
+
+step s2_create: CREATE TABLE upstream_iso_1472_created (i integer) USING ducklake;
+step s2_insert7: INSERT INTO upstream_iso_1472_created VALUES (7);
+step s2_expire: 
+  SELECT * FROM ducklake.query('SELECT count(*) > 0 AS expired FROM ducklake_expire_snapshots(''pgducklake'', older_than => now())');
+
+expired
+-------
+t      
+(1 row)
+
+step s1_create: CREATE TABLE upstream_iso_1472_y (s text) USING ducklake;
+step s1_commit: COMMIT;
+step s2_created: SELECT i, (SELECT count(*) FROM upstream_iso_1472_y) AS y_rows FROM upstream_iso_1472_created;
+i|y_rows
+-+------
+7|     0
+(1 row)
+

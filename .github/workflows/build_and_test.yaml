@@ -220,18 +220,18 @@ jobs:
       - *cache_pg
       - *build_pg
 
-      # CRoaring (DuckLake >= v1.5 deletion vectors) is built via vcpkg manifest mode.
+      # CRoaring (DuckLake deletion vectors) and libpq (postgres_scanner) are built via vcpkg manifest mode.
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11.1
         with:
-          vcpkgGitCommitId: 84bab45d415d22042bd0b9081aea57f362da3f35
+          vcpkgGitCommitId: 9e593bb18ea69cc5095e012465dcd675a822ed0d
 
       - name: Cache DuckDB build
         uses: actions/cache@v4
         with:
           # same key as coexist-pg_duckdb, so they share the bundle
           path: duckdb/build/
-          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('pg_ducklake/pg_ducklake_extensions.cmake') }}
+          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('pg_ducklake/pg_ducklake_extensions.cmake', 'pg_ducklake/vcpkg.json') }}
 
       - name: Build pg_ducklake
         run: make pg_ducklake/all -j$(nproc)
@@ -329,7 +329,7 @@ jobs:
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11.1
         with:
-          vcpkgGitCommitId: 84bab45d415d22042bd0b9081aea57f362da3f35
+          vcpkgGitCommitId: 9e593bb18ea69cc5095e012465dcd675a822ed0d
 
       - name: Checkout PostgreSQL ${{ env.PG_VERSION }}
         run: |
@@ -381,7 +381,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: duckdb/build/
-          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('pg_ducklake/pg_ducklake_extensions.cmake') }}
+          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('pg_ducklake/pg_ducklake_extensions.cmake', 'pg_ducklake/vcpkg.json') }}
 
       - name: Build pg_ducklake
         run: make pg_ducklake/all -j$(nproc)

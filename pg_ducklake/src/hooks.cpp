@@ -587,13 +587,13 @@ ForceDuckDBCommitOnExplicitCommit() {
 		pgducklake::DuckDBQueryOrThrow("COMMIT");
 	} catch (const std::exception &e) {
 		auto error = pgducklake::DuckDBErrorMessage(e);
-		const std::string index_prefix = " from table with index \"";
+		// Conflict messages name the object by a catalog id that is meaningless to users.
+		const std::string index_prefix = " with index \"";
 		auto index_start = error.find(index_prefix);
 		if (index_start != std::string::npos) {
-			auto index_end = error.find("\" - but", index_start + index_prefix.size());
+			auto index_end = error.find('"', index_start + index_prefix.size());
 			if (index_end != std::string::npos)
-				error.erase(index_start + std::string(" from table").size(),
-				            index_end + 1 - index_start - std::string(" from table").size());
+				error.erase(index_start, index_end + 1 - index_start);
 		}
 		ereport(ERROR, (errmsg("pg_ducklake commit hook failed to commit DuckDB: %s", error.c_str())));
 	}

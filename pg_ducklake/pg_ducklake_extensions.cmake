@@ -1,12 +1,11 @@
 duckdb_extension_load(json)
 duckdb_extension_load(icu)
 duckdb_extension_load(postgres_scanner
-    DONT_LINK
     GIT_URL https://github.com/duckdb/duckdb-postgres
-    GIT_TAG c89234f0b1985f4ee0f52f16e742a1ab2d4ae4f0
+    GIT_TAG 8b9d0bbe8de4c57fb90d9e2530f9ce39f8c4baf3
     SUBMODULES database-connector
 )
 duckdb_extension_load(ducklake
-    DONT_LINK
     SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/third_party/ducklake
 )
+duckdb_extension_statically_link(json icu)

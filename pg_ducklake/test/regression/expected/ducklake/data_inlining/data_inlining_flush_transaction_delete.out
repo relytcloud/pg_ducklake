@@ -1,0 +1,89 @@
+NOTICE:  identifier "pg_regress/ducklake/data_inlining/data_inlining_flush_transaction_delete" will be truncated to "pg_regress/ducklake/data_inlining/data_inlining_flush_transacti"
+-- Upstream: test/sql/data_inlining/data_inlining_flush_transaction_delete.test
+CALL ducklake.set_option('data_inlining_row_limit', 10);
+-- only the current version of a row updated in the transaction is skipped
+CREATE TABLE upstream_ftd_u (id integer, k integer) USING ducklake;
+INSERT INTO upstream_ftd_u VALUES (1, 1), (2, 2), (3, 3);
+SELECT max(snapshot_id) AS v2 FROM ducklake.ducklake_snapshot \gset
+UPDATE upstream_ftd_u SET k = 20 WHERE id = 1;
+SELECT max(snapshot_id) AS v3 FROM ducklake.ducklake_snapshot \gset
+DELETE FROM upstream_ftd_u WHERE id = 3;
+SELECT max(snapshot_id) AS v4 FROM ducklake.ducklake_snapshot \gset
+BEGIN;
+UPDATE upstream_ftd_u SET k = 30 WHERE id = 1;
+SELECT r['rows_flushed']::bigint AS rows_flushed FROM ducklake.flush_inlined_data('upstream_ftd_u'::regclass) AS r;
+ rows_flushed 
+--------------
+            3
+(1 row)
+
+COMMIT;
+SELECT id, k FROM upstream_ftd_u ORDER BY id;
+ id | k  
+----+----
+  1 | 30
+  2 |  2
+(2 rows)
+
+SELECT r['id']::integer AS id, r['k']::integer AS k
+FROM ducklake.time_travel('upstream_ftd_u'::regclass, :v2) AS r ORDER BY 1;
+ id | k 
+----+---
+  1 | 1
+  2 | 2
+  3 | 3
+(3 rows)
+
+-- the version that the transaction updated keeps its history
+SELECT r['id']::integer AS id, r['k']::integer AS k
+FROM ducklake.time_travel('upstream_ftd_u'::regclass, :v4) AS r ORDER BY 1;
+ id | k  
+----+----
+  1 | 20
+  2 |  2
+(2 rows)
+
+SELECT count(*) AS flushed_tables FROM ducklake.flush_inlined_data('upstream_ftd_u'::regclass);
+ flushed_tables 
+----------------
+              1
+(1 row)
+
+SELECT r['id']::integer AS id, r['k']::integer AS k
+FROM ducklake.time_travel('upstream_ftd_u'::regclass, :v3) AS r ORDER BY 1;
+ id | k  
+----+----
+  1 | 20
+  2 |  2
+  3 |  3
+(3 rows)
+
+SELECT id, k FROM upstream_ftd_u ORDER BY id;
+ id | k  
+----+----
+  1 | 30
+  2 |  2
+(2 rows)
+
+-- rows deleted in the transaction do not shift the positions of committed deletes
+CREATE TABLE upstream_ftd_s (id integer, k integer) USING ducklake;
+INSERT INTO upstream_ftd_s VALUES (1, 30), (2, 20), (3, 10);
+CALL ducklake.set_sort('upstream_ftd_s'::regclass, 'k');
+DELETE FROM upstream_ftd_s WHERE id = 1;
+BEGIN;
+DELETE FROM upstream_ftd_s WHERE id = 2;
+SELECT r['rows_flushed']::bigint AS rows_flushed FROM ducklake.flush_inlined_data('upstream_ftd_s'::regclass) AS r;
+ rows_flushed 
+--------------
+            2
+(1 row)
+
+COMMIT;
+SELECT id FROM upstream_ftd_s ORDER BY id;
+ id 
+----
+  3
+(1 row)
+
+DROP TABLE upstream_ftd_u, upstream_ftd_s;
+CALL ducklake.set_option('data_inlining_row_limit', 0);

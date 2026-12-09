@@ -1,0 +1,27 @@
+Parsed test spec with 3 sessions
+checker: NOTICE:  identifier "isolation/ducklake/delete/delete_retry_many_delete_files/checker" will be truncated to "isolation/ducklake/delete/delete_retry_many_delete_files/checke"
+
+starting permutation: s1_before s1_begin s1_delete s2_insert s1_commit check_deletions check_before check_now
+step s1_before: INSERT INTO upstream_iso_delete_retry_snap SELECT 'before', max(snapshot_id) FROM ducklake.ducklake_snapshot;
+step s1_begin: BEGIN;
+step s1_delete: DELETE FROM upstream_iso_delete_retry_many WHERE i = 1;
+step s2_insert: INSERT INTO upstream_iso_delete_retry_other VALUES (1);
+step s1_commit: COMMIT;
+step check_deletions: SELECT * FROM upstream_iso_delete_retry_deletions();
+deletions|snapshots|first_delete_offset
+---------+---------+-------------------
+       60|        1|                  2
+(1 row)
+
+step check_before: SELECT * FROM upstream_iso_delete_retry_before();
+rows_before|sum_before
+-----------+----------
+        120|       180
+(1 row)
+
+step check_now: SELECT count(*), sum(i) FROM upstream_iso_delete_retry_many;
+count|sum
+-----+---
+   60|120
+(1 row)
+

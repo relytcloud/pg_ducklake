@@ -1,0 +1,69 @@
+NOTICE:  identifier "pg_regress/ducklake/partitioning/bucket_pruning_partition_evolution" will be truncated to "pg_regress/ducklake/partitioning/bucket_pruning_partition_evolu"
+-- Upstream: test/sql/partitioning/bucket_pruning_partition_evolution.test
+-- unpartitioned file, bucket spec set inside a transaction
+CREATE TABLE upstream_bucket_evo_t (id integer, payload text) USING ducklake;
+CALL ducklake.set_option('data_inlining_row_limit', 0, 'upstream_bucket_evo_t'::regclass);
+INSERT INTO upstream_bucket_evo_t VALUES (42, 'forty_two');
+BEGIN;
+CALL ducklake.set_partition('upstream_bucket_evo_t'::regclass, 'bucket(4, id)');
+SELECT id, payload FROM upstream_bucket_evo_t WHERE id = 42;
+ id |  payload  
+----+-----------
+ 42 | forty_two
+(1 row)
+
+INSERT INTO upstream_bucket_evo_t VALUES (43, 'forty_three');
+SELECT id, payload FROM upstream_bucket_evo_t WHERE id IN (42, 43) ORDER BY id;
+ id |   payload   
+----+-------------
+ 42 | forty_two
+ 43 | forty_three
+(2 rows)
+
+ROLLBACK;
+-- unpartitioned file, bucket spec committed
+CALL ducklake.set_partition('upstream_bucket_evo_t'::regclass, 'bucket(4, id)');
+SELECT id, payload FROM upstream_bucket_evo_t WHERE id = 42;
+ id |  payload  
+----+-----------
+ 42 | forty_two
+(1 row)
+
+-- files from both specs are returned
+INSERT INTO upstream_bucket_evo_t VALUES (43, 'forty_three');
+SELECT id, payload FROM upstream_bucket_evo_t WHERE id IN (42, 43) ORDER BY id;
+ id |   payload   
+----+-------------
+ 42 | forty_two
+ 43 | forty_three
+(2 rows)
+
+-- bucket count changed: old bucket values are not comparable with the new spec
+CREATE TABLE upstream_bucket_evo_u (id integer) USING ducklake;
+CALL ducklake.set_option('data_inlining_row_limit', 0, 'upstream_bucket_evo_u'::regclass);
+CALL ducklake.set_partition('upstream_bucket_evo_u'::regclass, 'bucket(8, id)');
+INSERT INTO upstream_bucket_evo_u SELECT g FROM generate_series(0, 19) AS g;
+CALL ducklake.set_partition('upstream_bucket_evo_u'::regclass, 'bucket(3, id)');
+INSERT INTO upstream_bucket_evo_u SELECT g FROM generate_series(0, 19) AS g;
+SELECT id FROM upstream_bucket_evo_u WHERE id = 0;
+ id 
+----
+  0
+  0
+(2 rows)
+
+SELECT id FROM upstream_bucket_evo_u WHERE id = 7;
+ id 
+----
+  7
+  7
+(2 rows)
+
+SELECT id FROM upstream_bucket_evo_u WHERE id = 19;
+ id 
+----
+ 19
+ 19
+(2 rows)
+
+DROP TABLE upstream_bucket_evo_t, upstream_bucket_evo_u;

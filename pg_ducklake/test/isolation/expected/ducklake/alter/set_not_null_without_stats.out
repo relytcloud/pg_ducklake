@@ -1,0 +1,31 @@
+Parsed test spec with 3 sessions
+
+starting permutation: s1_empty_set s1_empty_insert s1_nested_set s1_nested_insert s1_nested_rows s1_null_set
+step s1_empty_set: ALTER TABLE upstream_iso_snnws_empty ALTER i SET NOT NULL;
+step s1_empty_insert: INSERT INTO upstream_iso_snnws_empty VALUES (NULL);
+ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) Constraint Error: NOT NULL constraint failed: upstream_iso_snnws_empty.i
+step s1_nested_set: ALTER TABLE upstream_iso_snnws_nested ALTER l SET NOT NULL;
+step s1_nested_insert: INSERT INTO upstream_iso_snnws_nested VALUES (NULL);
+ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) Constraint Error: NOT NULL constraint failed: upstream_iso_snnws_nested.l
+step s1_nested_rows: SELECT * FROM upstream_iso_snnws_nested;
+l     
+------
+{NULL}
+(1 row)
+
+step s1_null_set: ALTER TABLE upstream_iso_snnws_null ALTER l SET NOT NULL;
+ERROR:  (PGDuckDB/ducklake_alter_table_trigger_cpp) Catalog Error: Cannot SET NOT NULL on column "l" - the column has NULL values
+
+starting permutation: s1_begin s1_set s2_insert s1_commit check_rows
+step s1_begin: BEGIN;
+step s1_set: ALTER TABLE upstream_iso_snnws_c ALTER i SET NOT NULL;
+step s2_insert: INSERT INTO upstream_iso_snnws_c VALUES (NULL); <waiting ...>
+step s1_commit: COMMIT;
+step s2_insert: <... completed>
+ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) Constraint Error: NOT NULL constraint failed: upstream_iso_snnws_c.i
+step check_rows: SELECT count(*) FROM upstream_iso_snnws_c WHERE i IS NULL;
+count
+-----
+    0
+(1 row)
+

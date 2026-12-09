@@ -70,10 +70,16 @@ std::string DuckDBErrorMessage(const std::exception &e);
 } // namespace pgducklake
 
 /* Detach the "pgducklake" DuckLake catalog (utility hook, after DROP EXTENSION). */
+namespace pgducklake {
+// Set while ducklake._migrate_catalog() brings up DuckDB, so the first attach migrates.
+extern bool migrate_catalog_on_attach;
+} // namespace pgducklake
+
 void ducklake_detach_catalog();
 
 /* Attach the "pgducklake" DuckLake catalog (OnPostInit and ducklake_initialize). */
-void ducklake_attach_catalog();
+// migrate: upgrade an older catalog format to the latest one while attaching.
+void ducklake_attach_catalog(bool migrate = false);
 
 namespace pgducklake {
 

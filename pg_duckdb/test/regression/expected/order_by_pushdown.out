@@ -11,24 +11,15 @@ EXPLAIN SELECT * FROM pgduckdb_order_pushdown ORDER BY id;
  Custom Scan (DuckDBScan)  (cost=0.00..0.00 rows=0 width=0)
    DuckDB Execution Plan: 
  
- ┌───────────────────────────┐
- │   PGDUCKDB_POSTGRES_SCAN  │
- │    ────────────────────   │
- │           Table:          │
- │  pgduckdb_order_pushdown  │
- │                           │
- │         Order By:         │
- │     id ASC NULLS LAST     │
- │                           │
- │        Projections:       │
- │             id            │
- │          payload          │
- │                           │
- │          ~3 rows          │
- └───────────────────────────┘
+ ╭─ Pgduckdb Postgres Scan ───────╮
+ │ Table: pgduckdb_order_pushdown │
+ │ Order By: id ASC NULLS LAST    │
+ │ Projections: id, payload       │
+ │ ~3 rows                        │
+ ╰────────────────────────────────╯
  
  
-(20 rows)
+(11 rows)
 
 SELECT * FROM pgduckdb_order_pushdown ORDER BY id;
  id | payload 
@@ -45,24 +36,15 @@ EXPLAIN SELECT * FROM pgduckdb_order_pushdown ORDER BY id DESC;
  Custom Scan (DuckDBScan)  (cost=0.00..0.00 rows=0 width=0)
    DuckDB Execution Plan: 
  
- ┌───────────────────────────┐
- │   PGDUCKDB_POSTGRES_SCAN  │
- │    ────────────────────   │
- │           Table:          │
- │  pgduckdb_order_pushdown  │
- │                           │
- │         Order By:         │
- │    id DESC NULLS FIRST    │
- │                           │
- │        Projections:       │
- │             id            │
- │          payload          │
- │                           │
- │          ~3 rows          │
- └───────────────────────────┘
+ ╭─ Pgduckdb Postgres Scan ───────╮
+ │ Table: pgduckdb_order_pushdown │
+ │ Order By: id DESC NULLS FIRST  │
+ │ Projections: id, payload       │
+ │ ~3 rows                        │
+ ╰────────────────────────────────╯
  
  
-(20 rows)
+(11 rows)
 
 SELECT * FROM pgduckdb_order_pushdown ORDER BY id DESC;
  id | payload 
@@ -79,27 +61,18 @@ EXPLAIN SELECT * FROM pgduckdb_order_pushdown ORDER BY id NULLS FIRST;
  Custom Scan (DuckDBScan)  (cost=0.00..0.00 rows=0 width=0)
    DuckDB Execution Plan: 
  
- ┌───────────────────────────┐
- │          ORDER_BY         │
- │    ────────────────────   │
- │ pgduckdb_order_pushdown.id│
- │             ASC           │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │   PGDUCKDB_POSTGRES_SCAN  │
- │    ────────────────────   │
- │           Table:          │
- │  pgduckdb_order_pushdown  │
- │                           │
- │        Projections:       │
- │             id            │
- │          payload          │
- │                           │
- │          ~3 rows          │
- └───────────────────────────┘
+ ╭─ Order By ─────────────────────╮
+ │ Order By: id ASC               │
+ │ ~3 rows                        │
+ ╰────────────────┬───────────────╯
+ ╭─ Pgduckdb Postgres Scan ───────╮
+ │ Table: pgduckdb_order_pushdown │
+ │ Projections: id, payload       │
+ │ ~3 rows                        │
+ ╰────────────────────────────────╯
  
  
-(23 rows)
+(14 rows)
 
 SELECT * FROM pgduckdb_order_pushdown ORDER BY id NULLS FIRST;
  id | payload 
@@ -116,28 +89,18 @@ EXPLAIN SELECT * FROM pgduckdb_order_pushdown_no_idx ORDER BY id;
  Custom Scan (DuckDBScan)  (cost=0.00..0.00 rows=0 width=0)
    DuckDB Execution Plan: 
  
- ┌───────────────────────────┐
- │          ORDER_BY         │
- │    ────────────────────   │
- │pgduckdb_order_pushdown_no_│
- │         idx.id ASC        │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │   PGDUCKDB_POSTGRES_SCAN  │
- │    ────────────────────   │
- │           Table:          │
- │pgduckdb_order_pushdown_no_│
- │            idx            │
- │                           │
- │        Projections:       │
- │             id            │
- │          payload          │
- │                           │
- │        ~1,270 rows        │
- └───────────────────────────┘
+ ╭─ Order By ────────────────────────────╮
+ │ Order By: id ASC                      │
+ │ ~1,270 rows                           │
+ ╰───────────────────┬───────────────────╯
+ ╭─ Pgduckdb Postgres Scan ──────────────╮
+ │ Table: pgduckdb_order_pushdown_no_idx │
+ │ Projections: id, payload              │
+ │ ~1,270 rows                           │
+ ╰───────────────────────────────────────╯
  
  
-(24 rows)
+(14 rows)
 
 SELECT * FROM pgduckdb_order_pushdown_no_idx ORDER BY id;
  id | payload 
@@ -154,24 +117,15 @@ EXPLAIN SELECT * FROM ( SELECT id, payload FROM pgduckdb_order_pushdown ) sub_qu
  Custom Scan (DuckDBScan)  (cost=0.00..0.00 rows=0 width=0)
    DuckDB Execution Plan: 
  
- ┌───────────────────────────┐
- │   PGDUCKDB_POSTGRES_SCAN  │
- │    ────────────────────   │
- │           Table:          │
- │  pgduckdb_order_pushdown  │
- │                           │
- │         Order By:         │
- │     id ASC NULLS LAST     │
- │                           │
- │        Projections:       │
- │             id            │
- │          payload          │
- │                           │
- │          ~3 rows          │
- └───────────────────────────┘
+ ╭─ Pgduckdb Postgres Scan ───────╮
+ │ Table: pgduckdb_order_pushdown │
+ │ Order By: id ASC NULLS LAST    │
+ │ Projections: id, payload       │
+ │ ~3 rows                        │
+ ╰────────────────────────────────╯
  
  
-(20 rows)
+(11 rows)
 
 SELECT * FROM ( SELECT id, payload FROM pgduckdb_order_pushdown ) sub_query ORDER BY id;
  id | payload 
@@ -183,49 +137,33 @@ SELECT * FROM ( SELECT id, payload FROM pgduckdb_order_pushdown ) sub_query ORDE
 
 -- Complex query: join between indexed and non-indexed tables
 EXPLAIN SELECT a.id, a.payload, b.payload FROM pgduckdb_order_pushdown a JOIN pgduckdb_order_pushdown_no_idx b ON a.id = b.id ORDER BY a.id;
-                         QUERY PLAN                         
-------------------------------------------------------------
+                                  QUERY PLAN                                   
+-------------------------------------------------------------------------------
  Custom Scan (DuckDBScan)  (cost=0.00..0.00 rows=0 width=0)
    DuckDB Execution Plan: 
  
- ┌───────────────────────────┐
- │          ORDER_BY         │
- │    ────────────────────   │
- │          a.id ASC         │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │         PROJECTION        │
- │    ────────────────────   │
- │             id            │
- │          payload          │
- │          payload          │
- │                           │
- │        ~1,270 rows        │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │         HASH_JOIN         │
- │    ────────────────────   │
- │      Join Type: INNER     │
- │    Conditions: id = id    ├──────────────┐
- │                           │              │
- │        ~1,270 rows        │              │
- └─────────────┬─────────────┘              │
- ┌─────────────┴─────────────┐┌─────────────┴─────────────┐
- │   PGDUCKDB_POSTGRES_SCAN  ││   PGDUCKDB_POSTGRES_SCAN  │
- │    ────────────────────   ││    ────────────────────   │
- │           Table:          ││           Table:          │
- │pgduckdb_order_pushdown_no_││  pgduckdb_order_pushdown  │
- │            idx            ││                           │
- │                           ││        Projections:       │
- │        Projections:       ││             id            │
- │             id            ││          payload          │
- │          payload          ││                           │
- │                           ││                           │
- │        ~1,270 rows        ││          ~3 rows          │
- └───────────────────────────┘└───────────────────────────┘
+ ╭─ Order By ────────────────────────────╮
+ │ Order By: id ASC                      │
+ │ ~1,270 rows                           │
+ ╰───────────────────┬───────────────────╯
+ ╭─ Projection ──────┴───────────────────╮
+ │ Projections: id, payload, payload     │
+ │ ~1,270 rows                           │
+ ╰───────────────────┬───────────────────╯
+ ╭─ Hash Join ───────┴───────────────────╮
+ │ Join Type: INNER                      │
+ │ Conditions: id = id                   │
+ │ ~1,270 rows                           │
+ ╰───────────────────┬───────────────────╯
+                     ├───────────────────────────────────────╮
+ ╭─ Pgduckdb Postgres Scan ──────────────╮  ╭─ Pgduckdb Postgres Scan ───────╮
+ │ Table: pgduckdb_order_pushdown_no_idx │  │ Table: pgduckdb_order_pushdown │
+ │ Projections: id, payload              │  │ Projections: id, payload       │
+ │ ~1,270 rows                           │  │ ~3 rows                        │
+ ╰───────────────────────────────────────╯  ╰────────────────────────────────╯
  
  
-(40 rows)
+(24 rows)
 
 SELECT a.id, a.payload, b.payload FROM pgduckdb_order_pushdown a JOIN pgduckdb_order_pushdown_no_idx b ON a.id = b.id ORDER BY a.id;
  id | payload | payload 
@@ -241,30 +179,17 @@ EXPLAIN SELECT * FROM pgduckdb_order_pushdown ORDER BY id LIMIT 2;
  Custom Scan (DuckDBScan)  (cost=0.00..0.00 rows=0 width=0)
    DuckDB Execution Plan: 
  
- ┌───────────────────────────┐
- │   PGDUCKDB_POSTGRES_SCAN  │
- │    ────────────────────   │
- │           Table:          │
- │  pgduckdb_order_pushdown  │
- │                           │
- │         Order By:         │
- │     id ASC NULLS LAST     │
- │                           │
- │          Limit: 2         │
- │                           │
- │        Projections:       │
- │             id            │
- │          payload          │
- │                           │
- │          Filters:         │
- │ optional: Dynamic Filter  │
- │            (id)           │
- │                           │
- │          ~3 rows          │
- └───────────────────────────┘
+ ╭─ Pgduckdb Postgres Scan ───────────────╮
+ │ Table: pgduckdb_order_pushdown         │
+ │ Order By: id ASC NULLS LAST            │
+ │ Limit: 2                               │
+ │ Projections: id, payload               │
+ │ Filters: optional: Dynamic Filter (id) │
+ │ ~3 rows                                │
+ ╰────────────────────────────────────────╯
  
  
-(26 rows)
+(13 rows)
 
 SELECT * FROM pgduckdb_order_pushdown ORDER BY id LIMIT 2;
  id | payload 
@@ -280,30 +205,17 @@ EXPLAIN SELECT * FROM pgduckdb_order_pushdown ORDER BY id LIMIT 1 OFFSET 1;
  Custom Scan (DuckDBScan)  (cost=0.00..0.00 rows=0 width=0)
    DuckDB Execution Plan: 
  
- ┌───────────────────────────┐
- │   PGDUCKDB_POSTGRES_SCAN  │
- │    ────────────────────   │
- │           Table:          │
- │  pgduckdb_order_pushdown  │
- │                           │
- │         Order By:         │
- │     id ASC NULLS LAST     │
- │                           │
- │     Limit: 1 OFFSET 1     │
- │                           │
- │        Projections:       │
- │             id            │
- │          payload          │
- │                           │
- │          Filters:         │
- │ optional: Dynamic Filter  │
- │            (id)           │
- │                           │
- │          ~3 rows          │
- └───────────────────────────┘
+ ╭─ Pgduckdb Postgres Scan ───────────────╮
+ │ Table: pgduckdb_order_pushdown         │
+ │ Order By: id ASC NULLS LAST            │
+ │ Limit: 1 OFFSET 1                      │
+ │ Projections: id, payload               │
+ │ Filters: optional: Dynamic Filter (id) │
+ │ ~3 rows                                │
+ ╰────────────────────────────────────────╯
  
  
-(26 rows)
+(13 rows)
 
 SELECT * FROM pgduckdb_order_pushdown ORDER BY id LIMIT 1 OFFSET 1;
  id | payload 
@@ -318,30 +230,18 @@ EXPLAIN SELECT * FROM pgduckdb_order_pushdown ORDER BY id DESC LIMIT 2;
  Custom Scan (DuckDBScan)  (cost=0.00..0.00 rows=0 width=0)
    DuckDB Execution Plan: 
  
- ┌───────────────────────────┐
- │   PGDUCKDB_POSTGRES_SCAN  │
- │    ────────────────────   │
- │           Table:          │
- │  pgduckdb_order_pushdown  │
- │                           │
- │         Order By:         │
- │    id DESC NULLS FIRST    │
- │                           │
- │          Limit: 2         │
- │                           │
- │        Projections:       │
- │             id            │
- │          payload          │
- │                           │
- │          Filters:         │
- │  optional: id IS NULL OR  │
- │     Dynamic Filter (id)   │
- │                           │
- │          ~3 rows          │
- └───────────────────────────┘
+ ╭─ Pgduckdb Postgres Scan ────────────────────────╮
+ │ Table: pgduckdb_order_pushdown                  │
+ │ Order By: id DESC NULLS FIRST                   │
+ │ Limit: 2                                        │
+ │ Projections: id, payload                        │
+ │ Filters:                                        │
+ │ optional: ((id IS NULL) OR Dynamic Filter (id)) │
+ │ ~3 rows                                         │
+ ╰─────────────────────────────────────────────────╯
  
  
-(26 rows)
+(14 rows)
 
 SELECT * FROM pgduckdb_order_pushdown ORDER BY id DESC LIMIT 2;
  id | payload 
@@ -357,34 +257,21 @@ EXPLAIN SELECT * FROM pgduckdb_order_pushdown ORDER BY id NULLS FIRST LIMIT 2;
  Custom Scan (DuckDBScan)  (cost=0.00..0.00 rows=0 width=0)
    DuckDB Execution Plan: 
  
- ┌───────────────────────────┐
- │           TOP_N           │
- │    ────────────────────   │
- │           Top: 2          │
- │                           │
- │         Order By:         │
- │ pgduckdb_order_pushdown.id│
- │             ASC           │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │   PGDUCKDB_POSTGRES_SCAN  │
- │    ────────────────────   │
- │           Table:          │
- │  pgduckdb_order_pushdown  │
- │                           │
- │        Projections:       │
- │             id            │
- │          payload          │
- │                           │
- │          Filters:         │
- │  optional: id IS NULL OR  │
- │     Dynamic Filter (id)   │
- │                           │
- │          ~3 rows          │
- └───────────────────────────┘
+ ╭─ Top N ─────────────────────────────────────────╮
+ │ Top: 2                                          │
+ │ Order By: id ASC                                │
+ │ ~2 rows                                         │
+ ╰────────────────────────┬────────────────────────╯
+ ╭─ Pgduckdb Postgres Scan ────────────────────────╮
+ │ Table: pgduckdb_order_pushdown                  │
+ │ Projections: id, payload                        │
+ │ Filters:                                        │
+ │ optional: ((id IS NULL) OR Dynamic Filter (id)) │
+ │ ~3 rows                                         │
+ ╰─────────────────────────────────────────────────╯
  
  
-(30 rows)
+(17 rows)
 
 SELECT * FROM pgduckdb_order_pushdown ORDER BY id NULLS FIRST LIMIT 2;
  id | payload 
@@ -400,35 +287,20 @@ EXPLAIN SELECT * FROM pgduckdb_order_pushdown_no_idx ORDER BY id LIMIT 2;
  Custom Scan (DuckDBScan)  (cost=0.00..0.00 rows=0 width=0)
    DuckDB Execution Plan: 
  
- ┌───────────────────────────┐
- │           TOP_N           │
- │    ────────────────────   │
- │           Top: 2          │
- │                           │
- │         Order By:         │
- │pgduckdb_order_pushdown_no_│
- │         idx.id ASC        │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │   PGDUCKDB_POSTGRES_SCAN  │
- │    ────────────────────   │
- │           Table:          │
- │pgduckdb_order_pushdown_no_│
- │            idx            │
- │                           │
- │        Projections:       │
- │             id            │
- │          payload          │
- │                           │
- │          Filters:         │
- │ optional: Dynamic Filter  │
- │            (id)           │
- │                           │
- │        ~1,270 rows        │
- └───────────────────────────┘
+ ╭─ Top N ────────────────────────────────╮
+ │ Top: 2                                 │
+ │ Order By: id ASC                       │
+ │ ~2 rows                                │
+ ╰────────────────────┬───────────────────╯
+ ╭─ Pgduckdb Postgres Scan ───────────────╮
+ │ Table: pgduckdb_order_pushdown_no_idx  │
+ │ Projections: id, payload               │
+ │ Filters: optional: Dynamic Filter (id) │
+ │ ~1,270 rows                            │
+ ╰────────────────────────────────────────╯
  
  
-(31 rows)
+(16 rows)
 
 SELECT * FROM pgduckdb_order_pushdown_no_idx ORDER BY id LIMIT 2;
  id | payload 

@@ -20,8 +20,10 @@
 extern "C" {
 #include "postgres.h"
 
+#include "catalog/namespace.h"
 #include "fmgr.h"
 #include "utils/builtins.h"
+#include "utils/lsyscache.h"
 }
 
 namespace pgducklake {
@@ -57,6 +59,7 @@ static const char *metadata_tables[] = {
     "ducklake_sort_info",
     "ducklake_sort_expression",
     "ducklake_file_variant_stats",
+    "ducklake_view_column_tag",
 };
 
 static constexpr const char *FROZEN_DB = "__pgducklake_frozen__";
@@ -94,7 +97,12 @@ DECLARE_PG_FUNCTION(ducklake_freeze) {
 	batch += duckdb::StringUtil::Format("ATTACH %s AS %s;\n", duckdb::KeywordHelper::WriteQuoted(output_path).c_str(),
 	                                    pgducklake::FROZEN_DB);
 
+	Oid metadata_schema = get_namespace_oid(PGDUCKLAKE_PG_SCHEMA, false);
 	for (auto &table : pgducklake::metadata_tables) {
+		// A catalog in an older format lacks the tables later formats added.
+		if (!OidIsValid(get_relname_relid(table, metadata_schema))) {
+			continue;
+		}
 		bool empty = (strcmp(table, "ducklake_files_scheduled_for_deletion") == 0 ||
 		              strcmp(table, "ducklake_inlined_data_tables") == 0);
 		batch += duckdb::StringUtil::Format("CREATE TABLE %s.main.%s AS SELECT * FROM pgduckdb." PGDUCKLAKE_PG_SCHEMA

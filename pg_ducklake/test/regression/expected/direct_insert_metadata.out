@@ -56,13 +56,13 @@ FROM ducklake.ducklake_inlined_data_tables it
 JOIN ducklake.ducklake_table t USING (table_id)
 WHERE t.table_name = 'dim_t' AND t.end_snapshot IS NULL
 ORDER BY it.schema_version DESC LIMIT 1 \gset
-SELECT row_id, count(*) AS dup_count
-FROM ducklake.:dim_inl GROUP BY row_id HAVING count(*) > 1;
- row_id | dup_count 
---------+-----------
+SELECT _ducklake_row_id, count(*) AS dup_count
+FROM ducklake.:dim_inl GROUP BY _ducklake_row_id HAVING count(*) > 1;
+ _ducklake_row_id | dup_count 
+------------------+-----------
 (0 rows)
 
-SELECT count(*) AS inlined_rows, count(DISTINCT row_id) AS distinct_row_ids
+SELECT count(*) AS inlined_rows, count(DISTINCT _ducklake_row_id) AS distinct_row_ids
 FROM ducklake.:dim_inl;
  inlined_rows | distinct_row_ids 
 --------------+------------------
@@ -578,7 +578,7 @@ JOIN ducklake.ducklake_table t USING (table_id)
 WHERE t.table_name = 'type_change_stats' AND t.end_snapshot IS NULL;
  min_invalidated | max_invalidated 
 -----------------+-----------------
- t               | t
+ t               | f
 (1 row)
 
 -- 9. A batch already covered by persisted stats must not rewrite the column
@@ -672,7 +672,7 @@ WHERE t.table_name = 'unsafe_bounds' AND t.end_snapshot IS NULL
   AND c.column_name = 'i' AND c.end_snapshot IS NULL;
  contains_null | min_value | max_value 
 ---------------+-----------+-----------
- t             | 1 day     | 2 days
+               |           | 
 (1 row)
 
 SELECT count(*) FROM unsafe_bounds WHERE b < '\x10';

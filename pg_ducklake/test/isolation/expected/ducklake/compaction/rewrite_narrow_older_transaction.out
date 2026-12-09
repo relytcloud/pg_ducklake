@@ -1,0 +1,67 @@
+Parsed test spec with 2 sessions
+older: NOTICE:  identifier "isolation/ducklake/compaction/rewrite_narrow_older_transaction/older" will be truncated to "isolation/ducklake/compaction/rewrite_narrow_older_transaction/"
+newer: NOTICE:  identifier "isolation/ducklake/compaction/rewrite_narrow_older_transaction/newer" will be truncated to "isolation/ducklake/compaction/rewrite_narrow_older_transaction/"
+
+starting permutation: older_begin older_pin newer_delete_1 newer_delete_2 newer_delete_3 newer_delete_4 newer_delete_5 newer_files newer_rewrite newer_stats newer_high older_count older_high older_commit
+step older_begin: BEGIN;
+step older_pin: SELECT count(*) FROM upstream_iso_rnot_t;
+count
+-----
+  150
+(1 row)
+
+step newer_delete_1: DELETE FROM upstream_iso_rnot_t WHERE i >= 1000 AND i < 1010;
+step newer_delete_2: DELETE FROM upstream_iso_rnot_t WHERE i >= 1010 AND i < 1020;
+step newer_delete_3: DELETE FROM upstream_iso_rnot_t WHERE i >= 1020 AND i < 1030;
+step newer_delete_4: DELETE FROM upstream_iso_rnot_t WHERE i >= 1030 AND i < 1040;
+step newer_delete_5: DELETE FROM upstream_iso_rnot_t WHERE i >= 1040 AND i < 1050;
+step newer_files: 
+  SELECT count(*), count(*) FILTER (WHERE f.end_snapshot IS NULL) AS live
+  FROM ducklake.ducklake_data_file f JOIN ducklake.ducklake_table t USING (table_id)
+  WHERE t.table_name = 'upstream_iso_rnot_t';
+
+count|live
+-----+----
+    2|   2
+(1 row)
+
+step newer_rewrite: 
+  SELECT * FROM ducklake.query($$
+    SELECT count(*) AS rewritten_tables, sum(files_created) AS files_created
+    FROM ducklake_rewrite_data_files('pgducklake', 'upstream_iso_rnot_t', schema => 'public', delete_threshold => 0)
+  $$);
+
+rewritten_tables|files_created
+----------------+-------------
+               1|            0
+(1 row)
+
+step newer_stats: 
+  SELECT c.min_value, c.max_value
+  FROM ducklake.ducklake_table_column_stats c JOIN ducklake.ducklake_table t USING (table_id)
+  WHERE t.table_name = 'upstream_iso_rnot_t' AND t.end_snapshot IS NULL;
+
+min_value|max_value
+---------+---------
+        0|       99
+(1 row)
+
+step newer_high: SELECT count(*) FROM upstream_iso_rnot_t WHERE i >= 1000;
+count
+-----
+    0
+(1 row)
+
+step older_count: SELECT count(*) FROM upstream_iso_rnot_t;
+count
+-----
+  150
+(1 row)
+
+step older_high: SELECT count(*) FROM upstream_iso_rnot_t WHERE i >= 1000;
+count
+-----
+   50
+(1 row)
+
+step older_commit: COMMIT;

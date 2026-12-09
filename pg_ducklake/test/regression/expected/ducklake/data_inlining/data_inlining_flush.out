@@ -56,5 +56,21 @@ SELECT count(*) FROM ducklake.time_travel('upstream_inline_flush'::regclass, :vi
     10
 (1 row)
 
+-- Flushing adds no changes and earlier change feeds stay readable.
+SELECT max(snapshot_id) AS vflush FROM ducklake.ducklake_snapshot \gset
+SELECT count(*) FROM ducklake.table_changes('upstream_inline_flush'::regclass, :vflush, :vflush);
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*), min(r['i']::integer), max(r['i']::integer)
+FROM ducklake.table_changes('upstream_inline_flush'::regclass, :vinsert, :vinsert) AS r
+WHERE r['change_type']::text = 'insert';
+ count | min | max 
+-------+-----+-----
+    10 |   0 |   9
+(1 row)
+
 DROP TABLE upstream_inline_flush;
 CALL ducklake.set_option('data_inlining_row_limit', 0);

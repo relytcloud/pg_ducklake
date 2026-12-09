@@ -31,8 +31,8 @@ FROM ducklake.ducklake_column_tag tag
 JOIN ducklake.ducklake_table t USING (table_id)
 WHERE t.table_name = 'upstream_comment_tags'
 ORDER BY tag.key, active;
--- Remove injected unsupported tags so this skipped mapping cannot contaminate
--- later tests sharing the regression database.
+-- Remove the injected tags so they cannot contaminate later tests sharing
+-- the regression database.
 DELETE FROM ducklake.ducklake_column_tag tag
 USING ducklake.ducklake_table t
 WHERE tag.table_id = t.table_id

@@ -1,40 +1,106 @@
-diff --git a/src/include/storage/ducklake_metadata_manager.hpp b/src/include/storage/ducklake_metadata_manager.hpp
---- a/src/include/storage/ducklake_metadata_manager.hpp
-+++ b/src/include/storage/ducklake_metadata_manager.hpp
-@@ -347,6 +347,10 @@
- 	virtual unique_ptr<QueryResult> ReadAllInlinedDataForFlush(DuckLakeSnapshot snapshot,
- 	                                                           const string &inlined_table_name,
- 	                                                           const vector<string> &columns_to_read);
-+	//! Partition-transform SQL expressions for the flush's deleted-rows filter, which runs against
-+	//! the inlined data table. Overridable so backends can render each column according to how the
-+	//! inlined table actually stores it (e.g. Postgres stores VARCHAR columns as BYTEA).
-+	virtual vector<string> GetFlushPartitionSQLExpressions(const DuckLakeTableEntry &table);
- 	virtual shared_ptr<DuckLakeInlinedData> TransformInlinedData(QueryResult &result,
- 	                                                             const vector<LogicalType> &expected_types);
- 
-diff --git a/src/storage/ducklake_metadata_manager.cpp b/src/storage/ducklake_metadata_manager.cpp
---- a/src/storage/ducklake_metadata_manager.cpp
-+++ b/src/storage/ducklake_metadata_manager.cpp
-@@ -3092,6 +3092,10 @@
- ORDER BY row_id, begin_snapshot;)",
- 	                                                             projection, inlined_table_name));
- 	return result;
-+}
-+
-+vector<string> DuckLakeMetadataManager::GetFlushPartitionSQLExpressions(const DuckLakeTableEntry &table) {
-+	return table.GetPartitionSQLExpressions();
- }
- 
- string DuckLakeMetadataManager::GetPathForSchema(SchemaIndex schema_id,
 diff --git a/src/functions/ducklake_flush_inlined_data.cpp b/src/functions/ducklake_flush_inlined_data.cpp
+index f8ad1d4d..51307d78 100644
 --- a/src/functions/ducklake_flush_inlined_data.cpp
 +++ b/src/functions/ducklake_flush_inlined_data.cpp
-@@ -118,7 +118,7 @@
+@@ -106,7 +106,7 @@ static DeletedRowVersions GetDeletedRowVersions(DuckLakeMetadataManager &metadat
+                                                 const DuckLakeTableEntry &table, const Identifier &inlined_table_name) {
+ 	auto col_names = metadata_manager.InlinedColNames();
+ 	auto flush_source = metadata_manager.InlinedFlushSource(inlined_table_name, table);
+-	auto result = metadata_manager.Query(
++	auto result = metadata_manager.QueryInlinedData(
+ 	    snapshot,
+ 	    StringUtil::Format("SELECT %s, %s, %s FROM %s inlined_data WHERE {SNAPSHOT_ID} >= %s AND %s IS NOT NULL;",
+ 	                       col_names.row_id, col_names.begin_snapshot, col_names.end_snapshot, flush_source,
+diff --git a/src/include/storage/ducklake_metadata_manager.hpp b/src/include/storage/ducklake_metadata_manager.hpp
+index 34b72cb1..9a9cdfcf 100644
+--- a/src/include/storage/ducklake_metadata_manager.hpp
++++ b/src/include/storage/ducklake_metadata_manager.hpp
+@@ -575,6 +575,10 @@ public:
+ 	                                                 idx_t newest_snapshot_id);
  
- 	if (!global_state.written_files.empty()) {
- 		DeletesPerFile deletes_per_file;
--		auto partition_sql_exprs = table.GetPartitionSQLExpressions();
-+		auto partition_sql_exprs = transaction.GetMetadataManager().GetFlushPartitionSQLExpressions(table);
+ 	virtual idx_t GetNextColumnId(TableIndex table_id);
++	//! Runs a query that reads the rows of an inlined data table. Its SQL is DuckDB dialect that recovers the
++	//! DuckLake-typed values from their storage types (see CastColumnToTarget), so a backend whose Query() does
++	//! not run in DuckDB overrides this to read the table through DuckDB instead.
++	virtual unique_ptr<QueryResult> QueryInlinedData(DuckLakeSnapshot snapshot, string query);
+ 	virtual unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
+ 	                                                const vector<string> &columns_to_read);
+ 	virtual unique_ptr<QueryResult> ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
+diff --git a/src/storage/ducklake_metadata_manager.cpp b/src/storage/ducklake_metadata_manager.cpp
+index 57164624..f98a6226 100644
+--- a/src/storage/ducklake_metadata_manager.cpp
++++ b/src/storage/ducklake_metadata_manager.cpp
+@@ -4109,18 +4109,23 @@ static string GetProjection(const vector<string> &columns_to_read) {
+ 	return StringUtil::Join(projections, ", ");
+ }
  
- 		// Track cumulative row offset per partition so each file knows its range
- 		unordered_map<string, idx_t> partition_row_offsets;
++unique_ptr<QueryResult> DuckLakeMetadataManager::QueryInlinedData(DuckLakeSnapshot snapshot, string query) {
++	return Query(snapshot, query);
++}
++
+ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedData(DuckLakeSnapshot snapshot,
+                                                                  const Identifier &inlined_table_name,
+                                                                  const vector<string> &columns_to_read) {
+ 	auto projection = GetProjection(columns_to_read);
+ 	auto col_names = InlinedColNames();
+-	auto result = Query(snapshot, StringUtil::Format(R"(
++	auto result =
++	    QueryInlinedData(snapshot, StringUtil::Format(R"(
+ SELECT %s
+ FROM {METADATA_CATALOG}.%s inlined_data
+ WHERE {SNAPSHOT_ID} >= %s AND ({SNAPSHOT_ID} < %s OR %s IS NULL)
+ ORDER BY %s ASC;)",
+-	                                                 projection, inlined_table_name, col_names.begin_snapshot,
+-	                                                 col_names.end_snapshot, col_names.end_snapshot, col_names.row_id));
++	                                                  projection, inlined_table_name, col_names.begin_snapshot,
++	                                                  col_names.end_snapshot, col_names.end_snapshot, col_names.row_id));
+ 	return result;
+ }
+ 
+@@ -4130,12 +4135,12 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataChanges(DuckLake
+                                                                         const vector<string> &columns_to_read,
+                                                                         const Identifier &snapshot_column) {
+ 	auto projection = GetProjection(columns_to_read);
+-	return Query(end_snapshot, StringUtil::Format(R"(
++	return QueryInlinedData(end_snapshot, StringUtil::Format(R"(
+ SELECT %s
+ FROM {METADATA_CATALOG}.%s inlined_data
+ WHERE inlined_data.%s >= %d AND inlined_data.%s <= {SNAPSHOT_ID};)",
+-	                                              projection, inlined_table_name, snapshot_column,
+-	                                              start_snapshot.snapshot_id, snapshot_column));
++	                                                         projection, inlined_table_name, snapshot_column,
++	                                                         start_snapshot.snapshot_id, snapshot_column));
+ }
+ 
+ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
+@@ -4167,12 +4172,12 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadAllInlinedDataForFlush(Duck
+ 		// a window ORDER BY binds the source columns, never the projection aliases
+ 		order = "ROW_NUMBER() OVER (ORDER BY " + order + ") ASC";
+ 	}
+-	auto result = Query(snapshot, StringUtil::Format(R"(
++	auto result = QueryInlinedData(snapshot, StringUtil::Format(R"(
+ SELECT %s
+ FROM %s inlined_data
+ WHERE {SNAPSHOT_ID} >= %s
+ ORDER BY %s;)",
+-	                                                 projection, source, col_names.begin_snapshot, order));
++	                                                            projection, source, col_names.begin_snapshot, order));
+ 	return result;
+ }
+ 
+diff --git a/src/storage/ducklake_transaction_state.cpp b/src/storage/ducklake_transaction_state.cpp
+index 0d3d3f97..54b20a2b 100644
+--- a/src/storage/ducklake_transaction_state.cpp
++++ b/src/storage/ducklake_transaction_state.cpp
+@@ -961,7 +961,10 @@ bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
+ 		}
+ 		auto sql = DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(inlined_table_name, select_list,
+ 		                                                                 context.InlinedColNames());
+-		auto result = context.query_metadata_with_snapshot(snapshot, sql);
++		// the aggregates recover the DuckLake-typed values in DuckDB dialect, like any read of inlined data
++		auto manager = context.metadata_manager;
++		auto result =
++		    manager ? manager->QueryInlinedData(snapshot, sql) : context.query_metadata_with_snapshot(snapshot, sql);
+ 		result->ThrowIfError("Failed to read inlined-data aggregates from DuckLake: ");
+ 		for (auto &row : *result) {
+ 			auto total = static_cast<idx_t>(row.GetValue<int64_t>(0));

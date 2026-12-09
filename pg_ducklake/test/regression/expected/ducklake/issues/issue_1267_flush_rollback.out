@@ -1,0 +1,114 @@
+-- Upstream: test/sql/issues/issue_1267_flush_rollback.test
+-- A flush of inlined data that does not commit keeps the inlined rows.
+CALL ducklake.set_option('data_inlining_row_limit', 10);
+CREATE TABLE upstream_issue_1267_t (i integer) USING ducklake;
+INSERT INTO upstream_issue_1267_t SELECT g FROM generate_series(0, 4) AS g;
+BEGIN;
+SELECT count(*) AS flushed_tables FROM ducklake.flush_inlined_data('upstream_issue_1267_t'::regclass);
+ flushed_tables 
+----------------
+              1
+(1 row)
+
+-- The flushing transaction reads the flushed rows once and has nothing left to flush.
+SELECT count(*), sum(i) FROM upstream_issue_1267_t;
+ count | sum 
+-------+-----
+     5 |  10
+(1 row)
+
+SELECT count(*) AS flushed_tables FROM ducklake.flush_inlined_data('upstream_issue_1267_t'::regclass);
+ flushed_tables 
+----------------
+              0
+(1 row)
+
+SELECT count(*), sum(i) FROM upstream_issue_1267_t;
+ count | sum 
+-------+-----
+     5 |  10
+(1 row)
+
+ROLLBACK;
+SELECT count(*), sum(i) FROM upstream_issue_1267_t;
+ count | sum 
+-------+-----
+     5 |  10
+(1 row)
+
+SELECT count(*) AS data_files
+FROM ducklake.ducklake_data_file f JOIN ducklake.ducklake_table t USING (table_id)
+WHERE t.table_name = 'upstream_issue_1267_t';
+ data_files 
+------------
+          0
+(1 row)
+
+-- A flush of inlined file deletions that does not commit keeps them.
+CREATE TABLE upstream_issue_1267_d USING ducklake AS SELECT g AS i FROM generate_series(0, 99) AS g;
+DELETE FROM upstream_issue_1267_d WHERE i = 20;
+BEGIN;
+SELECT count(*) >= 0 AS flushed FROM ducklake.flush_inlined_data('upstream_issue_1267_d'::regclass);
+ flushed 
+---------
+ t
+(1 row)
+
+SELECT count(*) FROM upstream_issue_1267_d;
+ count 
+-------
+    99
+(1 row)
+
+ROLLBACK;
+SELECT count(*) FROM upstream_issue_1267_d;
+ count 
+-------
+    99
+(1 row)
+
+-- A flush keeps the inlined file deletions made after it in the same transaction.
+BEGIN;
+SELECT count(*) >= 0 AS flushed FROM ducklake.flush_inlined_data('upstream_issue_1267_d'::regclass);
+ flushed 
+---------
+ t
+(1 row)
+
+DELETE FROM upstream_issue_1267_d WHERE i = 25;
+COMMIT;
+SELECT count(*) FROM upstream_issue_1267_d;
+ count 
+-------
+    98
+(1 row)
+
+-- A flush whose commit fails keeps the inlined rows and inlined file deletions.
+INSERT INTO upstream_issue_1267_t VALUES (100);
+CALL ducklake.set_option('require_commit_message', true);
+\set VERBOSITY sqlstate
+SELECT count(*) AS flushed_tables FROM ducklake.flush_inlined_data('upstream_issue_1267_t'::regclass);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT :'LAST_ERROR_MESSAGE' LIKE '%Commit Information for the snapshot is required%' AS expected_error;
+ expected_error 
+----------------
+ t
+(1 row)
+
+CALL ducklake.set_option('require_commit_message', false);
+SELECT count(*), sum(i) FROM upstream_issue_1267_t;
+ count | sum 
+-------+-----
+     6 | 110
+(1 row)
+
+SELECT count(*) FROM upstream_issue_1267_d;
+ count 
+-------
+    98
+(1 row)
+
+DROP TABLE upstream_issue_1267_t;
+DROP TABLE upstream_issue_1267_d;
+CALL ducklake.set_option('data_inlining_row_limit', 0);

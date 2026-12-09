@@ -1,0 +1,56 @@
+-- Upstream: test/sql/general/postgres_nul_byte_text.test
+-- Text with a NUL byte, which PostgreSQL cannot store, is rejected with a clear error.
+CALL ducklake.set_option('data_inlining_row_limit', 0);
+CREATE TABLE upstream_nul_byte (v text, i integer) USING ducklake;
+CALL ducklake.set_partition('upstream_nul_byte'::regclass, 'v');
+SELECT value AS data_path FROM ducklake.options() WHERE option_name = 'data_path' \gset
+SELECT format('SELECT count(*) AS n FROM glob(%L)', :'data_path' || 'public/upstream_nul_byte/**/*.parquet') AS glob_query \gset
+SELECT r['n']::bigint AS files_before FROM ducklake.query(:'glob_query') AS r \gset
+INSERT INTO upstream_nul_byte VALUES ('p' || chr(0) || 'q', 1);
+ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+A DuckLake catalog on PostgreSQL cannot store text that contains a NUL byte, such as a partition value, a name or a commit message
+INSERT INTO upstream_nul_byte VALUES ('pq', 2);
+BEGIN;
+SELECT ducklake.raw_query($$ CALL ducklake_set_commit_message('pgducklake', 'au' || chr(0) || 'thor', 'msg') $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+INSERT INTO upstream_nul_byte VALUES ('r', 3);
+COMMIT;
+ERROR:  pg_ducklake commit hook failed to commit DuckDB: TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+A DuckLake catalog on PostgreSQL cannot store text that contains a NUL byte, such as a partition value, a name or a commit message
+ROLLBACK;
+BEGIN;
+SELECT ducklake.raw_query($$ CALL ducklake_set_commit_message('pgducklake', 'author', 'msg', extra_info => chr(0)) $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+INSERT INTO upstream_nul_byte VALUES ('s', 4);
+COMMIT;
+ERROR:  pg_ducklake commit hook failed to commit DuckDB: TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+A DuckLake catalog on PostgreSQL cannot store text that contains a NUL byte, such as a partition value, a name or a commit message
+ROLLBACK;
+SELECT ducklake.raw_query($$
+    CREATE TABLE pgducklake.public.upstream_nul_byte_pivoted AS
+    PIVOT (SELECT 'a' || chr(0) AS k, 1 AS v) ON k USING sum(v)
+$$);
+ERROR:  TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+A DuckLake catalog on PostgreSQL cannot store text that contains a NUL byte, such as a partition value, a name or a commit message
+SELECT v, i FROM upstream_nul_byte ORDER BY i;
+ v  | i 
+----+---
+ pq | 2
+(1 row)
+
+-- The files of the failed commits are removed.
+SELECT r['n']::bigint - :files_before AS files_added FROM ducklake.query(:'glob_query') AS r;
+ files_added 
+-------------
+           1
+(1 row)
+
+DROP TABLE upstream_nul_byte;

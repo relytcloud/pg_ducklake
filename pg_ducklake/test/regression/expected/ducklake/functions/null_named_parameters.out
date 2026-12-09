@@ -1,0 +1,223 @@
+-- Upstream: test/sql/functions/null_named_parameters.test
+-- NULL arguments of DuckLake table functions raise a clean error.
+-- Named options have no ducklake.* spelling, so those calls go through ducklake.query.
+CREATE TABLE upstream_null_named_params (i integer) USING ducklake;
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_merge_adjacent_files('pgducklake', 'upstream_null_named_params', schema => NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                       error                                                        
+--------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: The schema option must be a non-null string.
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_merge_adjacent_files('pgducklake', NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                           error                                            
+--------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: Table cannot be NULL
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_rewrite_data_files('pgducklake', 'upstream_null_named_params', schema => NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                       error                                                        
+--------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: The schema option must be a non-null string.
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_rewrite_data_files('pgducklake', 'upstream_null_named_params', schema => 'public', delete_threshold => NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                            error                                                             
+------------------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: The delete_threshold option must be a non-null double.
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_list_files('pgducklake', 'upstream_null_named_params', schema => NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                       error                                                        
+--------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: The schema option must be a non-null string.
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_list_files('pgducklake', 'upstream_null_named_params', schema => 'public', snapshot_version => NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                             error                                                             
+-------------------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: The snapshot_version option must be a non-null integer.
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_list_files('pgducklake', 'upstream_null_named_params', schema => 'public', snapshot_time => NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                            error                                                             
+------------------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: The snapshot_time option must be a non-null timestamp.
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_list_files('pgducklake', NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                           error                                            
+--------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: Table cannot be NULL
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_flush_inlined_data('pgducklake', schema_name => NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                          error                                                          
+-------------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: The schema_name option must be a non-null string.
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_flush_inlined_data('pgducklake', table_name => NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                         error                                                          
+------------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: The table_name option must be a non-null string.
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_add_data_files('pgducklake', 'upstream_null_named_params', 'upstream_missing.parquet', schema => NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                       error                                                        
+--------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: The schema option must be a non-null string.
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_add_data_files('pgducklake', 'upstream_null_named_params', 'upstream_missing.parquet', schema => 'public', allow_missing => NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                           error                                                            
+----------------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: The allow_missing option must be a non-null boolean.
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_add_data_files('pgducklake', 'upstream_null_named_params', 'upstream_missing.parquet', schema => 'public', ignore_extra_columns => NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                               error                                                               
+-----------------------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: The ignore_extra_columns option must be a non-null boolean.
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_add_data_files('pgducklake', 'upstream_null_named_params', 'upstream_missing.parquet', schema => 'public', hive_partitioning => NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                             error                                                              
+--------------------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: The hive_partitioning option must be a non-null boolean.
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_cleanup_old_files('pgducklake', dry_run => NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                        error                                                         
+----------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: The dry_run option must be a non-null boolean.
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_cleanup_old_files('pgducklake', cleanup_all => NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                          error                                                           
+--------------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: The cleanup_all option must be a non-null boolean.
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_cleanup_old_files('pgducklake', older_than => NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                           error                                                           
+---------------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: The older_than option must be a non-null timestamp.
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_delete_orphaned_files('pgducklake', dry_run => NULL)$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                        error                                                         
+----------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: The dry_run option must be a non-null boolean.
+(1 row)
+
+-- the ducklake.* wrappers reject the NULL arguments they forward
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.list_files('public', NULL);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                           error                                            
+--------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: Table cannot be NULL
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.list_files(NULL, 'upstream_null_named_params');
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                       error                                                        
+--------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: The schema option must be a non-null string.
+(1 row)
+
+\set VERBOSITY sqlstate
+CALL ducklake.set_option(NULL, 'zstd');
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                  error                   
+------------------------------------------
+ Binder Error: Option name cannot be NULL
+(1 row)
+
+-- the catalog is still usable
+SELECT count(*) FROM ducklake.merge_adjacent_files('upstream_null_named_params'::regclass);
+ count 
+-------
+     0
+(1 row)
+
+DROP TABLE upstream_null_named_params;

@@ -1,0 +1,93 @@
+-- Upstream: test/sql/delete/extended_file_list_metadata_query.test
+-- Deletes prune files through the PostgreSQL metadata catalog on stats and partition values.
+-- The upstream DuckLakeMetadata query-log assertions are omitted: the SPI metadata manager does not log.
+CALL ducklake.set_option('data_inlining_row_limit', 0);
+SET DATESTYLE TO 'ISO, YMD';
+CREATE TABLE upstream_extended_file_list (id integer, ts timestamp, bucket_key text) USING ducklake;
+CALL ducklake.set_partition('upstream_extended_file_list'::regclass, 'bucket(4, bucket_key)');
+INSERT INTO upstream_extended_file_list VALUES
+    (1, '2026-01-01', 'bucket'), (2, '2026-01-02', 'bucket'), (3, '2026-01-03', 'bucket');
+INSERT INTO upstream_extended_file_list VALUES
+    (4, '2026-01-04', 'other'), (5, '2026-01-05', 'other'), (6, '2026-01-06', 'other');
+SELECT max(snapshot_id) AS before_delete FROM ducklake.ducklake_snapshot \gset
+\set QUIET off
+DELETE FROM upstream_extended_file_list WHERE id = 2;
+DELETE 1
+SELECT max(snapshot_id) AS first_delete FROM ducklake.ducklake_snapshot \gset
+-- Reuse the existing partial delete file while pruning on timestamp stats and bucket partition values.
+DELETE FROM upstream_extended_file_list
+WHERE ts >= TIMESTAMP '2026-01-02' AND ts < TIMESTAMP '2026-01-04' AND bucket_key = 'bucket';
+DELETE 1
+SELECT count(*), sum(id) FROM upstream_extended_file_list;
+ count | sum 
+-------+-----
+     4 |  16
+(1 row)
+
+SELECT count(*), sum(r['id']::integer)
+FROM ducklake.time_travel('upstream_extended_file_list'::regclass, :before_delete) AS r;
+ count | sum 
+-------+-----
+     6 |  21
+(1 row)
+
+SELECT count(*), sum(r['id']::integer)
+FROM ducklake.time_travel('upstream_extended_file_list'::regclass, :first_delete) AS r;
+ count | sum 
+-------+-----
+     5 |  19
+(1 row)
+
+-- Rewriting a delete file must preserve the snapshot of each earlier deletion.
+SELECT r['id']::integer AS id, r['snapshot_id']::bigint = :first_delete AS deleted_first
+FROM ducklake.table_deletions('upstream_extended_file_list'::regclass, :first_delete, :first_delete + 1) AS r
+ORDER BY id;
+ id | deleted_first 
+----+---------------
+  2 | t
+  3 | f
+(2 rows)
+
+-- An added column has no stats in old files; newly written all-NULL columns have NULL min/max stats.
+ALTER TABLE upstream_extended_file_list ADD COLUMN score integer;
+ALTER TABLE
+DELETE FROM upstream_extended_file_list WHERE score IS NULL AND id = 4;
+DELETE 1
+INSERT INTO upstream_extended_file_list VALUES (8, '2026-01-08', 'other', NULL);
+INSERT 0 1
+DELETE FROM upstream_extended_file_list WHERE score IS NULL AND id = 8;
+DELETE 1
+SELECT count(*), sum(id) FROM upstream_extended_file_list;
+ count | sum 
+-------+-----
+     3 |  12
+(1 row)
+
+-- Unsafe PostgreSQL temporal stats casts must not prune a matching file or fail the delete.
+CREATE TABLE upstream_extended_file_list_temporal (ts timestamp) USING ducklake;
+CREATE TABLE
+INSERT INTO upstream_extended_file_list_temporal VALUES
+    (TIMESTAMP '0002-01-01 BC'), (TIMESTAMP '2026-01-01'), (TIMESTAMP '10000-01-01');
+INSERT 0 3
+SELECT ts FROM upstream_extended_file_list_temporal
+WHERE ts >= TIMESTAMP '2026-01-01' AND ts < TIMESTAMP '2027-01-01' ORDER BY ts DESC LIMIT 1;
+         ts          
+---------------------
+ 2026-01-01 00:00:00
+(1 row)
+
+DELETE FROM upstream_extended_file_list_temporal WHERE ts >= TIMESTAMP '2026-01-01' AND ts < TIMESTAMP '2027-01-01';
+DELETE 1
+-- An unsupported pruning constant is left for the final data filter.
+DELETE FROM upstream_extended_file_list_temporal WHERE ts = TIMESTAMP '10000-01-01';
+DELETE 1
+SELECT ts = TIMESTAMP '0002-01-01 BC' AS only_bc_row_left FROM upstream_extended_file_list_temporal;
+ only_bc_row_left 
+------------------
+ t
+(1 row)
+
+\set QUIET on
+DROP TABLE upstream_extended_file_list;
+DROP TABLE upstream_extended_file_list_temporal;
+RESET DATESTYLE;

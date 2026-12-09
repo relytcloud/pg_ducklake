@@ -1,0 +1,17 @@
+NOTICE:  identifier "pg_regress/ducklake/default/add_column_if_not_exists_expression_default" will be truncated to "pg_regress/ducklake/default/add_column_if_not_exists_expression"
+-- Upstream: test/sql/default/add_column_if_not_exists_expression_default.test
+CREATE TABLE upstream_addcol_ine (i integer) USING ducklake;
+INSERT INTO upstream_addcol_ine VALUES (1);
+ALTER TABLE upstream_addcol_ine ADD COLUMN IF NOT EXISTS j integer DEFAULT random();
+ERROR:  (PGDuckDB/ducklake_alter_table_trigger_cpp) Not implemented Error: We cannot add a column with a non-literal default value. Add the column and then explicitly set the default for new values using "ALTER ... SET DEFAULT"
+-- the column exists, so its default is not looked at
+ALTER TABLE upstream_addcol_ine ADD COLUMN IF NOT EXISTS i integer DEFAULT random();
+NOTICE:  column "i" of relation "upstream_addcol_ine" already exists, skipping
+ALTER TABLE upstream_addcol_ine ADD COLUMN IF NOT EXISTS j integer DEFAULT 42;
+SELECT i, j FROM upstream_addcol_ine;
+ i | j  
+---+----
+ 1 | 42
+(1 row)
+
+DROP TABLE upstream_addcol_ine;

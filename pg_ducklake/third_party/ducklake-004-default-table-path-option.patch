@@ -1,39 +1,8 @@
-diff --git a/src/storage/ducklake_schema_entry.cpp b/src/storage/ducklake_schema_entry.cpp
-index 6b18e55..49a9fc9 100644
---- a/src/storage/ducklake_schema_entry.cpp
-+++ b/src/storage/ducklake_schema_entry.cpp
-@@ -95,7 +95,25 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateTable(CatalogTransaction t
- 	auto &duck_catalog = catalog.Cast<DuckLakeCatalog>();
- 	auto &base_info = info.Base();
- 	auto table_uuid = duck_transaction.GenerateUUID();
--	auto table_data_path = DataPath() + duck_catalog.GeneratePathFromName(table_uuid, base_info.table);
-+
-+	// Check for custom path from PostgreSQL GUC via DuckDB extension option
-+	string base_path;
-+	auto &context = transaction.GetContext();
-+	Value table_path_value;
-+
-+	if (context.TryGetCurrentSetting("ducklake_default_table_path", table_path_value) && !table_path_value.IsNull() &&
-+	    !table_path_value.ToString().empty()) {
-+		base_path = table_path_value.ToString();
-+		// Ensure trailing slash for proper path concatenation
-+		if (!StringUtil::EndsWith(base_path, duck_catalog.Separator())) {
-+			base_path += duck_catalog.Separator();
-+		}
-+		base_path += duck_catalog.GeneratePathFromName(schema_uuid, name);
-+	} else {
-+		base_path = DataPath();
-+	}
-+
-+	auto table_data_path = base_path + duck_catalog.GeneratePathFromName(table_uuid, base_info.table);
- 	return CreateTableExtended(transaction, info, std::move(table_uuid), std::move(table_data_path));
- }
- 
 diff --git a/src/ducklake_extension.cpp b/src/ducklake_extension.cpp
-index ffe9826..2ff2973 100644
+index a86a1360..100902c2 100644
 --- a/src/ducklake_extension.cpp
 +++ b/src/ducklake_extension.cpp
-@@ -31,6 +31,10 @@ static void LoadInternal(ExtensionLoader &loader) {
+@@ -34,6 +34,10 @@ static void LoadInternal(ExtensionLoader &loader) {
  	                          Value::UBIGINT(100), nullptr, SetScope::GLOBAL);
  	config.AddExtensionOption("ducklake_retry_backoff", "Backoff factor for exponentially increasing retry wait time",
  	                          LogicalType::DOUBLE, Value::DOUBLE(1.5), nullptr, SetScope::GLOBAL);
@@ -44,3 +13,33 @@ index ffe9826..2ff2973 100644
  	config.AddExtensionOption("ducklake_default_data_inlining_row_limit",
  	                          "Default row limit for data inlining (0 disables inlining)", LogicalType::UBIGINT,
  	                          Value::UBIGINT(10), nullptr, SetScope::GLOBAL);
+diff --git a/src/storage/ducklake_schema_entry.cpp b/src/storage/ducklake_schema_entry.cpp
+index bed90e74..67bfc0f5 100644
+--- a/src/storage/ducklake_schema_entry.cpp
++++ b/src/storage/ducklake_schema_entry.cpp
+@@ -164,7 +164,24 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateTable(CatalogTransaction t
+ 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
+ 	auto &base_info = info.Base();
+ 	auto table_uuid = duck_transaction.GenerateUUID();
+-	auto table_data_path = GenerateTableDataPath(table_uuid, base_info.GetTableName().GetIdentifierName());
++
++	// Check for custom path from PostgreSQL GUC via DuckDB extension option
++	auto &duck_catalog = catalog.Cast<DuckLakeCatalog>();
++	auto &table_name = base_info.GetTableName().GetIdentifierName();
++	string table_data_path;
++	Value table_path_value;
++	if (transaction.GetContext().TryGetCurrentSetting("ducklake_default_table_path", table_path_value) &&
++	    !table_path_value.IsNull() && !table_path_value.ToString().empty()) {
++		auto base_path = table_path_value.ToString();
++		// Ensure trailing slash for proper path concatenation
++		if (!StringUtil::EndsWith(base_path, duck_catalog.Separator())) {
++			base_path += duck_catalog.Separator();
++		}
++		base_path += duck_catalog.GeneratePathFromName(schema_uuid, name.GetIdentifierName());
++		table_data_path = base_path + duck_catalog.GeneratePathFromName(table_uuid, table_name);
++	} else {
++		table_data_path = GenerateTableDataPath(table_uuid, table_name);
++	}
+ 	return CreateTableExtended(transaction, info, std::move(table_uuid), std::move(table_data_path));
+ }
+ 

@@ -1,0 +1,152 @@
+NOTICE:  identifier "pg_regress/ducklake/rewrite_data_files/test_rewrite_after_partition_evolution" will be truncated to "pg_regress/ducklake/rewrite_data_files/test_rewrite_after_parti"
+-- Upstream: test/sql/rewrite_data_files/test_rewrite_after_partition_evolution.test
+-- Rewriting a file repeatedly after partition evolution remains valid.
+CALL ducklake.set_option('data_inlining_row_limit', 0);
+CALL ducklake.set_option('rewrite_delete_threshold', 0);
+SELECT ducklake.raw_query($$
+    SET VARIABLE upstream_first_snapshot = (SELECT max(snapshot_id) + 1 FROM ducklake_snapshots('pgducklake'))
+$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+CREATE TABLE upstream_rewrite_evolution (source text, dt date, v integer) USING ducklake;
+CALL ducklake.set_partition('upstream_rewrite_evolution'::regclass, 'source');
+INSERT INTO upstream_rewrite_evolution VALUES
+    ('same', DATE '2026-01-01', 1), ('same', DATE '2026-01-01', 2), ('same', DATE '2026-01-01', 3);
+CALL ducklake.set_partition('upstream_rewrite_evolution'::regclass, 'source', 'year(dt)', 'month(dt)');
+DELETE FROM upstream_rewrite_evolution WHERE v = 1;
+SELECT ducklake.raw_query($$
+    SET VARIABLE upstream_expired = (
+        SELECT list(snapshot_id) FROM ducklake_snapshots('pgducklake')
+        WHERE snapshot_id >= getvariable('upstream_first_snapshot'))
+$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT r['files_processed']::bigint AS files_processed, r['files_created']::bigint AS files_created
+FROM ducklake.rewrite_data_files('upstream_rewrite_evolution'::regclass) AS r;
+ files_processed | files_created 
+-----------------+---------------
+               1 |             1
+(1 row)
+
+-- Expire every snapshot of this table older than the rewrite.
+SELECT * FROM ducklake.query($$
+    SELECT count(*) >= 5 AS expired
+    FROM ducklake_expire_snapshots('pgducklake', versions => getvariable('upstream_expired'))
+$$);
+ expired 
+---------
+ t
+(1 row)
+
+DELETE FROM upstream_rewrite_evolution WHERE v = 2;
+SELECT r['files_processed']::bigint AS files_processed, r['files_created']::bigint AS files_created
+FROM ducklake.rewrite_data_files('upstream_rewrite_evolution'::regclass) AS r;
+ files_processed | files_created 
+-----------------+---------------
+               1 |             1
+(1 row)
+
+SELECT v FROM upstream_rewrite_evolution ORDER BY v;
+ v 
+---
+ 3
+(1 row)
+
+-- A partition change with the same number of fields must use the old field name.
+CREATE TABLE upstream_rewrite_same_cardinality (source text, id text, v integer) USING ducklake;
+BEGIN;
+CALL ducklake.set_partition('upstream_rewrite_same_cardinality'::regclass, 'source');
+INSERT INTO upstream_rewrite_same_cardinality VALUES ('old', 'new', 1), ('old', 'new', 2), ('old', 'new', 3);
+CALL ducklake.set_partition('upstream_rewrite_same_cardinality'::regclass, 'id');
+COMMIT;
+SELECT count(*) AS files_with_unknown_partition
+FROM ducklake.ducklake_data_file f JOIN ducklake.ducklake_table t USING (table_id)
+WHERE t.table_name = 'upstream_rewrite_same_cardinality' AND f.partition_id IS NOT NULL
+  AND f.partition_id NOT IN (SELECT partition_id FROM ducklake.ducklake_partition_info);
+ files_with_unknown_partition 
+------------------------------
+                            0
+(1 row)
+
+DELETE FROM upstream_rewrite_same_cardinality WHERE v = 1;
+SELECT count(*) AS rewrites FROM ducklake.rewrite_data_files('upstream_rewrite_same_cardinality'::regclass);
+ rewrites 
+----------
+        1
+(1 row)
+
+DELETE FROM upstream_rewrite_same_cardinality WHERE v = 2;
+SELECT count(*) AS rewrites FROM ducklake.rewrite_data_files('upstream_rewrite_same_cardinality'::regclass);
+ rewrites 
+----------
+        1
+(1 row)
+
+SELECT r['data_file']::text LIKE '%/source=old/%' AS in_old_partition_dir
+FROM ducklake.list_files('upstream_rewrite_same_cardinality'::regclass) AS r;
+ in_old_partition_dir 
+----------------------
+ t
+(1 row)
+
+SELECT v FROM upstream_rewrite_same_cardinality;
+ v 
+---
+ 3
+(1 row)
+
+-- Path construction must still resolve an old partition field after it has been dropped from the current schema.
+CREATE TABLE upstream_rewrite_dropped_field (source text, v integer) USING ducklake;
+CALL ducklake.set_partition('upstream_rewrite_dropped_field'::regclass, 'source');
+INSERT INTO upstream_rewrite_dropped_field VALUES ('old', 1), ('old', 2), ('old', 3);
+CALL ducklake.reset_partition('upstream_rewrite_dropped_field'::regclass);
+ALTER TABLE upstream_rewrite_dropped_field DROP COLUMN source;
+DELETE FROM upstream_rewrite_dropped_field WHERE v = 1;
+SELECT count(*) AS rewrites FROM ducklake.rewrite_data_files('upstream_rewrite_dropped_field'::regclass);
+ rewrites 
+----------
+        1
+(1 row)
+
+DELETE FROM upstream_rewrite_dropped_field WHERE v = 2;
+SELECT count(*) AS rewrites FROM ducklake.rewrite_data_files('upstream_rewrite_dropped_field'::regclass);
+ rewrites 
+----------
+        1
+(1 row)
+
+SELECT r['data_file']::text LIKE '%/source=old/%' AS in_old_partition_dir
+FROM ducklake.list_files('upstream_rewrite_dropped_field'::regclass) AS r;
+ in_old_partition_dir 
+----------------------
+ t
+(1 row)
+
+SELECT v FROM upstream_rewrite_dropped_field;
+ v 
+---
+ 3
+(1 row)
+
+SELECT ducklake.raw_query($$ RESET VARIABLE upstream_first_snapshot $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT ducklake.raw_query($$ RESET VARIABLE upstream_expired $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+DROP TABLE upstream_rewrite_evolution;
+DROP TABLE upstream_rewrite_same_cardinality;
+DROP TABLE upstream_rewrite_dropped_field;
+CALL ducklake.set_option('rewrite_delete_threshold', 0.95);

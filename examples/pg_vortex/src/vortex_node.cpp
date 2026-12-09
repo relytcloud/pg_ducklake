@@ -29,9 +29,9 @@ extern "C" {
 namespace pg_vortex {
 
 bool vortex_explain_analyze = false;
-duckdb::ExplainFormat vortex_explain_format = duckdb::ExplainFormat::DEFAULT;
+duckdb::ProfilerPrintFormat vortex_explain_format = duckdb::ProfilerPrintFormat::Default();
 
-#define NEED_JSON_PLAN(explain_format) (explain_format == duckdb::ExplainFormat::JSON)
+#define NEED_JSON_PLAN(explain_format) (explain_format == duckdb::ProfilerPrintFormat::JSON())
 
 CustomScanMethods vortex_scan_scan_methods;
 static CustomExecMethods vortex_scan_exec_methods;
@@ -50,39 +50,6 @@ typedef struct VortexScanState {
 	duckdb::unique_ptr<duckdb::DataChunk> current_data_chunk;
 	duckdb::idx_t current_row;
 } VortexScanState;
-
-static bool
-ContainsPostgresTable(Node *node, void * /*context*/) {
-	if (node == NULL)
-		return false;
-
-	if (IsA(node, Query)) {
-		Query *query = (Query *)node;
-		List *rtable = query->rtable;
-		foreach_node(RangeTblEntry, rte, rtable) {
-			if (rte->relid == InvalidOid) {
-				// Function RTEs (read_vortex) have invalid relid.
-				continue;
-			}
-			char relkind = get_rel_relkind(rte->relid);
-			if (relkind == RELKIND_VIEW) {
-				continue;
-			}
-			return true;
-		}
-#if PG_VERSION_NUM >= 160000
-		return query_tree_walker(query, ContainsPostgresTable, NULL, 0);
-#else
-		return query_tree_walker(query, (bool (*)())((void *)ContainsPostgresTable), NULL, 0);
-#endif
-	}
-
-#if PG_VERSION_NUM >= 160000
-	return expression_tree_walker(node, ContainsPostgresTable, NULL);
-#else
-	return expression_tree_walker(node, (bool (*)())((void *)ContainsPostgresTable), NULL);
-#endif
-}
 
 static void
 CleanupVortexScanState(VortexScanState *state) {
@@ -185,7 +152,7 @@ ExecuteQuery(VortexScanState *state) {
 	auto &prepared = *state->prepared_statement;
 	auto pg_params = state->params;
 	const auto num_params = pg_params ? pg_params->numParams : 0;
-	duckdb::case_insensitive_map_t<duckdb::BoundParameterData> named_values;
+	duckdb::identifier_map_t<duckdb::BoundParameterData> named_values;
 
 	for (int i = 0; i < num_params; i++) {
 		ParamExternData *pg_param;
@@ -198,7 +165,7 @@ ExecuteQuery(VortexScanState *state) {
 			pg_param = &pg_params->params[i];
 		}
 
-		if (prepared.named_param_map.count(duckdb::to_string(i + 1)) == 0) {
+		if (prepared.GetNamedParameterMap().count(duckdb::Identifier(duckdb::to_string(i + 1))) == 0) {
 			continue;
 		}
 
@@ -211,19 +178,19 @@ ExecuteQuery(VortexScanState *state) {
 			oss << "parameter '" << i << "' has an invalid type (" << pg_param->ptype << ") during query execution";
 			throw duckdb::Exception(duckdb::ExceptionType::EXECUTOR, oss.str().c_str());
 		}
-		named_values[duckdb::to_string(i + 1)] = duckdb::BoundParameterData(duckdb_param);
+		named_values[duckdb::Identifier(duckdb::to_string(i + 1))] = duckdb::BoundParameterData(duckdb_param);
 	}
 
-	bool allow_stream_result = !ContainsPostgresTable((Node *)state->query, NULL);
-	auto pending = prepared.PendingQuery(named_values, allow_stream_result);
+	auto pending = prepared.Submit(named_values);
 	if (pending->HasError()) {
 		return pending->ThrowError();
 	}
+	pending->Materialize();
 
-	duckdb::PendingExecutionResult execution_result = duckdb::PendingExecutionResult::RESULT_NOT_READY;
+	auto execution_result = duckdb::QueryResultState::NOT_READY;
 	while (true) {
 		execution_result = pending->ExecuteTask();
-		if (duckdb::PendingQueryResult::IsResultReady(execution_result)) {
+		if (duckdb::IsTerminal(execution_result)) {
 			break;
 		}
 		if (QueryCancelPending) {
@@ -234,9 +201,8 @@ ExecuteQuery(VortexScanState *state) {
 			try {
 				do {
 					execution_result = pending->ExecuteTask();
-				} while (execution_result != duckdb::PendingExecutionResult::EXECUTION_ERROR &&
-				         execution_result != duckdb::PendingExecutionResult::NO_TASKS_AVAILABLE &&
-				         execution_result != duckdb::PendingExecutionResult::EXECUTION_FINISHED);
+				} while (!duckdb::IsTerminal(execution_result) &&
+				         execution_result != duckdb::QueryResultState::NO_TASKS_AVAILABLE);
 				pending->Close();
 			} catch (std::exception &) {
 			}
@@ -245,12 +211,12 @@ ExecuteQuery(VortexScanState *state) {
 		}
 	}
 
-	if (execution_result == duckdb::PendingExecutionResult::EXECUTION_ERROR) {
+	if (execution_result == duckdb::QueryResultState::EXECUTION_ERROR) {
 		return pending->ThrowError();
 	}
 
-	state->query_results = pending->Execute();
-	state->column_count = state->query_results->ColumnCount();
+	state->column_count = pending->ColumnCount();
+	state->query_results = std::move(pending);
 	state->is_executed = true;
 }
 

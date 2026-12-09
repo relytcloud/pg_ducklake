@@ -6,16 +6,17 @@
 #include <common/ducklake_options.hpp>
 #include <common/ducklake_snapshot.hpp>
 #include <duckdb/common/unique_ptr.hpp>
-#include <metadata_manager/postgres_metadata_manager.hpp>
+#include <metadata_manager/ducklake_metadata_manager_v1_1.hpp>
+#include <metadata_manager/postgres_native_metadata_manager.hpp>
 #include <storage/ducklake_metadata_info.hpp>
 #include <storage/ducklake_metadata_manager.hpp>
 #include <storage/ducklake_transaction.hpp>
 
 namespace pgducklake {
 
-class PgDuckLakeMetadataManager : public duckdb::PostgresMetadataManager {
+class PgDuckLakeMetadataManager : public duckdb::PostgresNativeMetadataManager {
 public:
-	explicit PgDuckLakeMetadataManager(duckdb::DuckLakeTransaction &transaction);
+	explicit PgDuckLakeMetadataManager(duckdb::DuckLakeTransaction &transaction, bool v1_1 = false);
 	~PgDuckLakeMetadataManager() override;
 
 	static duckdb::unique_ptr<duckdb::DuckLakeMetadataManager>
@@ -23,24 +24,28 @@ public:
 		return duckdb::make_uniq<PgDuckLakeMetadataManager>(transaction);
 	}
 
-	// No-snapshot SPI execution primitive.
-	duckdb::unique_ptr<duckdb::QueryResult> Execute(duckdb::string query) override;
-	duckdb::unique_ptr<duckdb::QueryResult> Execute(duckdb::DuckLakeSnapshot snapshot, duckdb::string query) override;
+	duckdb::unique_ptr<duckdb::QueryResult> Execute(duckdb::string &query) override;
+	duckdb::unique_ptr<duckdb::QueryResult> Execute(duckdb::DuckLakeSnapshot snapshot, duckdb::string &query) override;
 	duckdb::unique_ptr<duckdb::QueryResult> ExecuteCommit(duckdb::DuckLakeSnapshot snapshot,
-	                                                      duckdb::string query) override;
+	                                                      duckdb::string &query) override;
+	duckdb::unique_ptr<duckdb::QueryResult> ExecuteInTransaction(duckdb::string &query) override;
 
-	duckdb::unique_ptr<duckdb::QueryResult> Query(duckdb::string query) override;
-	duckdb::unique_ptr<duckdb::QueryResult> Query(duckdb::DuckLakeSnapshot snapshot, duckdb::string query) override;
+	duckdb::unique_ptr<duckdb::QueryResult> Query(duckdb::string &query) override;
+	duckdb::unique_ptr<duckdb::QueryResult> Query(duckdb::DuckLakeSnapshot snapshot, duckdb::string &query) override;
 
-	duckdb::unique_ptr<duckdb::QueryResult>
-	ReadInlinedData(duckdb::DuckLakeSnapshot snapshot, const duckdb::string &inlined_table_name,
-	                const duckdb::vector<duckdb::string> &columns_to_read) override;
+	// Inlined-data reads are DuckDB-dialect SQL; run them in DuckDB over the PG heap scan.
+	duckdb::unique_ptr<duckdb::QueryResult> QueryInlinedData(duckdb::DuckLakeSnapshot snapshot,
+	                                                         duckdb::string query) override;
 
-	duckdb::unique_ptr<duckdb::QueryResult>
-	ReadAllInlinedDataForFlush(duckdb::DuckLakeSnapshot snapshot, const duckdb::string &inlined_table_name,
-	                           const duckdb::vector<duckdb::string> &columns_to_read) override;
-
-	duckdb::vector<duckdb::string> GetFlushPartitionSQLExpressions(const duckdb::DuckLakeTableEntry &table) override;
+	// DuckLake swaps managers per catalog format version; keep the SPI one.
+	duckdb::unique_ptr<duckdb::DuckLakeMetadataManager> CreateForVersion(duckdb::DuckLakeVersion version) override;
+	duckdb::string GetSchemaTableStatement() override;
+	duckdb::string GetDataFileTableStatement() override;
+	duckdb::string GetDeleteFileTableStatement() override;
+	duckdb::string GetFileColumnStatsTableStatement() override;
+	duckdb::string GetTableColumnStatsTableStatement() override;
+	duckdb::string GetCreateTableStatements() override;
+	duckdb::string GetVersionString() override;
 
 	static bool IsInitialized();
 	// In-process SPI backend has no DuckDB metadata connection: the base AttachMetadata
@@ -52,16 +57,14 @@ public:
 
 private:
 	static void EnsureSnapshotTrigger();
+	// Source of the v1.1 metadata DDL; null for a v1.0 catalog.
+	duckdb::unique_ptr<duckdb::DuckLakeMetadataManagerV1_1<duckdb::PostgresMetadataManager>> v1_1_statements;
 
 protected:
-	duckdb::string GetInlinedTableQueries(duckdb::DuckLakeSnapshot commit_snapshot,
-	                                      const duckdb::DuckLakeTableInfo &table, duckdb::string &inlined_tables,
-	                                      duckdb::string &inlined_table_queries) override;
-
-	// Runs in-process via SPI, so use the base class's plain-SQL form rather than
-	// PostgresMetadataManager's postgres_query()-wrapped variant (DuckDB postgres_scanner).
-	duckdb::string GenerateFileColumnStatsCTEBody(const duckdb::CTERequirement &req,
-	                                              duckdb::TableIndex table_id) override;
+	duckdb::Identifier GetInlinedTableQueries(duckdb::DuckLakeSnapshot commit_snapshot,
+	                                          const duckdb::DuckLakeTableInfo &table,
+	                                          duckdb::vector<duckdb::string> &inlined_tables,
+	                                          duckdb::string &inlined_table_queries) override;
 };
 
 /* Direct-insert planner-time state. GetTableInliningInfo() returns true only for

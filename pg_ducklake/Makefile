@@ -30,17 +30,28 @@ DUCKLAKE_EXT_LIB := $(DUCKDB_BUILD_DIR)/extension/ducklake/libducklake_extension
 
 POSTGRES_SCANNER_EXT_LIB := $(DUCKDB_BUILD_DIR)/extension/postgres_scanner/libpostgres_scanner_extension.a
 
-# DuckLake needs CRoaring (deletion vectors). CI provides a vcpkg toolchain via
-# VCPKG_TOOLCHAIN_PATH, with the vendored ducklake dir as the manifest dir;
-# without one (local macOS) find_package falls back to homebrew croaring.
+# DuckLake needs CRoaring (deletion vectors) and postgres_scanner needs libpq.
+# CI provides a vcpkg toolchain via VCPKG_TOOLCHAIN_PATH, with vcpkg.json here
+# as the manifest; without one (local macOS) find_package falls back to homebrew.
 ifneq ($(VCPKG_TOOLCHAIN_PATH),)
 DUCKDB_EXTRA_CMAKE_VARS += -DCMAKE_TOOLCHAIN_FILE='$(VCPKG_TOOLCHAIN_PATH)' -DVCPKG_BUILD=1
-DUCKDB_EXTRA_CMAKE_VARS += -DVCPKG_MANIFEST_DIR='$(DUCKLAKE_DIR)'
+DUCKDB_EXTRA_CMAKE_VARS += -DVCPKG_MANIFEST_DIR='$(CURDIR)'
 ifneq ($(VCPKG_TARGET_TRIPLET),)
 DUCKDB_EXTRA_CMAKE_VARS += -DVCPKG_TARGET_TRIPLET='$(VCPKG_TARGET_TRIPLET)'
 endif
 # vcpkg manifest mode installs static deps under the duckdb build dir.
 ROARING_LIB_DIR := $(DUCKDB_BUILD_DIR)/vcpkg_installed/$(VCPKG_TARGET_TRIPLET)/lib
+endif
+
+# postgres_scanner needs libpq >= 18 (OAuth hooks), whatever the target
+# PostgreSQL version. With vcpkg it is a static archive that lands in the
+# bundle; without one (local macOS) point LIBPQ_ROOT at an install, by default
+# homebrew's libpq.
+ifeq ($(VCPKG_TOOLCHAIN_PATH),)
+LIBPQ_ROOT ?= $(shell brew --prefix libpq 2>/dev/null)
+ifneq ($(LIBPQ_ROOT),)
+DUCKDB_EXTRA_CMAKE_VARS += -DPostgreSQL_ROOT='$(LIBPQ_ROOT)'
+endif
 endif
 
 PG_DUCKLAKE_LINK_FLAGS = $(FULL_DUCKDB_LIB)
@@ -60,6 +71,10 @@ ifneq ($(ROARING_LIB_DIR),)
 	PG_DUCKLAKE_LINK_FLAGS += $(ROARING_LIB_DIR)/libroaring.a
 else
 	PG_DUCKLAKE_LINK_FLAGS += -lroaring
+endif
+ifneq ($(LIBPQ_ROOT),)
+	# By path: -lpq would bind to the target PostgreSQL's own, possibly older, libpq.
+	PG_DUCKLAKE_LINK_FLAGS += $(firstword $(wildcard $(LIBPQ_ROOT)/lib/libpq.dylib $(LIBPQ_ROOT)/lib/libpq.so))
 endif
 ifneq ($(shell uname -s),Darwin)
 	PG_DUCKLAKE_LINK_FLAGS += -Wl,--exclude-libs,ALL

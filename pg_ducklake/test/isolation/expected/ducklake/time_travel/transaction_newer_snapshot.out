@@ -1,0 +1,93 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1_begin s1_visible s2_insert1 s1_visible s2_mark s1_at_time s1_changes_time s1_rollback s1_begin s1_count s2_insert2 s1_visible s1_rollback s1_changes_newer_version s1_visible
+attached
+--------
+t       
+(1 row)
+
+step s1_begin: BEGIN;
+step s1_visible: 
+  SELECT count(*) AS rows,
+         (SELECT max(r['snapshot_id']::bigint) FROM ducklake.snapshots() AS r)
+           - (SELECT base FROM upstream_iso_newer_snapshot_mark) AS newer_snapshots
+    FROM upstream_iso_newer_snapshot;
+
+rows|newer_snapshots
+----+---------------
+  10|              0
+(1 row)
+
+step s2_insert1: INSERT INTO upstream_iso_newer_snapshot SELECT g FROM generate_series(100, 149) AS g;
+step s1_visible: 
+  SELECT count(*) AS rows,
+         (SELECT max(r['snapshot_id']::bigint) FROM ducklake.snapshots() AS r)
+           - (SELECT base FROM upstream_iso_newer_snapshot_mark) AS newer_snapshots
+    FROM upstream_iso_newer_snapshot;
+
+rows|newer_snapshots
+----+---------------
+  10|              0
+(1 row)
+
+step s2_mark: UPDATE upstream_iso_newer_snapshot_mark SET after_insert = clock_timestamp();
+step s1_at_time: 
+  SELECT upstream_iso_newer_snapshot_query(
+    'SELECT count(*) FROM ducklake.time_travel(''upstream_iso_newer_snapshot''::regclass, $AFTER)');
+
+upstream_iso_newer_snapshot_query
+---------------------------------
+                               10
+(1 row)
+
+step s1_changes_time: 
+  SELECT upstream_iso_newer_snapshot_query(
+    'SELECT count(*) FROM ducklake.table_changes(''upstream_iso_newer_snapshot''::regclass,
+       ''2000-01-01 00:00:00+00''::timestamptz, $AFTER)');
+
+upstream_iso_newer_snapshot_query
+---------------------------------
+                               10
+(1 row)
+
+step s1_rollback: ROLLBACK;
+step s1_begin: BEGIN;
+step s1_count: SELECT count(*) FROM upstream_iso_newer_snapshot;
+count
+-----
+   60
+(1 row)
+
+step s2_insert2: INSERT INTO upstream_iso_newer_snapshot SELECT g FROM generate_series(200, 249) AS g;
+step s1_visible: 
+  SELECT count(*) AS rows,
+         (SELECT max(r['snapshot_id']::bigint) FROM ducklake.snapshots() AS r)
+           - (SELECT base FROM upstream_iso_newer_snapshot_mark) AS newer_snapshots
+    FROM upstream_iso_newer_snapshot;
+
+rows|newer_snapshots
+----+---------------
+  60|              1
+(1 row)
+
+step s1_rollback: ROLLBACK;
+step s1_changes_newer_version: 
+  SELECT upstream_iso_newer_snapshot_query(
+    'SELECT count(*) FROM ducklake.table_changes(''upstream_iso_newer_snapshot''::regclass, $FIRST::bigint, $BASE2::bigint)');
+
+upstream_iso_newer_snapshot_query
+---------------------------------
+                              110
+(1 row)
+
+step s1_visible: 
+  SELECT count(*) AS rows,
+         (SELECT max(r['snapshot_id']::bigint) FROM ducklake.snapshots() AS r)
+           - (SELECT base FROM upstream_iso_newer_snapshot_mark) AS newer_snapshots
+    FROM upstream_iso_newer_snapshot;
+
+rows|newer_snapshots
+----+---------------
+ 110|              2
+(1 row)
+

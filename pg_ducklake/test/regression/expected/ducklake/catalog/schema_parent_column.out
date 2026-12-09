@@ -1,0 +1,27 @@
+-- Upstream: test/sql/catalog/schema_parent_column.test
+-- A 1.1 catalog stores a NULL schema parent for flat schemas.
+SELECT value FROM ducklake.ducklake_metadata WHERE key = 'version';
+ value 
+-------
+ 1.1
+(1 row)
+
+CREATE SCHEMA upstream_spc_s;
+CREATE TABLE upstream_spc_s.t (i integer) USING ducklake;
+CALL ducklake.recycle_ddb();
+SELECT count(*) FROM upstream_spc_s.t;
+ count 
+-------
+     0
+(1 row)
+
+SELECT schema_name, parent_schema_id FROM ducklake.ducklake_schema
+WHERE schema_name IN ('main', 'upstream_spc_s') AND end_snapshot IS NULL ORDER BY schema_name;
+  schema_name   | parent_schema_id 
+----------------+------------------
+ main           |                 
+ upstream_spc_s |                 
+(2 rows)
+
+DROP SCHEMA upstream_spc_s CASCADE;
+NOTICE:  drop cascades to table upstream_spc_s.t

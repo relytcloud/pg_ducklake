@@ -1,0 +1,98 @@
+-- Upstream: test/sql/benchmark/flush_inlined_data.test
+-- A productive flush preserves history. The upstream restore of a copied DuckDB metadata file is not applicable.
+CALL ducklake.set_option('data_inlining_row_limit', 100);
+BEGIN;
+CREATE TABLE upstream_bench_flush_i USING ducklake AS SELECT g AS id, g * 3 AS v FROM generate_series(0, 99) AS g;
+CREATE TABLE upstream_bench_flush_f USING ducklake AS SELECT g AS id, g * 3 AS v FROM generate_series(0, 999) AS g;
+COMMIT;
+SELECT max(snapshot_id) AS v1 FROM ducklake.ducklake_snapshot \gset
+SELECT table_id AS f_id FROM ducklake.ducklake_table
+WHERE table_name = 'upstream_bench_flush_f' AND end_snapshot IS NULL \gset
+SELECT table_id AS i_id FROM ducklake.ducklake_table
+WHERE table_name = 'upstream_bench_flush_i' AND end_snapshot IS NULL \gset
+DELETE FROM upstream_bench_flush_f WHERE id >= 850;
+SELECT max(snapshot_id) AS v2 FROM ducklake.ducklake_snapshot \gset
+DELETE FROM upstream_bench_flush_f WHERE id < 5;
+SELECT max(snapshot_id) AS v3 FROM ducklake.ducklake_snapshot \gset
+SELECT format('SELECT count(*) AS inlined_deletes FROM ducklake.ducklake_inlined_delete_%s', :f_id) AS count_inlined \gset
+:count_inlined;
+ inlined_deletes 
+-----------------
+               5
+(1 row)
+
+SELECT count(*) AS flushed_tables, sum(r['rows_flushed']::bigint) AS rows_flushed
+FROM ducklake.flush_inlined_data() AS r WHERE r['table_name']::text LIKE 'upstream_bench_flush_%';
+ flushed_tables | rows_flushed 
+----------------+--------------
+              1 |          100
+(1 row)
+
+:count_inlined;
+ inlined_deletes 
+-----------------
+               0
+(1 row)
+
+SELECT count(*), sum(delete_count) FROM ducklake.ducklake_delete_file WHERE table_id = :f_id AND end_snapshot IS NULL;
+ count | sum 
+-------+-----
+     1 | 155
+(1 row)
+
+SELECT count(*), sum(record_count) FROM ducklake.ducklake_data_file
+WHERE table_id IN (:f_id, :i_id) AND end_snapshot IS NULL;
+ count | sum  
+-------+------
+     2 | 1100
+(1 row)
+
+SELECT count(*), sum(id), sum(v) FROM upstream_bench_flush_i;
+ count | sum  |  sum  
+-------+------+-------
+   100 | 4950 | 14850
+(1 row)
+
+SELECT count(*), sum(id), sum(v) FROM upstream_bench_flush_f;
+ count |  sum   |   sum   
+-------+--------+---------
+   845 | 360815 | 1082445
+(1 row)
+
+SELECT count(*), sum(r['id']::bigint), sum(r['v']::bigint)
+FROM ducklake.time_travel('upstream_bench_flush_i'::regclass, :v1) AS r;
+ count | sum  |  sum  
+-------+------+-------
+   100 | 4950 | 14850
+(1 row)
+
+SELECT count(*), sum(r['id']::bigint), sum(r['v']::bigint)
+FROM ducklake.time_travel('upstream_bench_flush_f'::regclass, :v3) AS r;
+ count |  sum   |   sum   
+-------+--------+---------
+   845 | 360815 | 1082445
+(1 row)
+
+SELECT count(*), sum(r['id']::bigint), sum(r['v']::bigint)
+FROM ducklake.time_travel('upstream_bench_flush_f'::regclass, :v2) AS r;
+ count |  sum   |   sum   
+-------+--------+---------
+   850 | 360825 | 1082475
+(1 row)
+
+SELECT count(*), sum(r['id']::bigint), sum(r['v']::bigint)
+FROM ducklake.time_travel('upstream_bench_flush_f'::regclass, :v1) AS r;
+ count |  sum   |   sum   
+-------+--------+---------
+  1000 | 499500 | 1498500
+(1 row)
+
+SELECT max(snapshot_id) - :v3 AS flush_snapshots FROM ducklake.ducklake_snapshot;
+ flush_snapshots 
+-----------------
+               1
+(1 row)
+
+DROP TABLE upstream_bench_flush_i;
+DROP TABLE upstream_bench_flush_f;
+CALL ducklake.set_option('data_inlining_row_limit', 0);

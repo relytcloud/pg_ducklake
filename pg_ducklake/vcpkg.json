@@ -1,0 +1,6 @@
+{
+  "dependencies": [
+    "roaring",
+    "libpq"
+  ]
+}

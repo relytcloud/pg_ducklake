@@ -40,7 +40,7 @@ SELECT * FROM duckdb.query($$ SELECT extension_name, loaded, installed, installe
 ----------------+--------+-----------+----------------
  core_functions | t      | t         | 
  httpfs         | t      | t         | 
- icu            | t      | t         | core
+ icu            | t      | t         | 
  json           | t      | t         | 
  nanoarrow      | t      | t         | 
  parquet        | t      | t         | 
@@ -67,7 +67,7 @@ SELECT * FROM duckdb.query($$ SELECT extension_name, loaded, installed, installe
 ----------------+--------+-----------+----------------
  core_functions | t      | t         | 
  httpfs         | t      | t         | 
- icu            | t      | t         | core
+ icu            | t      | t         | 
  json           | t      | t         | 
  nanoarrow      | t      | t         | 
  parquet        | t      | t         | 
@@ -92,7 +92,7 @@ SELECT * FROM duckdb.query($$ SELECT extension_name, loaded, installed, installe
  aws            | t      | t         | core
  core_functions | t      | t         | 
  httpfs         | t      | t         | 
- icu            | t      | t         | core
+ icu            | t      | t         | 
  json           | t      | t         | 
  nanoarrow      | t      | t         | 
  parquet        | t      | t         | 
@@ -162,7 +162,7 @@ SELECT * FROM duckdb.query($$ SELECT extension_name, loaded, installed, installe
  aws            | t      | t         | core
  core_functions | t      | t         | 
  httpfs         | t      | t         | 
- icu            | t      | t         | core
+ icu            | t      | t         | 
  json           | t      | t         | 
  nanoarrow      | t      | t         | 
  parquet        | t      | t         | 
@@ -176,7 +176,7 @@ SELECT * FROM duckdb.query($$ SELECT extension_name, loaded, installed, installe
 ----------------+--------+-----------+----------------
  core_functions | t      | t         | 
  httpfs         | t      | t         | 
- icu            | t      | t         | core
+ icu            | t      | t         | 
  json           | t      | t         | 
  nanoarrow      | t      | t         | 
  parquet        | t      | t         | 
@@ -196,7 +196,7 @@ SELECT * FROM duckdb.query($$ SELECT extension_name, loaded, installed, installe
 ----------------+--------+-----------+----------------
  core_functions | t      | t         | 
  httpfs         | t      | t         | 
- icu            | t      | t         | core
+ icu            | t      | t         | 
  json           | t      | t         | 
  nanoarrow      | t      | t         | 
  parquet        | t      | t         | 

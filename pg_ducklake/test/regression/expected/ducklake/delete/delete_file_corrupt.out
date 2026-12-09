@@ -1,0 +1,58 @@
+-- Upstream: test/sql/delete/delete_file_corrupt.test
+-- Scanning a table whose parquet delete file is corrupt fails with a clear error.
+CALL ducklake.set_option('data_inlining_row_limit', 0);
+CALL ducklake.set_option('write_deletion_vectors', false);
+CREATE TABLE upstream_delete_file_corrupt USING ducklake AS
+SELECT i::integer AS i FROM generate_series(0, 9) AS g(i);
+DELETE FROM upstream_delete_file_corrupt WHERE i = 0;
+SELECT sum(i) FROM upstream_delete_file_corrupt;
+ sum 
+-----
+  45
+(1 row)
+
+SELECT ducklake.raw_query($$
+    SET VARIABLE upstream_delete_path = (
+        SELECT delete_file FROM ducklake_list_files('pgducklake', 'upstream_delete_file_corrupt', schema => 'public'))
+$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+-- A delete file holds the file path and the position of every deleted row.
+SELECT ducklake.raw_query($$ COPY (SELECT 42 AS x) TO (getvariable('upstream_delete_path')) (FORMAT PARQUET) $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT sum(i) FROM upstream_delete_file_corrupt;
+ERROR:  XX000
+\set VERBOSITY default
+SELECT regexp_replace(:'LAST_ERROR_MESSAGE', 'delete file \S+', 'delete file <path>') AS error;
+                                                                              error                                                                              
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------
+ (PGDuckDB/Duckdb_ExecCustomScan_Cpp) Invalid Input Error: Invalid schema contained in the delete file <path> - expected file_name/position/[snapshot_id or row]
+(1 row)
+
+-- The positions must be strictly increasing.
+SELECT ducklake.raw_query($$
+    COPY (SELECT * FROM (VALUES ('f', 5::BIGINT), ('f', 2::BIGINT)) v(file_path, pos))
+    TO (getvariable('upstream_delete_path')) (FORMAT PARQUET)
+$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT sum(i) FROM upstream_delete_file_corrupt;
+ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) Invalid Input Error: Invalid delete data - row ids must be sorted and strictly increasing - but found 2 after 5
+SELECT ducklake.raw_query($$ RESET VARIABLE upstream_delete_path $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+DROP TABLE upstream_delete_file_corrupt;

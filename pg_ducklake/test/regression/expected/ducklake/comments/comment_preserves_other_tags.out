@@ -39,19 +39,19 @@ JOIN ducklake.ducklake_column c USING (table_id)
 WHERE t.table_name = 'upstream_comment_tags' AND t.end_snapshot IS NULL
   AND c.column_name = 'i' AND c.end_snapshot IS NULL;
 COMMENT ON COLUMN upstream_comment_tags.i IS 'col comment';
-ERROR:  (PGDuckDB/ducklake_comment_trigger_cpp) Not implemented Error: Only comment tags are supported for columns currently
 SELECT tag.key, tag.value, tag.end_snapshot IS NULL AS active
 FROM ducklake.ducklake_column_tag tag
 JOIN ducklake.ducklake_table t USING (table_id)
 WHERE t.table_name = 'upstream_comment_tags'
 ORDER BY tag.key, active;
- key | value | active 
------+-------+--------
- pii | true  | t
-(1 row)
+   key   |    value    | active 
+---------+-------------+--------
+ comment | col comment | t
+ pii     | true        | t
+(2 rows)
 
--- Remove injected unsupported tags so this skipped mapping cannot contaminate
--- later tests sharing the regression database.
+-- Remove the injected tags so they cannot contaminate later tests sharing
+-- the regression database.
 DELETE FROM ducklake.ducklake_column_tag tag
 USING ducklake.ducklake_table t
 WHERE tag.table_id = t.table_id

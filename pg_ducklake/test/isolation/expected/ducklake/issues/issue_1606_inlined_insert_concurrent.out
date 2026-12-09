@@ -1,0 +1,19 @@
+Parsed test spec with 3 sessions
+s1: NOTICE:  identifier "isolation/ducklake/issues/issue_1606_inlined_insert_concurrent/s1" will be truncated to "isolation/ducklake/issues/issue_1606_inlined_insert_concurrent/"
+s2: NOTICE:  identifier "isolation/ducklake/issues/issue_1606_inlined_insert_concurrent/s2" will be truncated to "isolation/ducklake/issues/issue_1606_inlined_insert_concurrent/"
+checker: NOTICE:  identifier "isolation/ducklake/issues/issue_1606_inlined_insert_concurrent/checker" will be truncated to "isolation/ducklake/issues/issue_1606_inlined_insert_concurrent/"
+
+starting permutation: s1_begin s1_insert s2_begin s2_insert s1_commit s2_commit check_rows
+step s1_begin: BEGIN;
+step s1_insert: INSERT INTO upstream_iso_1606_k VALUES (1, 2);
+step s2_begin: BEGIN;
+step s2_insert: INSERT INTO upstream_iso_1606_k VALUES (3, 4);
+step s1_commit: COMMIT;
+step s2_commit: COMMIT;
+step check_rows: SELECT a, b FROM upstream_iso_1606_k ORDER BY a;
+a|b
+-+-
+1|2
+3|4
+(2 rows)
+

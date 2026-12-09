@@ -1,0 +1,33 @@
+Parsed test spec with 3 sessions
+NOTICE:  identifier "isolation/ducklake/transaction/failed_commit_conflict_releases_transaction" will be truncated to "isolation/ducklake/transaction/failed_commit_conflict_releases_"
+NOTICE:  identifier "isolation/ducklake/transaction/failed_commit_conflict_releases_transaction" will be truncated to "isolation/ducklake/transaction/failed_commit_conflict_releases_"
+s1: NOTICE:  identifier "isolation/ducklake/transaction/failed_commit_conflict_releases_/s1" will be truncated to "isolation/ducklake/transaction/failed_commit_conflict_releases_"
+NOTICE:  identifier "isolation/ducklake/transaction/failed_commit_conflict_releases_transaction" will be truncated to "isolation/ducklake/transaction/failed_commit_conflict_releases_"
+s2: NOTICE:  identifier "isolation/ducklake/transaction/failed_commit_conflict_releases_/s2" will be truncated to "isolation/ducklake/transaction/failed_commit_conflict_releases_"
+NOTICE:  identifier "isolation/ducklake/transaction/failed_commit_conflict_releases_transaction" will be truncated to "isolation/ducklake/transaction/failed_commit_conflict_releases_"
+checker: NOTICE:  identifier "isolation/ducklake/transaction/failed_commit_conflict_releases_/checker" will be truncated to "isolation/ducklake/transaction/failed_commit_conflict_releases_"
+
+starting permutation: s2_warm s1_begin s1_insert s2_begin s2_delete s1_commit s2_commit s2_rollback s2_update check_rows
+step s2_warm: SELECT count(*) FROM upstream_iso_failed_commit;
+count
+-----
+    1
+(1 row)
+
+step s1_begin: BEGIN;
+step s1_insert: INSERT INTO upstream_iso_failed_commit VALUES (2, 2);
+step s2_begin: BEGIN;
+step s2_delete: DELETE FROM upstream_iso_failed_commit WHERE k = 1;
+step s1_commit: COMMIT;
+step s2_commit: COMMIT;
+ERROR:  pg_ducklake commit hook failed to commit DuckDB: TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+Transaction conflict - attempting to delete from table - but another transaction has inserted into it
+step s2_rollback: ROLLBACK;
+step s2_update: UPDATE upstream_iso_failed_commit SET v = v + 10 WHERE k = 1;
+step check_rows: SELECT * FROM upstream_iso_failed_commit ORDER BY k;
+k| v
+-+--
+1|11
+2| 2
+(2 rows)
+

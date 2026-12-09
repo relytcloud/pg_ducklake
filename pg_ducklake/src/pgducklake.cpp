@@ -17,6 +17,7 @@ extern "C" {
 #include "postgres.h"
 
 #include "commands/extension.h"
+#include "executor/spi.h"
 #include "fmgr.h"
 }
 
@@ -100,6 +101,49 @@ DECLARE_PG_FUNCTION(ducklake_initialize) {
 
 	if (duckdb_already_initialized) {
 		ducklake_attach_catalog();
+	}
+
+	PG_RETURN_VOID();
+}
+
+/*
+ * ducklake_migrate_catalog() -- run by the extension upgrade script. Migrates a
+ * DuckLake catalog in the 1.0 format to the latest format; a no-op otherwise.
+ */
+DECLARE_PG_FUNCTION(ducklake_migrate_catalog) {
+	if (!creating_extension) {
+		ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+		                errmsg("ducklake._migrate_catalog() can only be called during ALTER EXTENSION UPDATE")));
+	}
+
+	SPI_connect();
+	int ret =
+	    SPI_execute("SELECT value FROM ducklake.ducklake_metadata WHERE key = 'version' AND scope IS NULL", true, 1);
+	bool needs_migration = false;
+	if (ret == SPI_OK_SELECT && SPI_processed == 1) {
+		char *version = SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1);
+		needs_migration = version && strcmp(version, "1.0") == 0;
+	}
+	SPI_finish();
+	if (!needs_migration) {
+		PG_RETURN_VOID();
+	}
+
+	// The flag makes the attach done by DuckDB initialization migrate; scoped so an error cannot leak it.
+	struct MigrateOnAttachScope {
+		MigrateOnAttachScope() {
+			pgducklake::migrate_catalog_on_attach = true;
+		}
+		~MigrateOnAttachScope() {
+			pgducklake::migrate_catalog_on_attach = false;
+		}
+	} migrate_scope;
+
+	if (pgducklake::DuckDBManager::IsInitialized()) {
+		ducklake_detach_catalog();
+		ducklake_attach_catalog(true);
+	} else {
+		pgducklake::DuckDBQueryOrThrow("SELECT 1");
 	}
 
 	PG_RETURN_VOID();

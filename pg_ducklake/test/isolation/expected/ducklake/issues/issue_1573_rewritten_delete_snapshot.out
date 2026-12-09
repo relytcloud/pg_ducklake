@@ -1,0 +1,54 @@
+Parsed test spec with 3 sessions
+s1: NOTICE:  identifier "isolation/ducklake/issues/issue_1573_rewritten_delete_snapshot/s1" will be truncated to "isolation/ducklake/issues/issue_1573_rewritten_delete_snapshot/"
+s2: NOTICE:  identifier "isolation/ducklake/issues/issue_1573_rewritten_delete_snapshot/s2" will be truncated to "isolation/ducklake/issues/issue_1573_rewritten_delete_snapshot/"
+checker: NOTICE:  identifier "isolation/ducklake/issues/issue_1573_rewritten_delete_snapshot/checker" will be truncated to "isolation/ducklake/issues/issue_1573_rewritten_delete_snapshot/"
+
+starting permutation: s1_begin s1_delete1 s1_delete2 s2_insert s1_commit check_travel check_changes check_delete_file s1_begin s1_update s2_insert2 s1_commit check_update check_before_update
+step s1_begin: BEGIN;
+step s1_delete1: DELETE FROM upstream_iso_1573_t1 WHERE id = 1;
+step s1_delete2: DELETE FROM upstream_iso_1573_t1 WHERE id = 2;
+step s2_insert: INSERT INTO upstream_iso_1573_t2 VALUES (42);
+step s1_commit: COMMIT;
+step check_travel: SELECT off AS snapshot_offset, upstream_iso_1573_at(off) AS ids FROM generate_series(0, 2) AS off ORDER BY 1;
+snapshot_offset|ids              
+---------------+-----------------
+              0|1,2,3,4,5,6,7,8,9
+              1|1,2,3,4,5,6,7,8,9
+              2|3,4,5,6,7,8,9    
+(3 rows)
+
+step check_changes: SELECT * FROM upstream_iso_1573_feed('table_changes', 0, 2);
+snapshot_offset|change_type|id
+---------------+-----------+--
+              0|delete     | 0
+              2|delete     | 1
+              2|delete     | 2
+(3 rows)
+
+step check_delete_file: 
+  SELECT f.begin_snapshot - snap.id AS begin_offset, f.delete_count, f.partial_max - snap.id AS partial_max_offset
+  FROM ducklake.ducklake_delete_file f JOIN ducklake.ducklake_table t USING (table_id), upstream_iso_1573_snap snap
+  WHERE t.table_name = 'upstream_iso_1573_t1' AND f.end_snapshot IS NULL;
+
+begin_offset|delete_count|partial_max_offset
+------------+------------+------------------
+           0|           3|                 2
+(1 row)
+
+step s1_begin: BEGIN;
+step s1_update: UPDATE upstream_iso_1573_t1 SET id = id + 100 WHERE id = 3;
+step s2_insert2: INSERT INTO upstream_iso_1573_t2 VALUES (43);
+step s1_commit: COMMIT;
+step check_update: SELECT * FROM upstream_iso_1573_feed('table_changes', 3, 4);
+snapshot_offset|change_type     | id
+---------------+----------------+---
+              4|update_postimage|103
+              4|update_preimage |  3
+(2 rows)
+
+step check_before_update: SELECT upstream_iso_1573_at(3) AS ids;
+ids          
+-------------
+3,4,5,6,7,8,9
+(1 row)
+

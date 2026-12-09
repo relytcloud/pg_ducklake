@@ -48,7 +48,7 @@ setup
     WHERE t.table_name = 'iso_native_retry_t' AND t.end_snapshot IS NULL
     ORDER BY it.schema_version DESC LIMIT 1;
     EXECUTE format('CREATE VIEW iso_native_retry_inlined AS '
-                   'SELECT row_id, begin_snapshot, id, '
+                   'SELECT _ducklake_row_id AS row_id, _ducklake_begin_snapshot AS begin_snapshot, id, '
                    'convert_from(writer, ''UTF8'') AS writer FROM ducklake.%I', tname);
   END $$;
 }

@@ -1,0 +1,42 @@
+Parsed test spec with 2 sessions
+NOTICE:  identifier "isolation/ducklake/deletion_inlining/test_deletion_inlining_table_visibility" will be truncated to "isolation/ducklake/deletion_inlining/test_deletion_inlining_tab"
+NOTICE:  identifier "isolation/ducklake/deletion_inlining/test_deletion_inlining_table_visibility" will be truncated to "isolation/ducklake/deletion_inlining/test_deletion_inlining_tab"
+s1: NOTICE:  identifier "isolation/ducklake/deletion_inlining/test_deletion_inlining_tab/s1" will be truncated to "isolation/ducklake/deletion_inlining/test_deletion_inlining_tab"
+NOTICE:  identifier "isolation/ducklake/deletion_inlining/test_deletion_inlining_table_visibility" will be truncated to "isolation/ducklake/deletion_inlining/test_deletion_inlining_tab"
+s2: NOTICE:  identifier "isolation/ducklake/deletion_inlining/test_deletion_inlining_tab/s2" will be truncated to "isolation/ducklake/deletion_inlining/test_deletion_inlining_tab"
+
+starting permutation: s2_begin s2_read s1_delete s1_read s2_read s2_commit s2_read s2_delete s1_read
+step s2_begin: BEGIN;
+step s2_read: SELECT count(*), sum(a) FROM upstream_iso_del_visibility;
+count| sum
+-----+----
+   50|1225
+(1 row)
+
+step s1_delete: DELETE FROM upstream_iso_del_visibility WHERE a < 5;
+step s1_read: SELECT count(*), sum(a) FROM upstream_iso_del_visibility;
+count| sum
+-----+----
+   45|1215
+(1 row)
+
+step s2_read: SELECT count(*), sum(a) FROM upstream_iso_del_visibility;
+count| sum
+-----+----
+   50|1225
+(1 row)
+
+step s2_commit: COMMIT;
+step s2_read: SELECT count(*), sum(a) FROM upstream_iso_del_visibility;
+count| sum
+-----+----
+   45|1215
+(1 row)
+
+step s2_delete: DELETE FROM upstream_iso_del_visibility WHERE a >= 5 AND a < 10;
+step s1_read: SELECT count(*), sum(a) FROM upstream_iso_del_visibility;
+count| sum
+-----+----
+   40|1180
+(1 row)
+

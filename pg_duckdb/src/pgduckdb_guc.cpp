@@ -296,7 +296,7 @@ DuckAssignTimezone_Cpp(const char *tz) {
 	// RefreshConnectionState, and GUCs can be changed outside of transaction
 	// blocks (for instance by being reverted due to SET LOCAL or by SIGHUP)
 	auto connection = pgduckdb::DuckDBManager::Get().GetConnectionUnsafe();
-	pgduckdb::DuckDBManager::QueryOrThrow(*connection, "SET TimeZone =" + duckdb::KeywordHelper::WriteQuoted(tz));
+	pgduckdb::DuckDBManager::QueryOrThrow(*connection, "SET TimeZone =" + duckdb::KeywordHelper::WriteQuotedAndEscaped(tz, '\''));
 	elog(DEBUG2, "[PGDuckDB] Set DuckDB option: 'TimeZone'=%s", tz);
 }
 

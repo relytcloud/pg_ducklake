@@ -58,12 +58,13 @@ sudo apt install \
     liblz4-dev libcurl4-openssl-dev ninja-build curl zip unzip
 ```
 
-DuckLake requires a newer CRoaring than Ubuntu 24.04 packages. As in CI, use
-vcpkg to install the compatible version declared by DuckLake's manifest:
+DuckLake requires a newer CRoaring than Ubuntu 24.04 packages, and the bundled
+postgres_scanner needs libpq 18 or newer. As in CI, use vcpkg to install the
+versions declared in `pg_ducklake/vcpkg.json`:
 
 ```sh
 git clone https://github.com/microsoft/vcpkg.git "$HOME/vcpkg"
-git -C "$HOME/vcpkg" checkout 84bab45d415d22042bd0b9081aea57f362da3f35
+git -C "$HOME/vcpkg" checkout 9e593bb18ea69cc5095e012465dcd675a822ed0d
 "$HOME/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
 export VCPKG_TOOLCHAIN_PATH="$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake"
 export VCPKG_TARGET_TRIPLET=x64-linux
@@ -150,9 +151,10 @@ postgres=# CREATE EXTENSION pg_ducklake;
 brew install cmake ninja pkg-config
 
 # Install additional dependencies for DuckDB and DuckLake.
-# croaring backs DuckLake's deletion vectors; openssl and lz4 are link-time
-# dependencies of the bundled DuckDB.
-brew install lz4 openssl croaring
+# croaring backs DuckLake's deletion vectors; libpq (18 or newer) is used by
+# the bundled postgres_scanner; openssl and lz4 are link-time dependencies of
+# the bundled DuckDB.
+brew install lz4 openssl croaring libpq
 ```
 
 ## Build and Install

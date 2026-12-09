@@ -1,0 +1,93 @@
+Parsed test spec with 3 sessions
+NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_drop_renamed" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_drop_renam"
+NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_drop_renamed" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_drop_renam"
+s1: NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_drop_renam/s1" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_drop_renam"
+NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_drop_renamed" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_drop_renam"
+s2: NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_drop_renam/s2" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_drop_renam"
+NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_drop_renamed" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_drop_renam"
+checker: NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_drop_renam/checker" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_drop_renam"
+
+starting permutation: s1_begin s1_drop s2_rename s1_commit check_names
+step s1_begin: BEGIN;
+step s1_drop: DROP TABLE upstream_iso_drop_renamed;
+step s2_rename: ALTER TABLE upstream_iso_drop_renamed RENAME TO upstream_iso_drop_renamed_u; <waiting ...>
+step s1_commit: COMMIT;
+step s2_rename: <... completed>
+ERROR:  relation "upstream_iso_drop_renamed" does not exist
+step check_names: 
+  SELECT t.table_name FROM ducklake.ducklake_table t
+  WHERE t.table_name LIKE 'upstream_iso_drop_renamed%' AND t.end_snapshot IS NULL ORDER BY 1;
+
+table_name
+----------
+(0 rows)
+
+checker: NOTICE:  table "upstream_iso_drop_renamed" does not exist, skipping
+checker: NOTICE:  table "upstream_iso_drop_renamed_u" does not exist, skipping
+
+starting permutation: s2_begin s2_rename s1_drop s2_commit check_names check_u
+step s2_begin: BEGIN;
+step s2_rename: ALTER TABLE upstream_iso_drop_renamed RENAME TO upstream_iso_drop_renamed_u;
+step s1_drop: DROP TABLE upstream_iso_drop_renamed; <waiting ...>
+step s2_commit: COMMIT;
+step s1_drop: <... completed>
+ERROR:  table "upstream_iso_drop_renamed" does not exist
+step check_names: 
+  SELECT t.table_name FROM ducklake.ducklake_table t
+  WHERE t.table_name LIKE 'upstream_iso_drop_renamed%' AND t.end_snapshot IS NULL ORDER BY 1;
+
+table_name                 
+---------------------------
+upstream_iso_drop_renamed_u
+(1 row)
+
+step check_u: SELECT count(*) FROM upstream_iso_drop_renamed_u;
+count
+-----
+    1
+(1 row)
+
+checker: NOTICE:  table "upstream_iso_drop_renamed" does not exist, skipping
+
+starting permutation: s1_begin s1_drop s1_recreate s2_rename s1_commit check_names check_u
+step s1_begin: BEGIN;
+step s1_drop: DROP TABLE upstream_iso_drop_renamed;
+step s1_recreate: CREATE TABLE upstream_iso_drop_renamed (x integer) USING ducklake;
+step s2_rename: ALTER TABLE upstream_iso_drop_renamed RENAME TO upstream_iso_drop_renamed_u; <waiting ...>
+step s1_commit: COMMIT;
+step s2_rename: <... completed>
+step check_names: 
+  SELECT t.table_name FROM ducklake.ducklake_table t
+  WHERE t.table_name LIKE 'upstream_iso_drop_renamed%' AND t.end_snapshot IS NULL ORDER BY 1;
+
+table_name                 
+---------------------------
+upstream_iso_drop_renamed_u
+(1 row)
+
+step check_u: SELECT count(*) FROM upstream_iso_drop_renamed_u;
+count
+-----
+    0
+(1 row)
+
+checker: NOTICE:  table "upstream_iso_drop_renamed" does not exist, skipping
+
+starting permutation: s2_begin s2_insert s1_begin s1_drop s2_commit s1_commit check_names
+step s2_begin: BEGIN;
+step s2_insert: INSERT INTO upstream_iso_drop_renamed VALUES (2);
+step s1_begin: BEGIN;
+step s1_drop: DROP TABLE upstream_iso_drop_renamed; <waiting ...>
+step s2_commit: COMMIT;
+step s1_drop: <... completed>
+step s1_commit: COMMIT;
+step check_names: 
+  SELECT t.table_name FROM ducklake.ducklake_table t
+  WHERE t.table_name LIKE 'upstream_iso_drop_renamed%' AND t.end_snapshot IS NULL ORDER BY 1;
+
+table_name
+----------
+(0 rows)
+
+checker: NOTICE:  table "upstream_iso_drop_renamed" does not exist, skipping
+checker: NOTICE:  table "upstream_iso_drop_renamed_u" does not exist, skipping

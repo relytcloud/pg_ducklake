@@ -12,12 +12,8 @@
 #include <duckdb/main/database.hpp>
 #include <duckdb/parser/qualified_name.hpp>
 #include <duckdb/planner/tableref/bound_at_clause.hpp>
+#include <functions/ducklake_table_functions.hpp>
 #include <storage/ducklake_scan.hpp>
-
-namespace duckdb {
-// Defined in ducklake_table_insertions.cpp (no public header available)
-BoundAtClause AtClauseFromValue(const Value &input);
-} // namespace duckdb
 
 namespace pgducklake {
 
@@ -25,24 +21,27 @@ using namespace duckdb;
 
 static unique_ptr<FunctionData>
 TimeTravelBind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &return_types,
-               vector<string> &names) {
+               vector<Identifier> &names) {
 	if (input.inputs[0].IsNull()) {
 		throw BinderException("Table name cannot be NULL");
 	}
 	auto qname = QualifiedName::Parse(input.inputs[0].GetValue<string>());
-	auto schema_name = qname.schema.empty() ? "public" : qname.schema;
-	auto at_clause = AtClauseFromValue(input.inputs[1]);
+	auto schema_name = qname.Schema().empty() ? Identifier("public") : qname.Schema();
+	auto at_clause = DuckLakeTableFunctionUtil::AtClauseFromValue(input.inputs[1]);
 
-	auto &catalog = Catalog::GetCatalog(context, PGDUCKLAKE_DUCKDB_CATALOG);
-	EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, qname.name, at_clause, QueryErrorContext());
-	auto entry = catalog.GetEntry(context, schema_name, lookup, OnEntryNotFound::THROW_EXCEPTION);
-	auto &table = entry->Cast<TableCatalogEntry>();
+	EntryLookupInfo lookup(CatalogType::TABLE_ENTRY,
+	                       QualifiedName(Identifier(PGDUCKLAKE_DUCKDB_CATALOG), schema_name, qname.Name()), at_clause,
+	                       QueryErrorContext());
+	auto &table = Catalog::GetEntry(context, lookup).Cast<TableCatalogEntry>();
 
 	unique_ptr<FunctionData> bind_data;
-	input.table_function = table.GetScanFunction(context, bind_data, lookup);
+	input.table_function = BoundTableFunction(table.GetScanFunction(context, bind_data, lookup));
 
 	auto &function_info = input.table_function.function_info->Cast<DuckLakeFunctionInfo>();
-	names = function_info.column_names;
+	names.clear();
+	for (auto &column_name : function_info.column_names) {
+		names.emplace_back(column_name);
+	}
 	return_types = function_info.column_types;
 	return bind_data;
 }
@@ -50,7 +49,7 @@ TimeTravelBind(ClientContext &context, TableFunctionBindInput &input, vector<Log
 // Rewrites the (schema, table, version/ts) inputs to single-string form, then delegates.
 static unique_ptr<FunctionData>
 TimeTravelSchemaTableBind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &return_types,
-                          vector<string> &names) {
+                          vector<Identifier> &names) {
 	auto schema_name = input.inputs[0].GetValue<string>();
 	auto table_name = input.inputs[1].GetValue<string>();
 	auto version_or_ts = std::move(input.inputs[2]);
@@ -73,7 +72,7 @@ TimeTravelExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk 
 
 TableFunctionSet
 GetTimeTravelFunctions() {
-	TableFunctionSet set("time_travel");
+	TableFunctionSet set {Identifier("time_travel")};
 	set.AddFunction(
 	    TableFunction({LogicalType::VARCHAR, LogicalType::BIGINT}, TimeTravelExecute, TimeTravelBind, TimeTravelInit));
 	set.AddFunction(TableFunction({LogicalType::VARCHAR, LogicalType::TIMESTAMP_TZ}, TimeTravelExecute, TimeTravelBind,

@@ -7,7 +7,7 @@ namespace pgddb {
 
 duckdb::unique_ptr<duckdb::QueryResult>
 DuckDBManager::QueryOrThrow(duckdb::ClientContext &context, const std::string &query) {
-	auto res = context.Query(query, false);
+	auto res = context.Query(query, duckdb::QueryParameters());
 	if (res->HasError()) {
 		res->ThrowError();
 	}

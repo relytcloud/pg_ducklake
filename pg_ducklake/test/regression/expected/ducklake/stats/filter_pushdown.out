@@ -8,51 +8,59 @@ SELECT i % 1000, i, date '2000-01-01' + ((i % 100)::integer), i / 10.0, lpad(i::
 FROM generate_series(0, 999) AS g(i);
 ERROR:  (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: No function matches the given name and argument types '+(DATE, BIGINT)'. You might need to add explicit type casts.
 	Candidate functions:
-	+(TINYINT) -> TINYINT
-	+(TINYINT, TINYINT) -> TINYINT
-	+(SMALLINT) -> SMALLINT
-	+(SMALLINT, SMALLINT) -> SMALLINT
-	+(INTEGER) -> INTEGER
-	+(INTEGER, INTEGER) -> INTEGER
-	+(BIGINT) -> BIGINT
-	+(BIGINT, BIGINT) -> BIGINT
-	+(HUGEINT) -> HUGEINT
-	+(HUGEINT, HUGEINT) -> HUGEINT
-	+(FLOAT) -> FLOAT
-	+(FLOAT, FLOAT) -> FLOAT
-	+(DOUBLE) -> DOUBLE
-	+(DOUBLE, DOUBLE) -> DOUBLE
-	+(DECIMAL) -> DECIMAL
-	+(DECIMAL, DECIMAL) -> DECIMAL
-	+(UTINYINT) -> UTINYINT
-	+(UTINYINT, UTINYINT) -> UTINYINT
-	+(USMALLINT) -> USMALLINT
-	+(USMALLINT, USMALLINT) -> USMALLINT
-	+(UINTEGER) -> UINTEGER
-	+(UINTEGER, UINTEGER) -> UINTEGER
-	+(UBIGINT) -> UBIGINT
-	+(UBIGINT, UBIGINT) -> UBIGINT
-	+(UHUGEINT) -> UHUGEINT
-	+(UHUGEINT, UHUGEINT) -> UHUGEINT
-	+(DATE, INTEGER) -> DATE
-	+(INTEGER, DATE) -> DATE
-	+(INTERVAL, INTERVAL) -> INTERVAL
-	+(DATE, INTERVAL) -> TIMESTAMP
-	+(INTERVAL, DATE) -> TIMESTAMP
-	+(TIME, INTERVAL) -> TIME
-	+(INTERVAL, TIME) -> TIME
-	+(TIMESTAMP, INTERVAL) -> TIMESTAMP
-	+(INTERVAL, TIMESTAMP) -> TIMESTAMP
-	+(TIME WITH TIME ZONE, INTERVAL) -> TIME WITH TIME ZONE
-	+(INTERVAL, TIME WITH TIME ZONE) -> TIME WITH TIME ZONE
-	+(TIME, DATE) -> TIMESTAMP
-	+(DATE, TIME) -> TIMESTAMP
-	+(TIME WITH TIME ZONE, DATE) -> TIMESTAMP WITH TIME ZONE
-	+(DATE, TIME WITH TIME ZONE) -> TIMESTAMP WITH TIME ZONE
-	+([ANY[]...]) -> ANY[]
-	+(BIGNUM, BIGNUM) -> BIGNUM
-	+(TIMESTAMP WITH TIME ZONE, INTERVAL) -> TIMESTAMP WITH TIME ZONE
-	+(INTERVAL, TIMESTAMP WITH TIME ZONE) -> TIMESTAMP WITH TIME ZONE
+	"+"(x TINYINT, /) -> TINYINT
+	"+"("left" TINYINT, "right" TINYINT, /) -> TINYINT
+	"+"(x SMALLINT, /) -> SMALLINT
+	"+"("left" SMALLINT, "right" SMALLINT, /) -> SMALLINT
+	"+"(x INTEGER, /) -> INTEGER
+	"+"("left" INTEGER, "right" INTEGER, /) -> INTEGER
+	"+"(x BIGINT, /) -> BIGINT
+	"+"("left" BIGINT, "right" BIGINT, /) -> BIGINT
+	"+"(x HUGEINT, /) -> HUGEINT
+	"+"("left" HUGEINT, "right" HUGEINT, /) -> HUGEINT
+	"+"(x FLOAT, /) -> FLOAT
+	"+"("left" FLOAT, "right" FLOAT, /) -> FLOAT
+	"+"(x DOUBLE, /) -> DOUBLE
+	"+"("left" DOUBLE, "right" DOUBLE, /) -> DOUBLE
+	"+"(x DECIMAL, /) -> DECIMAL
+	"+"("left" DECIMAL, "right" DECIMAL, /) -> DECIMAL
+	"+"(x UTINYINT, /) -> UTINYINT
+	"+"("left" UTINYINT, "right" UTINYINT, /) -> UTINYINT
+	"+"(x USMALLINT, /) -> USMALLINT
+	"+"("left" USMALLINT, "right" USMALLINT, /) -> USMALLINT
+	"+"(x UINTEGER, /) -> UINTEGER
+	"+"("left" UINTEGER, "right" UINTEGER, /) -> UINTEGER
+	"+"(x UBIGINT, /) -> UBIGINT
+	"+"("left" UBIGINT, "right" UBIGINT, /) -> UBIGINT
+	"+"(x UHUGEINT, /) -> UHUGEINT
+	"+"("left" UHUGEINT, "right" UHUGEINT, /) -> UHUGEINT
+	"+"("left" DATE, "right" INTEGER, /) -> DATE
+	"+"("left" INTEGER, "right" DATE, /) -> DATE
+	"+"("left" INTERVAL, "right" INTERVAL, /) -> INTERVAL
+	"+"("left" DATE, "right" INTERVAL, /) -> TIMESTAMP
+	"+"("left" INTERVAL, "right" DATE, /) -> TIMESTAMP
+	"+"("left" TIME, "right" INTERVAL, /) -> TIME
+	"+"("left" INTERVAL, "right" TIME, /) -> TIME
+	"+"("left" TIMESTAMP_S, "right" INTERVAL, /) -> TIMESTAMP
+	"+"("left" INTERVAL, "right" TIMESTAMP_S, /) -> TIMESTAMP
+	"+"("left" TIMESTAMP_MS, "right" INTERVAL, /) -> TIMESTAMP
+	"+"("left" INTERVAL, "right" TIMESTAMP_MS, /) -> TIMESTAMP
+	"+"("left" TIMESTAMP, "right" INTERVAL, /) -> TIMESTAMP
+	"+"("left" INTERVAL, "right" TIMESTAMP, /) -> TIMESTAMP
+	"+"("left" TIMESTAMP_NS, "right" INTERVAL, /) -> TIMESTAMP_NS
+	"+"("left" INTERVAL, "right" TIMESTAMP_NS, /) -> TIMESTAMP_NS
+	"+"("left" TIME WITH TIME ZONE, "right" INTERVAL, /) -> TIME WITH TIME ZONE
+	"+"("left" INTERVAL, "right" TIME WITH TIME ZONE, /) -> TIME WITH TIME ZONE
+	"+"("left" TIME, "right" DATE, /) -> TIMESTAMP
+	"+"("left" DATE, "right" TIME, /) -> TIMESTAMP
+	"+"("left" TIME WITH TIME ZONE, "right" DATE, /) -> TIMESTAMP WITH TIME ZONE
+	"+"("left" DATE, "right" TIME WITH TIME ZONE, /) -> TIMESTAMP WITH TIME ZONE
+	"+"(*args ANY[]) -> ANY[]
+	"+"("left" BIGNUM, "right" BIGNUM, /) -> BIGNUM
+	"+"("left" TIMESTAMP WITH TIME ZONE, "right" INTERVAL, /) -> TIMESTAMP WITH TIME ZONE
+	"+"("left" INTERVAL, "right" TIMESTAMP WITH TIME ZONE, /) -> TIMESTAMP WITH TIME ZONE
+	"+"("left" TIMESTAMPTZ_NS, "right" INTERVAL, /) -> TIMESTAMPTZ_NS
+	"+"("left" INTERVAL, "right" TIMESTAMPTZ_NS, /) -> TIMESTAMPTZ_NS
 
 
 LINE 1: ... (v, i, d, k, s) SELECT (g.i % 1000), g.i, ('2000-01-01'::date + (g.i % 100)), ((g.i)::numeric / 10.0), lpad((g.i)::text...
@@ -62,51 +70,59 @@ SELECT i % 1000, i, date '2010-01-01' + ((i % 100)::integer), i / 10.0, lpad(i::
 FROM generate_series(100000, 100999) AS g(i);
 ERROR:  (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: No function matches the given name and argument types '+(DATE, BIGINT)'. You might need to add explicit type casts.
 	Candidate functions:
-	+(TINYINT) -> TINYINT
-	+(TINYINT, TINYINT) -> TINYINT
-	+(SMALLINT) -> SMALLINT
-	+(SMALLINT, SMALLINT) -> SMALLINT
-	+(INTEGER) -> INTEGER
-	+(INTEGER, INTEGER) -> INTEGER
-	+(BIGINT) -> BIGINT
-	+(BIGINT, BIGINT) -> BIGINT
-	+(HUGEINT) -> HUGEINT
-	+(HUGEINT, HUGEINT) -> HUGEINT
-	+(FLOAT) -> FLOAT
-	+(FLOAT, FLOAT) -> FLOAT
-	+(DOUBLE) -> DOUBLE
-	+(DOUBLE, DOUBLE) -> DOUBLE
-	+(DECIMAL) -> DECIMAL
-	+(DECIMAL, DECIMAL) -> DECIMAL
-	+(UTINYINT) -> UTINYINT
-	+(UTINYINT, UTINYINT) -> UTINYINT
-	+(USMALLINT) -> USMALLINT
-	+(USMALLINT, USMALLINT) -> USMALLINT
-	+(UINTEGER) -> UINTEGER
-	+(UINTEGER, UINTEGER) -> UINTEGER
-	+(UBIGINT) -> UBIGINT
-	+(UBIGINT, UBIGINT) -> UBIGINT
-	+(UHUGEINT) -> UHUGEINT
-	+(UHUGEINT, UHUGEINT) -> UHUGEINT
-	+(DATE, INTEGER) -> DATE
-	+(INTEGER, DATE) -> DATE
-	+(INTERVAL, INTERVAL) -> INTERVAL
-	+(DATE, INTERVAL) -> TIMESTAMP
-	+(INTERVAL, DATE) -> TIMESTAMP
-	+(TIME, INTERVAL) -> TIME
-	+(INTERVAL, TIME) -> TIME
-	+(TIMESTAMP, INTERVAL) -> TIMESTAMP
-	+(INTERVAL, TIMESTAMP) -> TIMESTAMP
-	+(TIME WITH TIME ZONE, INTERVAL) -> TIME WITH TIME ZONE
-	+(INTERVAL, TIME WITH TIME ZONE) -> TIME WITH TIME ZONE
-	+(TIME, DATE) -> TIMESTAMP
-	+(DATE, TIME) -> TIMESTAMP
-	+(TIME WITH TIME ZONE, DATE) -> TIMESTAMP WITH TIME ZONE
-	+(DATE, TIME WITH TIME ZONE) -> TIMESTAMP WITH TIME ZONE
-	+([ANY[]...]) -> ANY[]
-	+(BIGNUM, BIGNUM) -> BIGNUM
-	+(TIMESTAMP WITH TIME ZONE, INTERVAL) -> TIMESTAMP WITH TIME ZONE
-	+(INTERVAL, TIMESTAMP WITH TIME ZONE) -> TIMESTAMP WITH TIME ZONE
+	"+"(x TINYINT, /) -> TINYINT
+	"+"("left" TINYINT, "right" TINYINT, /) -> TINYINT
+	"+"(x SMALLINT, /) -> SMALLINT
+	"+"("left" SMALLINT, "right" SMALLINT, /) -> SMALLINT
+	"+"(x INTEGER, /) -> INTEGER
+	"+"("left" INTEGER, "right" INTEGER, /) -> INTEGER
+	"+"(x BIGINT, /) -> BIGINT
+	"+"("left" BIGINT, "right" BIGINT, /) -> BIGINT
+	"+"(x HUGEINT, /) -> HUGEINT
+	"+"("left" HUGEINT, "right" HUGEINT, /) -> HUGEINT
+	"+"(x FLOAT, /) -> FLOAT
+	"+"("left" FLOAT, "right" FLOAT, /) -> FLOAT
+	"+"(x DOUBLE, /) -> DOUBLE
+	"+"("left" DOUBLE, "right" DOUBLE, /) -> DOUBLE
+	"+"(x DECIMAL, /) -> DECIMAL
+	"+"("left" DECIMAL, "right" DECIMAL, /) -> DECIMAL
+	"+"(x UTINYINT, /) -> UTINYINT
+	"+"("left" UTINYINT, "right" UTINYINT, /) -> UTINYINT
+	"+"(x USMALLINT, /) -> USMALLINT
+	"+"("left" USMALLINT, "right" USMALLINT, /) -> USMALLINT
+	"+"(x UINTEGER, /) -> UINTEGER
+	"+"("left" UINTEGER, "right" UINTEGER, /) -> UINTEGER
+	"+"(x UBIGINT, /) -> UBIGINT
+	"+"("left" UBIGINT, "right" UBIGINT, /) -> UBIGINT
+	"+"(x UHUGEINT, /) -> UHUGEINT
+	"+"("left" UHUGEINT, "right" UHUGEINT, /) -> UHUGEINT
+	"+"("left" DATE, "right" INTEGER, /) -> DATE
+	"+"("left" INTEGER, "right" DATE, /) -> DATE
+	"+"("left" INTERVAL, "right" INTERVAL, /) -> INTERVAL
+	"+"("left" DATE, "right" INTERVAL, /) -> TIMESTAMP
+	"+"("left" INTERVAL, "right" DATE, /) -> TIMESTAMP
+	"+"("left" TIME, "right" INTERVAL, /) -> TIME
+	"+"("left" INTERVAL, "right" TIME, /) -> TIME
+	"+"("left" TIMESTAMP_S, "right" INTERVAL, /) -> TIMESTAMP
+	"+"("left" INTERVAL, "right" TIMESTAMP_S, /) -> TIMESTAMP
+	"+"("left" TIMESTAMP_MS, "right" INTERVAL, /) -> TIMESTAMP
+	"+"("left" INTERVAL, "right" TIMESTAMP_MS, /) -> TIMESTAMP
+	"+"("left" TIMESTAMP, "right" INTERVAL, /) -> TIMESTAMP
+	"+"("left" INTERVAL, "right" TIMESTAMP, /) -> TIMESTAMP
+	"+"("left" TIMESTAMP_NS, "right" INTERVAL, /) -> TIMESTAMP_NS
+	"+"("left" INTERVAL, "right" TIMESTAMP_NS, /) -> TIMESTAMP_NS
+	"+"("left" TIME WITH TIME ZONE, "right" INTERVAL, /) -> TIME WITH TIME ZONE
+	"+"("left" INTERVAL, "right" TIME WITH TIME ZONE, /) -> TIME WITH TIME ZONE
+	"+"("left" TIME, "right" DATE, /) -> TIMESTAMP
+	"+"("left" DATE, "right" TIME, /) -> TIMESTAMP
+	"+"("left" TIME WITH TIME ZONE, "right" DATE, /) -> TIMESTAMP WITH TIME ZONE
+	"+"("left" DATE, "right" TIME WITH TIME ZONE, /) -> TIMESTAMP WITH TIME ZONE
+	"+"(*args ANY[]) -> ANY[]
+	"+"("left" BIGNUM, "right" BIGNUM, /) -> BIGNUM
+	"+"("left" TIMESTAMP WITH TIME ZONE, "right" INTERVAL, /) -> TIMESTAMP WITH TIME ZONE
+	"+"("left" INTERVAL, "right" TIMESTAMP WITH TIME ZONE, /) -> TIMESTAMP WITH TIME ZONE
+	"+"("left" TIMESTAMPTZ_NS, "right" INTERVAL, /) -> TIMESTAMPTZ_NS
+	"+"("left" INTERVAL, "right" TIMESTAMPTZ_NS, /) -> TIMESTAMPTZ_NS
 
 
 LINE 1: ... (v, i, d, k, s) SELECT (g.i % 1000), g.i, ('2010-01-01'::date + (g.i % 100)), ((g.i)::numeric / 10.0), lpad((g.i)::text...

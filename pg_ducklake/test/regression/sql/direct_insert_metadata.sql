@@ -45,10 +45,10 @@ JOIN ducklake.ducklake_table t USING (table_id)
 WHERE t.table_name = 'dim_t' AND t.end_snapshot IS NULL
 ORDER BY it.schema_version DESC LIMIT 1 \gset
 
-SELECT row_id, count(*) AS dup_count
-FROM ducklake.:dim_inl GROUP BY row_id HAVING count(*) > 1;
+SELECT _ducklake_row_id, count(*) AS dup_count
+FROM ducklake.:dim_inl GROUP BY _ducklake_row_id HAVING count(*) > 1;
 
-SELECT count(*) AS inlined_rows, count(DISTINCT row_id) AS distinct_row_ids
+SELECT count(*) AS inlined_rows, count(DISTINCT _ducklake_row_id) AS distinct_row_ids
 FROM ducklake.:dim_inl;
 
 -- deleting one row must not take an unrelated row with it

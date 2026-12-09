@@ -28,6 +28,7 @@
 #include <duckdb/common/types/timestamp.hpp>
 #include <duckdb/main/database.hpp>
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
+#include <duckdb/planner/logical_operator.hpp>
 
 extern "C" {
 #include "postgres.h"
@@ -134,21 +135,21 @@ static const DefaultTableMacro pgducklake_wrapper_macros[] = {
 // clang-format off
 static const DefaultMacro pgducklake_scalar_macros[] = {
   // Virtual column accessors -- expand to bare column references
-  {DEFAULT_SCHEMA, "rowid", {nullptr}, {{nullptr, nullptr}}, "rowid"},
-  {DEFAULT_SCHEMA, "snapshot_id", {nullptr}, {{nullptr, nullptr}}, "snapshot_id"},
-  {DEFAULT_SCHEMA, "filename", {nullptr}, {{nullptr, nullptr}}, "filename"},
-  {DEFAULT_SCHEMA, "file_row_number", {nullptr}, {{nullptr, nullptr}}, "file_row_number"},
-  {DEFAULT_SCHEMA, "file_index", {nullptr}, {{nullptr, nullptr}}, "file_index"},
+  {DEFAULT_SCHEMA, "rowid", "() AS rowid"},
+  {DEFAULT_SCHEMA, "snapshot_id", "() AS snapshot_id"},
+  {DEFAULT_SCHEMA, "filename", "() AS filename"},
+  {DEFAULT_SCHEMA, "file_row_number", "() AS file_row_number"},
+  {DEFAULT_SCHEMA, "file_index", "() AS file_index"},
   // Variant field extraction
-  {DEFAULT_SCHEMA, "pg_variant_extract", {"v", "k", nullptr}, {{nullptr, nullptr}},
-   "json_extract_string(v::VARCHAR, k)"},
+  {DEFAULT_SCHEMA, "pg_variant_extract",
+   "(v, k) AS json_extract_string(v::VARCHAR, k)"},
   /* ::VARCHAR needed so DuckDB returns VARCHAR, which PG maps to variant */
-  {DEFAULT_SCHEMA, "pg_variant_extract_json", {"v", "k", nullptr}, {{nullptr, nullptr}},
-   "json_extract(v::VARCHAR, k)::VARCHAR"},
-  {DEFAULT_SCHEMA, "pg_variant_extract_idx", {"v", "i", nullptr}, {{nullptr, nullptr}},
-   "json_extract_string(v::VARCHAR, concat('$[', i, ']'))"},
-  {DEFAULT_SCHEMA, "pg_variant_extract_json_idx", {"v", "i", nullptr}, {{nullptr, nullptr}},
-   "json_extract(v::VARCHAR, concat('$[', i, ']'))::VARCHAR"},
+  {DEFAULT_SCHEMA, "pg_variant_extract_json",
+   "(v, k) AS json_extract(v::VARCHAR, k)::VARCHAR"},
+  {DEFAULT_SCHEMA, "pg_variant_extract_idx",
+   "(v, i) AS json_extract_string(v::VARCHAR, concat('$[', i, ']'))"},
+  {DEFAULT_SCHEMA, "pg_variant_extract_json_idx",
+   "(v, i) AS json_extract(v::VARCHAR, concat('$[', i, ']'))::VARCHAR"},
 };
 // clang-format on
 
@@ -161,9 +162,10 @@ static TableFunction
 LookupUpstreamFunction(ClientContext &context, const string &ducklake_name,
                        vector<LogicalType> arg_types = {LogicalType::VARCHAR}) {
 	auto &catalog = Catalog::GetSystemCatalog(context);
-	auto &entry = catalog.GetEntry(context, CatalogType::TABLE_FUNCTION_ENTRY, DEFAULT_SCHEMA, ducklake_name)
-	                  .Cast<TableFunctionCatalogEntry>();
-	return entry.functions.GetFunctionByArguments(context, arg_types);
+	EntryLookupInfo lookup(CatalogType::TABLE_FUNCTION_ENTRY,
+	                       QualifiedName(Identifier(), Identifier(DEFAULT_SCHEMA), Identifier(ducklake_name)));
+	auto &entry = catalog.GetEntry(context, lookup).Cast<TableFunctionCatalogEntry>();
+	return *entry.functions.GetFunctionByArguments(context, arg_types);
 }
 
 /* Stub init/execute -- bind replaces the function pointer before these run. */
@@ -197,40 +199,40 @@ ResetToCatalogOnly(TableFunctionBindInput &input) {
 /* No-args cleanup_old_files/cleanup_orphaned_files pass cleanup_all=true. */
 static unique_ptr<FunctionData>
 CleanupAllBind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &return_types,
-               vector<string> &names, const string &ducklake_name) {
+               vector<Identifier> &names, const string &ducklake_name) {
 	ResetToCatalogOnly(input);
-	input.named_parameters["cleanup_all"] = duckdb::Value::BOOLEAN(true);
+	input.named_parameters[Identifier("cleanup_all")] = duckdb::Value::BOOLEAN(true);
 
 	auto func = LookupUpstreamFunction(context, ducklake_name);
-	input.table_function = func;
+	input.table_function = BoundTableFunction(func);
 	return func.bind(context, input, return_types, names);
 }
 
 static unique_ptr<FunctionData>
 CleanupOldFilesNoArgsBind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &return_types,
-                          vector<string> &names) {
+                          vector<Identifier> &names) {
 	return CleanupAllBind(context, input, return_types, names, "ducklake_cleanup_old_files");
 }
 
 static unique_ptr<FunctionData>
 CleanupIntervalBind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &return_types,
-                    vector<string> &names) {
+                    vector<Identifier> &names) {
 	auto interval_val = input.inputs[0].GetValue<interval_t>();
 	auto now = duckdb::Timestamp::GetCurrentTimestamp();
 	auto older_than = duckdb::Interval::Add(now, duckdb::Interval::Invert(interval_val));
 
 	ResetToCatalogOnly(input);
-	input.named_parameters["older_than"] = duckdb::Value::TIMESTAMPTZ(timestamp_tz_t(older_than.value));
+	input.named_parameters[Identifier("older_than")] = duckdb::Value::TIMESTAMPTZ(timestamp_tz_t(older_than.value));
 
 	auto func = LookupUpstreamFunction(context, "ducklake_cleanup_old_files");
-	input.table_function = func;
+	input.table_function = BoundTableFunction(func);
 	return func.bind(context, input, return_types, names);
 }
 
 /* Upstream name differs: cleanup_orphaned_files -> ducklake_delete_orphaned_files. */
 static unique_ptr<FunctionData>
 OrphanedNoArgsBind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &return_types,
-                   vector<string> &names) {
+                   vector<Identifier> &names) {
 	return CleanupAllBind(context, input, return_types, names, "ducklake_delete_orphaned_files");
 }
 
@@ -241,7 +243,7 @@ OrphanedNoArgsBind(ClientContext &context, TableFunctionBindInput &input, vector
  */
 static unique_ptr<FunctionData>
 DataChangeFeedBind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &return_types,
-                   vector<string> &names, const string &ducklake_name) {
+                   vector<Identifier> &names, const string &ducklake_name) {
 	auto schema_name = input.inputs[0];
 	auto table_name = input.inputs[1];
 	auto start_snapshot = input.inputs[2];
@@ -257,25 +259,25 @@ DataChangeFeedBind(ClientContext &context, TableFunctionBindInput &input, vector
 	auto func = LookupUpstreamFunction(
 	    context, ducklake_name,
 	    {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, snapshot_type, snapshot_type});
-	input.table_function = func;
+	input.table_function = BoundTableFunction(func);
 	return func.bind(context, input, return_types, names);
 }
 
 static unique_ptr<FunctionData>
 TableInsertionsBind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &return_types,
-                    vector<string> &names) {
+                    vector<Identifier> &names) {
 	return DataChangeFeedBind(context, input, return_types, names, "ducklake_table_insertions");
 }
 
 static unique_ptr<FunctionData>
 TableDeletionsBind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &return_types,
-                   vector<string> &names) {
+                   vector<Identifier> &names) {
 	return DataChangeFeedBind(context, input, return_types, names, "ducklake_table_deletions");
 }
 
 static void
 RegisterDataChangeFeedSet(DatabaseInstance &db, const string &name, table_function_bind_t bind) {
-	TableFunctionSet set(name);
+	TableFunctionSet set {Identifier(name)};
 	for (const auto &snapshot_type : {LogicalType::BIGINT, LogicalType::TIMESTAMP_TZ}) {
 		set.AddFunction(TableFunction({LogicalType::VARCHAR, LogicalType::VARCHAR, snapshot_type, snapshot_type},
 		                              UnreachableExecute, bind, UnreachableInit));
@@ -295,46 +297,46 @@ RegisterDataChangeFeedSet(DatabaseInstance &db, const string &name, table_functi
  *                    -> looked up by {VARCHAR} (the default)
  */
 static unique_ptr<LogicalOperator>
-BindOpNoArgs(ClientContext &context, TableFunctionBindInput &input, idx_t bind_index, vector<string> &return_names,
-             const string &ducklake_name) {
+BindOpNoArgs(ClientContext &context, TableFunctionBindInput &input, TableIndex bind_index,
+             vector<Identifier> &return_names, const string &ducklake_name) {
 	ResetToCatalogOnly(input);
 
 	auto func = LookupUpstreamFunction(context, ducklake_name);
-	input.table_function = func;
+	input.table_function = BoundTableFunction(func);
 	return func.bind_operator(context, input, bind_index, return_names);
 }
 
 /* merge/rewrite: upstream signature is (catalog, table_name, schema => ...). */
 static unique_ptr<LogicalOperator>
-BindOpPositionalTable(ClientContext &context, TableFunctionBindInput &input, idx_t bind_index,
-                      vector<string> &return_names, const string &ducklake_name) {
+BindOpPositionalTable(ClientContext &context, TableFunctionBindInput &input, TableIndex bind_index,
+                      vector<Identifier> &return_names, const string &ducklake_name) {
 	auto schema_name = input.inputs[0].GetValue<string>();
 	auto table_name = input.inputs[1].GetValue<string>();
 
 	ResetToCatalogOnly(input);
 	input.inputs.push_back(duckdb::Value(table_name));
-	input.named_parameters["schema"] = duckdb::Value(schema_name);
+	input.named_parameters[Identifier("schema")] = duckdb::Value(schema_name);
 
 	auto func = LookupUpstreamFunction(context, ducklake_name, {LogicalType::VARCHAR, LogicalType::VARCHAR});
-	input.table_function = func;
+	input.table_function = BoundTableFunction(func);
 	return func.bind_operator(context, input, bind_index, return_names);
 }
 
 /* flush: upstream signature is (catalog, schema_name => ..., table_name => ...). */
 static unique_ptr<LogicalOperator>
-BindOpNamedTable(ClientContext &context, TableFunctionBindInput &input, idx_t bind_index, vector<string> &return_names,
-                 const string &ducklake_name) {
+BindOpNamedTable(ClientContext &context, TableFunctionBindInput &input, TableIndex bind_index,
+                 vector<Identifier> &return_names, const string &ducklake_name) {
 	auto schema_name = input.inputs[0].GetValue<string>();
 	auto table_name = input.inputs[1].GetValue<string>();
 
 	ResetToCatalogOnly(input);
-	input.named_parameters["schema_name"] = duckdb::Value(schema_name);
-	input.named_parameters["table_name"] = duckdb::Value(table_name);
+	input.named_parameters[Identifier("schema_name")] = duckdb::Value(schema_name);
+	input.named_parameters[Identifier("table_name")] = duckdb::Value(table_name);
 
 	// Named params, so the upstream overload resolves on the single positional
 	// VARCHAR (catalog) -- the default arity.
 	auto func = LookupUpstreamFunction(context, ducklake_name);
-	input.table_function = func;
+	input.table_function = BoundTableFunction(func);
 	return func.bind_operator(context, input, bind_index, return_names);
 }
 
@@ -342,11 +344,11 @@ BindOpNamedTable(ClientContext &context, TableFunctionBindInput &input, idx_t bi
  * pair per pg function closing over the upstream name and table-arg style. */
 #define DEFINE_BIND_OP_SET(prefix, ducklake_name, table_args_helper)                                                   \
 	static unique_ptr<LogicalOperator> prefix##NoArgsBind(ClientContext &ctx, TableFunctionBindInput &input,           \
-	                                                      idx_t bind_index, vector<string> &return_names) {            \
+	                                                      TableIndex bind_index, vector<Identifier> &return_names) {   \
 		return BindOpNoArgs(ctx, input, bind_index, return_names, ducklake_name);                                      \
 	}                                                                                                                  \
-	static unique_ptr<LogicalOperator> prefix##TableArgsBind(ClientContext &ctx, TableFunctionBindInput &input,        \
-	                                                         idx_t bind_index, vector<string> &return_names) {         \
+	static unique_ptr<LogicalOperator> prefix##TableArgsBind(                                                          \
+	    ClientContext &ctx, TableFunctionBindInput &input, TableIndex bind_index, vector<Identifier> &return_names) {  \
 		return table_args_helper(ctx, input, bind_index, return_names, ducklake_name);                                 \
 	}
 
@@ -359,7 +361,7 @@ DEFINE_BIND_OP_SET(Flush, "ducklake_flush_inlined_data", BindOpNamedTable)
 static void
 RegisterBindOperatorSet(DatabaseInstance &db, const string &pg_name, table_function_bind_operator_t no_args_bind,
                         table_function_bind_operator_t table_args_bind) {
-	TableFunctionSet set(pg_name);
+	TableFunctionSet set {Identifier(pg_name)};
 
 	TableFunction no_args({}, nullptr, nullptr, nullptr);
 	no_args.bind_operator = no_args_bind;
@@ -399,7 +401,7 @@ RegisterDucklakeFunctions(DatabaseInstance &db) {
 
 	// cleanup_old_files(): no-args + interval overloads (.bind pattern).
 	{
-		TableFunctionSet set("cleanup_old_files");
+		TableFunctionSet set {Identifier("cleanup_old_files")};
 		set.AddFunction(TableFunction({}, UnreachableExecute, CleanupOldFilesNoArgsBind, UnreachableInit));
 		set.AddFunction(
 		    TableFunction({LogicalType::INTERVAL}, UnreachableExecute, CleanupIntervalBind, UnreachableInit));
@@ -408,7 +410,7 @@ RegisterDucklakeFunctions(DatabaseInstance &db) {
 
 	// cleanup_orphaned_files(): no-args only (.bind pattern).
 	{
-		TableFunctionSet set("cleanup_orphaned_files");
+		TableFunctionSet set {Identifier("cleanup_orphaned_files")};
 		set.AddFunction(TableFunction({}, UnreachableExecute, OrphanedNoArgsBind, UnreachableInit));
 		RegisterTableFunctionSet(db, set);
 	}
