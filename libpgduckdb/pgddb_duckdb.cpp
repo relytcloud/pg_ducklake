@@ -69,8 +69,22 @@ ToString(char *value) {
 	config.SetOptionByName(#ddb_option_name, duckdb::Value(duckdb_##ddb_option_name));                                 \
 	elog(DEBUG2, "[pgddb] Set DuckDB option: '" #ddb_option_name "'=%s", ToString(duckdb_##ddb_option_name).c_str());
 
+// A half-configured instance must not stay around: later queries would run without the settings that were not
+// applied yet, such as the ones that restrict file access.
 void
 DuckDBManager::Initialize() {
+	try {
+		InitializeDatabase();
+	} catch (...) {
+		connection = nullptr;
+		delete database;
+		database = nullptr;
+		throw;
+	}
+}
+
+void
+DuckDBManager::InitializeDatabase() {
 	elog(DEBUG2, "(pgddb/DuckDBManager) Creating DuckDB instance");
 
 	duckdb::DBConfig config;

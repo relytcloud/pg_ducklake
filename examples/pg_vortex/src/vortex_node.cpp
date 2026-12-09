@@ -7,8 +7,10 @@
 
 #include "pg_vortex/vortex_planner.hpp"
 #include "pgddb/pgddb_types.hpp"
+#include "pgddb/pgddb_utils.hpp"
 #include "pgddb/vendor/pg_explain.hpp"
 #include "pgddb/pg/explain.hpp"
+#include "pgddb/pg/interrupts.hpp"
 
 extern "C" {
 #include "postgres.h"
@@ -49,13 +51,11 @@ typedef struct VortexScanState {
 	duckdb::idx_t column_count;
 	duckdb::unique_ptr<duckdb::DataChunk> current_data_chunk;
 	duckdb::idx_t current_row;
+	MemoryContextCallback release_callback;
 } VortexScanState;
 
 static void
-CleanupVortexScanState(VortexScanState *state) {
-	MemoryContextReset(state->css.ss.ps.ps_ExprContext->ecxt_per_tuple_memory);
-	ExecClearTuple(state->css.ss.ss_ScanTupleSlot);
-
+ReleaseDuckdbResources(VortexScanState *state) {
 	state->query_results.reset();
 	state->current_data_chunk.reset();
 
@@ -64,6 +64,40 @@ CleanupVortexScanState(VortexScanState *state) {
 		state->prepared_statement = nullptr;
 	}
 }
+
+static void
+CleanupVortexScanState(VortexScanState *state) {
+	MemoryContextReset(state->css.ss.ps.ps_ExprContext->ecxt_per_tuple_memory);
+	ExecClearTuple(state->css.ss.ss_ScanTupleSlot);
+	ReleaseDuckdbResources(state);
+}
+
+// On abort Postgres skips EndCustomScan and only deletes the executor's memory, so release from there.
+static void
+ReleaseDuckdbResourcesCallback(void *arg) {
+	try {
+		ReleaseDuckdbResources((VortexScanState *)arg);
+	} catch (std::exception &) {
+	}
+}
+
+// Cancel interrupts are held off only inside our callbacks (a cancel is polled for in ExecuteQuery), so the
+// parent nodes Postgres runs in between can process interrupts.
+struct CancelInterruptsHoldoffGuard {
+	CancelInterruptsHoldoffGuard() {
+		HOLD_CANCEL_INTERRUPTS();
+	}
+
+	~CancelInterruptsHoldoffGuard() {
+		// A Postgres error caught below us (errfinish) resets the count to 0.
+		if (QueryCancelHoldoffCount > 0) {
+			RESUME_CANCEL_INTERRUPTS();
+		}
+	}
+
+	CancelInterruptsHoldoffGuard(const CancelInterruptsHoldoffGuard &) = delete;
+	CancelInterruptsHoldoffGuard &operator=(const CancelInterruptsHoldoffGuard &) = delete;
+};
 
 static Node *Vortex_CreateCustomScanState(CustomScan *cscan);
 static void Vortex_BeginCustomScan(CustomScanState *node, EState *estate, int eflags);
@@ -87,6 +121,10 @@ static void
 Vortex_BeginCustomScan_Cpp(CustomScanState *cscanstate, EState *estate, int /*eflags*/) {
 	VortexScanState *state = (VortexScanState *)cscanstate;
 
+	state->release_callback.func = ReleaseDuckdbResourcesCallback;
+	state->release_callback.arg = state;
+	MemoryContextRegisterResetCallback(estate->es_query_cxt, &state->release_callback);
+
 	StringInfo explain_prefix = makeStringInfo();
 	bool is_explain_query = ActivePortal && ActivePortal->commandTag == CMDTAG_EXPLAIN;
 
@@ -109,8 +147,7 @@ Vortex_BeginCustomScan_Cpp(CustomScanState *cscanstate, EState *estate, int /*ef
 	    pg_vortex::Prepare(state->query, explain_prefix->data);
 
 	if (prepared_query->HasError()) {
-		throw duckdb::Exception(duckdb::ExceptionType::EXECUTOR,
-		                        "DuckDB re-planning failed: " + prepared_query->GetError());
+		prepared_query->GetErrorObject().Throw("DuckDB re-planning failed: ");
 	}
 
 	if (!is_explain_query) {
@@ -139,7 +176,6 @@ Vortex_BeginCustomScan_Cpp(CustomScanState *cscanstate, EState *estate, int /*ef
 	state->is_executed = false;
 	state->fetch_next = true;
 	state->css.ss.ps.ps_ResultTupleDesc = state->css.ss.ss_ScanTupleSlot->tts_tupleDescriptor;
-	HOLD_CANCEL_INTERRUPTS();
 }
 
 static void
@@ -193,7 +229,7 @@ ExecuteQuery(VortexScanState *state) {
 		if (duckdb::IsTerminal(execution_result)) {
 			break;
 		}
-		if (QueryCancelPending) {
+		if (pgddb::pg::QueryInterruptPending(true)) {
 			auto &connection = state->duckdb_connection;
 			connection->Interrupt();
 			auto &executor = duckdb::Executor::Get(*connection->context);
@@ -206,8 +242,9 @@ ExecuteQuery(VortexScanState *state) {
 				pending->Close();
 			} catch (std::exception &) {
 			}
-			ProcessInterrupts();
-			throw duckdb::Exception(duckdb::ExceptionType::EXECUTOR, "Query cancelled");
+			pending.reset();
+			connection->context->ClearInterrupt();
+			pgddb::ThrowQueryInterrupt("ExecuteQuery");
 		}
 	}
 
@@ -222,6 +259,7 @@ ExecuteQuery(VortexScanState *state) {
 
 static TupleTableSlot *
 Vortex_ExecCustomScan_Cpp(CustomScanState *node) {
+	CancelInterruptsHoldoffGuard cancel_holdoff_guard;
 	VortexScanState *state = (VortexScanState *)node;
 	try {
 		TupleTableSlot *slot = state->css.ss.ss_ScanTupleSlot;
@@ -288,15 +326,9 @@ Vortex_ExecCustomScan(CustomScanState *node) {
 
 static void
 Vortex_EndCustomScan_Cpp(CustomScanState *node) {
+	CancelInterruptsHoldoffGuard cancel_holdoff_guard;
 	VortexScanState *state = (VortexScanState *)node;
 	CleanupVortexScanState(state);
-#ifdef USE_ASSERT_CHECKING
-	RESUME_CANCEL_INTERRUPTS();
-#else
-	if (QueryCancelHoldoffCount > 0) {
-		RESUME_CANCEL_INTERRUPTS();
-	}
-#endif
 }
 
 static void
@@ -310,6 +342,7 @@ Vortex_ReScanCustomScan(CustomScanState * /*node*/) {
 
 static void
 Vortex_ExplainCustomScan_Cpp(CustomScanState *node, ExplainState *es) {
+	CancelInterruptsHoldoffGuard cancel_holdoff_guard;
 	vortex_explain_analyze = pgddb::pg::IsExplainAnalyze(es);
 	vortex_explain_format = pgddb::pg::DuckdbExplainFormat(es);
 

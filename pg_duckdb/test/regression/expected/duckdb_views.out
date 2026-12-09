@@ -31,7 +31,7 @@ SELECT * from postgres_view;
 (2 rows)
 
 SELECT * from duckdb.query($$ FROM pgduckdb.public.duckdb_view $$);
-ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) Executor Error: (PGDuckDB/GetNextTuple) Function 'duckdb.query' only works with DuckDB execution
+ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) Executor Error: (PGDuckDB/GetNextInProcessTuples) Function 'duckdb.query' only works with DuckDB execution
 SELECT * from duckdb.query($$ FROM pgduckdb.public.postgres_view $$);
  ?column? 
 ----------
@@ -39,3 +39,7 @@ SELECT * from duckdb.query($$ FROM pgduckdb.public.postgres_view $$);
         2
 (2 rows)
 
+RESET ROLE;
+DROP VIEW duckdb_view, postgres_view;
+DROP OWNED BY duckdb_view_admin, duckdb_view_user1;
+DROP USER duckdb_view_admin, duckdb_view_user1;

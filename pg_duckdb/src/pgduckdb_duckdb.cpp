@@ -15,6 +15,7 @@
 #include "pgddb/vendor/pg_list.hpp"
 
 #include "pgduckdb/pgduckdb_background_worker.hpp"
+#include "pgduckdb/pgduckdb_ca_certificate_fs.hpp"
 #include "pgduckdb/pgduckdb_extensions.hpp"
 #include "pgduckdb/pgduckdb_fdw.hpp"
 #include "pgduckdb/pgduckdb_guc.hpp"
@@ -165,6 +166,7 @@ DuckDBManager::OnInit(duckdb::DBConfig &config) {
 
 	SET_DUCKDB_OPTION(allow_unsigned_extensions);
 	SET_DUCKDB_OPTION(allow_community_extensions);
+	SET_DUCKDB_OPTION(allow_unredacted_secrets);
 	SET_DUCKDB_OPTION(autoinstall_known_extensions);
 	SET_DUCKDB_OPTION(autoload_known_extensions);
 }
@@ -201,6 +203,8 @@ DuckDBManager::ConnectionString() {
 
 void
 DuckDBManager::OnPostInit(duckdb::ClientContext &context) {
+	RegisterCACertificateFileSystem(*database->instance);
+
 	auto &dbconfig = duckdb::DBConfig::GetConfig(*database->instance);
 	// The "pgduckdb" PostgresStorageExtension is registered + attached by the
 	// kernel's DuckDBManager::Initialize. DuckDB v1.5 removed direct push_back /
@@ -208,11 +212,15 @@ DuckDBManager::OnPostInit(duckdb::ClientContext &context) {
 	// duckdb/pg_duckdb#1025).
 	duckdb::OptimizerExtension::Register(dbconfig, UnsupportedTypeOptimizer::GetOptimizerExtension());
 
-	auto &extension_manager = database->instance->GetExtensionManager();
-	auto extension_active_load = extension_manager.BeginLoad(duckdb::ExtensionLoadOptions("pgduckdb"));
-	D_ASSERT(extension_active_load);
-	duckdb::ExtensionInstallInfo extension_install_info;
-	extension_active_load->FinishLoad(extension_install_info);
+	{
+		// The active load holds the extension's lock until destroyed, and duckdb_extensions() takes that lock
+		// while holding the client context lock. So it must be gone before we run any queries.
+		auto &extension_manager = database->instance->GetExtensionManager();
+		auto extension_active_load = extension_manager.BeginLoad(duckdb::ExtensionLoadOptions("pgduckdb"));
+		D_ASSERT(extension_active_load);
+		duckdb::ExtensionInstallInfo extension_install_info;
+		extension_active_load->FinishLoad(extension_install_info);
+	}
 
 	QueryOrThrow(context, "SET default_collation =" +
 	                                duckdb::KeywordHelper::WriteQuotedAndEscaped(duckdb_default_collation, '\''));

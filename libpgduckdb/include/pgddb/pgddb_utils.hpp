@@ -18,15 +18,37 @@ typedef struct MemoryContextData *MemoryContext;
 typedef char *pg_stack_base_t;
 
 extern sigjmp_buf *PG_exception_stack;
+extern volatile uint32_t InterruptHoldoffCount;
+extern volatile uint32_t QueryCancelHoldoffCount;
 extern MemoryContext CurrentMemoryContext;
 extern ErrorContextCallback *error_context_stack;
 extern ErrorData *CopyErrorData();
 extern void FlushErrorState();
 extern pg_stack_base_t set_stack_base();
 extern void restore_stack_base(pg_stack_base_t base);
+extern void ProcessInterrupts(void);
 }
 
 namespace pgddb {
+
+/*
+ * errfinish resets the interrupt holdoff counts before jumping to the handler, expecting an abort. The guards
+ * turn the error into an exception and continue, so they restore the counts from before the call.
+ */
+struct PgInterruptHoldoffState {
+	PgInterruptHoldoffState()
+	    : interrupt_holdoff_count(InterruptHoldoffCount), query_cancel_holdoff_count(QueryCancelHoldoffCount) {
+	}
+
+	void
+	Restore() const {
+		InterruptHoldoffCount = interrupt_holdoff_count;
+		QueryCancelHoldoffCount = query_cancel_holdoff_count;
+	}
+
+	uint32_t interrupt_holdoff_count;
+	uint32_t query_cancel_holdoff_count;
+};
 
 struct PgExceptionGuard {
 	PgExceptionGuard() : _save_exception_stack(PG_exception_stack), _save_context_stack(error_context_stack) {
@@ -71,6 +93,7 @@ typename std::invoke_result<Func, FuncArgs...>::type
 __PostgresFunctionGuard__(const char *func_name, FuncArgs... args) {
 	std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
 	MemoryContext ctx = CurrentMemoryContext;
+	PgInterruptHoldoffState holdoff_state;
 
 	{ // PG_TRY
 		PgExceptionGuard g;
@@ -82,6 +105,7 @@ __PostgresFunctionGuard__(const char *func_name, FuncArgs... args) {
 	}
 
 	CurrentMemoryContext = ctx;
+	holdoff_state.Restore();
 
 	ErrorData *edata = nullptr;
 	{ // PG_CATCH
@@ -97,8 +121,7 @@ __PostgresFunctionGuard__(const char *func_name, FuncArgs... args) {
 		}
 	} // PG_END_TRY
 
-	auto message = duckdb::StringUtil::Format("(PGDuckDB/%s) %s", func_name, pgddb::pg::GetErrorDataMessage(edata));
-	throw duckdb::Exception(duckdb::ExceptionType::EXECUTOR, message);
+	pgddb::pg::ThrowAsDuckdbException(func_name, edata);
 }
 
 #define PostgresFunctionGuard(FUNC, ...) pgddb::__PostgresFunctionGuard__<decltype(&FUNC), &FUNC>(#FUNC, ##__VA_ARGS__)
@@ -107,6 +130,7 @@ template <typename T, typename ReturnType, typename... FuncArgs>
 ReturnType
 __PostgresMemberGuard__(ReturnType (T::*func)(FuncArgs... args), T *instance, const char *func_name, FuncArgs... args) {
 	MemoryContext ctx = CurrentMemoryContext;
+	PgInterruptHoldoffState holdoff_state;
 
 	{ // Scope for PG_END_TRY
 		PgExceptionGuard g;
@@ -118,6 +142,7 @@ __PostgresMemberGuard__(ReturnType (T::*func)(FuncArgs... args), T *instance, co
 	} // PG_END_TRY();
 
 	CurrentMemoryContext = ctx;
+	holdoff_state.Restore();
 
 	ErrorData *edata = nullptr;
 
@@ -134,11 +159,28 @@ __PostgresMemberGuard__(ReturnType (T::*func)(FuncArgs... args), T *instance, co
 		}
 	} // PG_END_TRY
 
-	auto message = duckdb::StringUtil::Format("(PGDuckDB/%s) %s", func_name, pgddb::pg::GetErrorDataMessage(edata));
-	throw duckdb::Exception(duckdb::ExceptionType::EXECUTOR, message);
+	pgddb::pg::ThrowAsDuckdbException(func_name, edata);
 }
 
 #define PostgresMemberGuard(FUNC, ...) pgddb::__PostgresMemberGuard__(&FUNC, this, __func__, ##__VA_ARGS__)
+
+// Interrupts the query of a result DuckDB still executes; returns whether it did. Clear the interrupt
+// (ClientContext::ClearInterrupt) once the result is destroyed: DuckDB only resets it when the next query starts.
+template <typename Result>
+bool
+InterruptIfOpen(duckdb::ClientContext &context, Result &result) {
+	if (!result.IsOpen()) {
+		return false;
+	}
+	context.Interrupt();
+	return true;
+}
+
+/*
+ * Raises the error of the pending interrupt that ends the query (see pg::QueryInterruptPending) as an exception.
+ * Main thread only, and only after DuckDB stopped executing the query: a termination exits the process from here.
+ */
+[[noreturn]] void ThrowQueryInterrupt(const char *name);
 
 void AppendEscapedUri(std::ostringstream &oss, const char *str);
 

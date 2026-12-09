@@ -1,4 +1,5 @@
 #include "duckdb.hpp"
+#include "duckdb/common/types/decimal.hpp"
 
 #include <vector>
 
@@ -174,12 +175,6 @@ pgddb_replace_subquery_with_view(Query *query, StringInfo buf) {
 
 int
 pgddb_show_type(Const *constval, int original_showtype) {
-	// Suppress bare ::numeric (no typmod) casts: DuckDB defaults plain ::numeric
-	// to DECIMAL(18,3), which overflows wide literals; without the cast the
-	// literal parses as VARCHAR and coerces to the target column type.
-	if (constval && constval->consttype == NUMERICOID && constval->consttypmod == -1) {
-		return -1;
-	}
 	for (auto fn : g_show_type_hooks) {
 		int result = fn(constval, original_showtype);
 		if (result != original_showtype) {
@@ -187,6 +182,54 @@ pgddb_show_type(Const *constval, int original_showtype) {
 		}
 	}
 	return original_showtype;
+}
+
+/*
+ * DuckDB type that keeps the value of an unconstrained NUMERIC constant, given its numeric_out text; NULL for
+ * NaN and the infinities. Follows DuckDB's rule for a decimal literal (width counts all digits, more than 38
+ * digits is a DOUBLE), so a quoted constant gets the same type as a bare literal.
+ */
+static const char *
+NumericConstTypeName(const char *value) {
+	/* numeric_out emits finite values in plain decimal notation: [-]digits[.digits] */
+	const char *digits = value + (*value == '-');
+	size_t integer_digits = strspn(digits, "0123456789");
+	if (integer_digits == 0) {
+		return NULL;
+	}
+
+	const char *end = digits + integer_digits;
+	size_t scale = 0;
+	if (*end == '.') {
+		++end;
+		scale = strspn(end, "0123456789");
+		end += scale;
+	}
+	if (*end != '\0') {
+		return NULL;
+	}
+
+	size_t width = integer_digits + scale;
+	if (width > duckdb::Decimal::MAX_WIDTH_DECIMAL) {
+		return "double";
+	}
+	return psprintf("decimal(%zu,%zu)", width, scale);
+}
+
+const char *
+pgddb_const_type_name(Const *constval, const char *extval) {
+	// DuckDB reads plain "numeric" as DECIMAL(18,3), which rounds or overflows the constant.
+	if (constval->consttype == NUMERICOID && constval->consttypmod < 0) {
+		const char *type_name = NumericConstTypeName(extval);
+		if (type_name) {
+			return type_name;
+		}
+		// NaN and the infinities fit no DECIMAL.
+		if (pgddb::convert_unsupported_numeric_to_double) {
+			return "double";
+		}
+	}
+	return format_type_with_typemod(constval->consttype, constval->consttypmod);
 }
 
 bool

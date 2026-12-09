@@ -1,6 +1,12 @@
 #include "pgddb/utility/signal_guard.hpp"
 
+#include <pthread.h>
 #include <stdexcept>
+
+extern "C" {
+#include "postgres.h"
+#include "libpq/pqsignal.h"
+}
 
 namespace pgddb {
 
@@ -34,6 +40,32 @@ ThreadSignalBlockGuard::unblock() {
 	}
 
 	_blocked = false;
+}
+
+ThreadSignalUnblockGuard::ThreadSignalUnblockGuard() : _changed(false), _saved_set() {
+#ifdef __APPLE__
+	if (pthread_main_np()) {
+		return;
+	}
+
+	// Errors are ignored, not thrown: this guard is also used in destructors.
+	_changed = pthread_sigmask(SIG_SETMASK, &UnBlockSig, &_saved_set) == 0;
+#endif
+}
+
+ThreadSignalUnblockGuard::~ThreadSignalUnblockGuard() {
+	if (_changed) {
+		pthread_sigmask(SIG_SETMASK, &_saved_set, /*old_set*/ nullptr);
+	}
+}
+
+void
+ThreadSignalUnblockGuard::UnblockMainThread() {
+#ifdef __APPLE__
+	if (pthread_main_np()) {
+		pthread_sigmask(SIG_SETMASK, &UnBlockSig, /*old_set*/ nullptr);
+	}
+#endif
 }
 
 } // namespace pgddb

@@ -2,6 +2,8 @@
 
 #include "pgddb/pgddb_process_lock.hpp"
 
+#include <cstdint>
+
 #include "pgddb/utility/cpp_only_file.hpp" // Must be last include.
 
 extern "C" {
@@ -9,6 +11,7 @@ bool errstart(int elevel, const char *domain);
 void errfinish(const char *filename, int lineno, const char *funcname);
 int errmsg_internal(const char *fmt, ...);
 bool message_level_is_interesting(int elevel);
+extern volatile uint32_t InterruptHoldoffCount;
 }
 
 namespace pgddb {
@@ -41,14 +44,17 @@ namespace pgddb {
 #define pd_prevent_errno_in_scope()
 #endif
 
+// errfinish ends with CHECK_FOR_INTERRUPTS, whose error would longjmp out of a destructor or a DuckDB thread.
 #define pd_ereport_domain(elevel, domain, ...)                                                                         \
 	do {                                                                                                               \
 		pd_prevent_errno_in_scope();                                                                                   \
 		static_assert(elevel >= DEBUG5 && elevel <= WARNING_CLIENT_ONLY, "Invalid error level");                       \
 		if (message_level_is_interesting(elevel)) {                                                                    \
 			std::lock_guard<std::recursive_mutex> __pd_log_lock(pgddb::GlobalProcessLock::GetLock());                  \
+			InterruptHoldoffCount++;                                                                                   \
 			if (errstart(elevel, domain))                                                                              \
 				__VA_ARGS__, errfinish(__FILE__, __LINE__, __func__);                                                  \
+			InterruptHoldoffCount--;                                                                                   \
 		}                                                                                                              \
 	} while (0)
 

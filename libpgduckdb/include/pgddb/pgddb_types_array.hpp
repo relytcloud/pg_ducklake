@@ -80,7 +80,8 @@ public:
 		}
 
 		auto &child_type = GetChildType(value.type());
-		if (child_type.id() == duckdb::LogicalTypeId::LIST) {
+		// A fixed-length ARRAY child is another Postgres array dimension, like a LIST child.
+		if (IsNestedType(child_type.id())) {
 			for (auto &child_val : values) {
 				if (child_val.IsNull()) {
 					// PG arrays cannot hold a NULL at an intermediate dimension, e.g. {{1,2}, NULL, {3,4}}.
