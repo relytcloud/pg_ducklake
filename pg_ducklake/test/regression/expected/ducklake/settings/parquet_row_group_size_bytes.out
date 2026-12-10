@@ -3,13 +3,22 @@
 CALL ducklake.set_option('parquet_row_group_size_bytes', '10KB');
 SELECT option_name, value, scope
 FROM ducklake.options()
-WHERE option_name = 'parquet_row_group_size_bytes';
+WHERE option_name = 'parquet_row_group_size_bytes' AND scope = 'GLOBAL';
          option_name          | value | scope  
 ------------------------------+-------+--------
  parquet_row_group_size_bytes | 10000 | GLOBAL
 (1 row)
 
--- Remove the injected override: even a large ROW_GROUP_SIZE_BYTES conflicts with
--- DuckDB's default preserve_insertion_order setting in later tests.
+-- Writes work under the default preserve_insertion_order setting.
+CREATE TABLE upstream_row_group_size_bytes USING ducklake AS
+SELECT i, 'hello world' || i AS str FROM generate_series(0, 9999) AS g(i);
+SELECT count(*), min(i), max(i) FROM upstream_row_group_size_bytes;
+ count | min | max  
+-------+-----+------
+ 10000 |   0 | 9999
+(1 row)
+
+DROP TABLE upstream_row_group_size_bytes;
+-- Remove the injected override so later tests write with the default row-group size.
 DELETE FROM ducklake.ducklake_metadata
 WHERE key = 'parquet_row_group_size_bytes' AND scope IS NULL;

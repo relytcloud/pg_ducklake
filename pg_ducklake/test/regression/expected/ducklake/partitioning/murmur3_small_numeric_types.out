@@ -1,0 +1,29 @@
+-- Upstream: test/sql/partitioning/murmur3_small_numeric_types.test
+-- the Iceberg spec hashes every integer type like a long: hash(1) = 1392991556
+SELECT ducklake.murmur3_32(1::smallint), ducklake.murmur3_32(1::integer), ducklake.murmur3_32(1::bigint);
+ murmur3_32 | murmur3_32 | murmur3_32 
+------------+------------+------------
+ 1392991556 | 1392991556 | 1392991556
+(1 row)
+
+-- floats are hashed as the double they widen to: hash(1.0) = -142385009, and negative zero hashes as zero
+SELECT ducklake.murmur3_32(1.0::real), ducklake.murmur3_32(1.0::double precision),
+       ducklake.murmur3_32('-0'::real), ducklake.murmur3_32(0.0::double precision);
+ murmur3_32 | murmur3_32 | murmur3_32 | murmur3_32 
+------------+------------+------------+------------
+ -142385009 | -142385009 | 1669671676 | 1669671676
+(1 row)
+
+SELECT ducklake.murmur3_32(NULL::smallint), ducklake.murmur3_32(NULL::real);
+ murmur3_32 | murmur3_32 
+------------+------------
+            |           
+(1 row)
+
+-- TINYINT has no PostgreSQL type, so it is hashed in DuckDB directly
+SELECT * FROM ducklake.query($$ SELECT murmur3_32(1::TINYINT) AS tiny, murmur3_32(1::SMALLINT) AS small, murmur3_32(NULL::TINYINT) AS tiny_null $$);
+    tiny    |   small    | tiny_null 
+------------+------------+-----------
+ 1392991556 | 1392991556 |          
+(1 row)
+

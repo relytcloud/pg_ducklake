@@ -13,6 +13,8 @@ INSERT INTO upstream_compact_alter VALUES (6, 600);
 ALTER TABLE upstream_compact_alter ADD COLUMN i text;
 INSERT INTO upstream_compact_alter VALUES (7, 700, 'hello');
 INSERT INTO upstream_compact_alter VALUES (8, 800, 'world');
-SELECT * FROM ducklake.merge_adjacent_files('upstream_compact_alter'::regclass);
+-- files that still carry the dropped column i stay isolated; the (id, j) files merge with the latest schema
+SELECT * FROM ducklake.merge_adjacent_files('upstream_compact_alter'::regclass) r ORDER BY r['files_processed']::bigint;
+SELECT count(*) AS data_files FROM ducklake.list_files('upstream_compact_alter'::regclass);
 SELECT * FROM upstream_compact_alter ORDER BY id;
 DROP TABLE upstream_compact_alter;

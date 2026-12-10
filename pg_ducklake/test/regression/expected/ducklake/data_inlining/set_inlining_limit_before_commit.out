@@ -1,0 +1,84 @@
+NOTICE:  identifier "pg_regress/ducklake/data_inlining/set_inlining_limit_before_commit" will be truncated to "pg_regress/ducklake/data_inlining/set_inlining_limit_before_com"
+-- Upstream: test/sql/data_inlining/set_inlining_limit_before_commit.test
+-- Without a catalog-level data_inlining_row_limit the DuckDB session default applies.
+DELETE FROM ducklake.ducklake_metadata WHERE key = 'data_inlining_row_limit' AND scope IS NULL;
+CALL ducklake.recycle_ddb();
+SELECT ducklake.raw_query($$ SET ducklake_default_data_inlining_row_limit = 10 $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+BEGIN;
+CREATE TABLE upstream_limit_commit (i integer) USING ducklake;
+CREATE TABLE upstream_limit_commit_empty (i integer) USING ducklake;
+INSERT INTO upstream_limit_commit VALUES (42);
+SELECT ducklake.raw_query($$ SET ducklake_default_data_inlining_row_limit = 0 $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+COMMIT;
+SELECT * FROM upstream_limit_commit;
+ i  
+----
+ 42
+(1 row)
+
+SELECT t.table_name, count(d.table_id) AS inlined_tables
+FROM ducklake.ducklake_table t LEFT JOIN ducklake.ducklake_inlined_data_tables d USING (table_id)
+WHERE t.table_name LIKE 'upstream_limit_commit%' AND t.end_snapshot IS NULL GROUP BY 1 ORDER BY 1;
+         table_name          | inlined_tables 
+-----------------------------+----------------
+ upstream_limit_commit       |              1
+ upstream_limit_commit_empty |              0
+(2 rows)
+
+-- Altered tables need backing storage with the latest columns.
+SELECT ducklake.raw_query($$ SET ducklake_default_data_inlining_row_limit = 10 $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+BEGIN;
+ALTER TABLE upstream_limit_commit ADD COLUMN j text DEFAULT 'old';
+INSERT INTO upstream_limit_commit VALUES (43, 'new');
+SELECT ducklake.raw_query($$ SET ducklake_default_data_inlining_row_limit = 0 $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+COMMIT;
+SELECT * FROM upstream_limit_commit ORDER BY i;
+ i  |  j  
+----+-----
+ 42 | old
+ 43 | new
+(2 rows)
+
+SELECT t.table_name, count(d.table_id) AS inlined_tables
+FROM ducklake.ducklake_table t LEFT JOIN ducklake.ducklake_inlined_data_tables d USING (table_id)
+WHERE t.table_name LIKE 'upstream_limit_commit%' AND t.end_snapshot IS NULL GROUP BY 1 ORDER BY 1;
+         table_name          | inlined_tables 
+-----------------------------+----------------
+ upstream_limit_commit       |              2
+ upstream_limit_commit_empty |              0
+(2 rows)
+
+SELECT count(*) AS data_files FROM ducklake.list_files('upstream_limit_commit'::regclass);
+ data_files 
+------------
+          0
+(1 row)
+
+SELECT ducklake.raw_query($$ RESET ducklake_default_data_inlining_row_limit $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+DROP TABLE upstream_limit_commit, upstream_limit_commit_empty;
+CALL ducklake.set_option('data_inlining_row_limit', 0);

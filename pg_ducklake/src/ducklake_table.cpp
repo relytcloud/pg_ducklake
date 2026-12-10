@@ -23,6 +23,7 @@
 #include <duckdb/catalog/entry_lookup_info.hpp>
 #include <duckdb/common/string_util.hpp>
 #include <duckdb/parser/keyword_helper.hpp>
+#include <duckdb/planner/logical_operator.hpp>
 
 #include "pgddb/utility/cpp_wrapper.hpp"
 #include "pgddb/utility/spi_guard.hpp"
@@ -662,14 +663,17 @@ DropTargetLivesInDuckDBCatalog(const char *schema_name, const char *table_name) 
 	std::string schema_str(schema_name);
 	std::string table_str(table_name);
 
-	duckdb::EntryLookupInfo lookup(duckdb::CatalogType::TABLE_ENTRY, table_str, duckdb::QueryErrorContext());
-	auto entry = duckdb::Catalog::GetEntry(context, PGDUCKLAKE_DUCKDB_CATALOG, schema_str, lookup,
-	                                       duckdb::OnEntryNotFound::RETURN_NULL);
+	duckdb::EntryLookupInfo lookup(duckdb::CatalogType::TABLE_ENTRY,
+	                               duckdb::QualifiedName(duckdb::Identifier(PGDUCKLAKE_DUCKDB_CATALOG),
+	                                                     duckdb::Identifier(schema_str),
+	                                                     duckdb::Identifier(table_str)));
+	auto entry = duckdb::Catalog::GetEntry(context, lookup, duckdb::OnEntryNotFound::RETURN_NULL);
 
 	/* DuckDB matches names case-insensitively, the metadata lookup does not --
 	 * without this, dropping heap table "FOO" or "PUBLIC".foo destroys DuckLake
 	 * table public.foo. */
-	return entry && entry->name == table_str && entry->ParentSchema().name == schema_str;
+	return entry && entry->name.GetIdentifierName() == table_str &&
+	       entry->ParentSchema().name.GetIdentifierName() == schema_str;
 }
 
 DECLARE_PG_FUNCTION(ducklake_drop_table_trigger) {

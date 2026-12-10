@@ -1,0 +1,253 @@
+-- Upstream: test/sql/partitioning/bucket_pruning_type_promotion.test
+-- HUGEINT/unsigned types and STRUCT columns have no PostgreSQL spelling; files-read counts are not exposed.
+-- type changes that change the hash of a value
+CREATE TABLE upstream_bucket_promo_h0 (c integer, k integer) USING ducklake;
+CALL ducklake.set_option('data_inlining_row_limit', 0, 'upstream_bucket_promo_h0'::regclass);
+CALL ducklake.set_partition('upstream_bucket_promo_h0'::regclass, 'bucket(16, c)');
+INSERT INTO upstream_bucket_promo_h0 VALUES (5, 1), (6, 2);
+ALTER TABLE upstream_bucket_promo_h0 ALTER c TYPE double precision;
+SELECT k FROM upstream_bucket_promo_h0 WHERE c = 5;
+ k 
+---
+ 1
+(1 row)
+
+SELECT k FROM upstream_bucket_promo_h0 WHERE c IN (5, 6, 99) ORDER BY k;
+ k 
+---
+ 1
+ 2
+(2 rows)
+
+INSERT INTO upstream_bucket_promo_h0 VALUES (5, 3), (7, 4);
+SELECT k FROM upstream_bucket_promo_h0 WHERE c = 5 ORDER BY k;
+ k 
+---
+ 1
+ 3
+(2 rows)
+
+SELECT k FROM upstream_bucket_promo_h0 WHERE c IN (6, 7) ORDER BY k;
+ k 
+---
+ 2
+ 4
+(2 rows)
+
+DROP TABLE upstream_bucket_promo_h0;
+CREATE TABLE upstream_bucket_promo_h1 (c integer, k integer) USING ducklake;
+CALL ducklake.set_option('data_inlining_row_limit', 0, 'upstream_bucket_promo_h1'::regclass);
+CALL ducklake.set_partition('upstream_bucket_promo_h1'::regclass, 'bucket(16, c)');
+INSERT INTO upstream_bucket_promo_h1 VALUES (5, 1), (6, 2);
+ALTER TABLE upstream_bucket_promo_h1 ALTER c TYPE numeric(38,0);
+SELECT k FROM upstream_bucket_promo_h1 WHERE c = 5;
+ k 
+---
+ 1
+(1 row)
+
+SELECT k FROM upstream_bucket_promo_h1 WHERE c IN (5, 6, 99) ORDER BY k;
+ k 
+---
+ 1
+ 2
+(2 rows)
+
+INSERT INTO upstream_bucket_promo_h1 VALUES (5, 3), (7, 4);
+SELECT k FROM upstream_bucket_promo_h1 WHERE c = 5 ORDER BY k;
+ k 
+---
+ 1
+ 3
+(2 rows)
+
+SELECT k FROM upstream_bucket_promo_h1 WHERE c IN (6, 7) ORDER BY k;
+ k 
+---
+ 2
+ 4
+(2 rows)
+
+DROP TABLE upstream_bucket_promo_h1;
+CREATE TABLE upstream_bucket_promo_h2 (c bigint, k integer) USING ducklake;
+CALL ducklake.set_option('data_inlining_row_limit', 0, 'upstream_bucket_promo_h2'::regclass);
+CALL ducklake.set_partition('upstream_bucket_promo_h2'::regclass, 'bucket(16, c)');
+INSERT INTO upstream_bucket_promo_h2 VALUES (5, 1), (6, 2);
+ALTER TABLE upstream_bucket_promo_h2 ALTER c TYPE numeric(38,0);
+SELECT k FROM upstream_bucket_promo_h2 WHERE c = 5;
+ k 
+---
+ 1
+(1 row)
+
+SELECT k FROM upstream_bucket_promo_h2 WHERE c IN (5, 6, 99) ORDER BY k;
+ k 
+---
+ 1
+ 2
+(2 rows)
+
+INSERT INTO upstream_bucket_promo_h2 VALUES (5, 3), (7, 4);
+SELECT k FROM upstream_bucket_promo_h2 WHERE c = 5 ORDER BY k;
+ k 
+---
+ 1
+ 3
+(2 rows)
+
+SELECT k FROM upstream_bucket_promo_h2 WHERE c IN (6, 7) ORDER BY k;
+ k 
+---
+ 2
+ 4
+(2 rows)
+
+DROP TABLE upstream_bucket_promo_h2;
+-- a DECIMAL that gets wider hashes its text instead of its unscaled value
+CREATE TABLE upstream_bucket_promo_d (c numeric(18,2), k integer) USING ducklake;
+CALL ducklake.set_option('data_inlining_row_limit', 0, 'upstream_bucket_promo_d'::regclass);
+CALL ducklake.set_partition('upstream_bucket_promo_d'::regclass, 'bucket(16, c)');
+INSERT INTO upstream_bucket_promo_d VALUES (1.25, 1);
+ALTER TABLE upstream_bucket_promo_d ALTER c TYPE numeric(38,2);
+SELECT k FROM upstream_bucket_promo_d WHERE c = 1.25;
+ k 
+---
+ 1
+(1 row)
+
+DROP TABLE upstream_bucket_promo_d;
+-- a DECIMAL with a larger scale hashes another unscaled value
+CREATE TABLE upstream_bucket_promo_e (c numeric(4,1), k integer) USING ducklake;
+CALL ducklake.set_option('data_inlining_row_limit', 0, 'upstream_bucket_promo_e'::regclass);
+CALL ducklake.set_partition('upstream_bucket_promo_e'::regclass, 'bucket(16, c)');
+INSERT INTO upstream_bucket_promo_e VALUES (1.5, 1);
+ALTER TABLE upstream_bucket_promo_e ALTER c TYPE numeric(9,2);
+SELECT k FROM upstream_bucket_promo_e WHERE c = 1.5;
+ k 
+---
+ 1
+(1 row)
+
+DROP TABLE upstream_bucket_promo_e;
+-- a DATE hashes days and a TIMESTAMP microseconds
+CREATE TABLE upstream_bucket_promo_t (c date, k integer) USING ducklake;
+CALL ducklake.set_option('data_inlining_row_limit', 0, 'upstream_bucket_promo_t'::regclass);
+CALL ducklake.set_partition('upstream_bucket_promo_t'::regclass, 'bucket(16, c)');
+INSERT INTO upstream_bucket_promo_t VALUES (DATE '2020-01-01', 1);
+ALTER TABLE upstream_bucket_promo_t ALTER c TYPE timestamp;
+SELECT k FROM upstream_bucket_promo_t WHERE c = TIMESTAMP '2020-01-01';
+ k 
+---
+ 1
+(1 row)
+
+DROP TABLE upstream_bucket_promo_t;
+-- files written before the type change in the same transaction
+CREATE TABLE upstream_bucket_promo_x (c integer, k integer) USING ducklake;
+CALL ducklake.set_option('data_inlining_row_limit', 0, 'upstream_bucket_promo_x'::regclass);
+CALL ducklake.set_partition('upstream_bucket_promo_x'::regclass, 'bucket(16, c)');
+BEGIN;
+INSERT INTO upstream_bucket_promo_x VALUES (5, 1);
+ALTER TABLE upstream_bucket_promo_x ALTER c TYPE double precision;
+INSERT INTO upstream_bucket_promo_x VALUES (5, 2);
+COMMIT;
+SELECT k FROM upstream_bucket_promo_x WHERE c = 5 ORDER BY k;
+ k 
+---
+ 1
+ 2
+(2 rows)
+
+DROP TABLE upstream_bucket_promo_x;
+-- the same bucket spec set again after the type change in the same transaction
+CREATE TABLE upstream_bucket_promo_s (c integer, k integer) USING ducklake;
+CALL ducklake.set_option('data_inlining_row_limit', 0, 'upstream_bucket_promo_s'::regclass);
+CALL ducklake.set_partition('upstream_bucket_promo_s'::regclass, 'bucket(16, c)');
+INSERT INTO upstream_bucket_promo_s VALUES (5, 1);
+BEGIN;
+ALTER TABLE upstream_bucket_promo_s ALTER c TYPE double precision;
+CALL ducklake.set_partition('upstream_bucket_promo_s'::regclass, 'k');
+CALL ducklake.set_partition('upstream_bucket_promo_s'::regclass, 'bucket(16, c)');
+COMMIT;
+SELECT k FROM upstream_bucket_promo_s WHERE c = 5;
+ k 
+---
+ 1
+(1 row)
+
+DROP TABLE upstream_bucket_promo_s;
+-- type changes that keep the hash of every value
+CREATE TABLE upstream_bucket_promo_w0 (c integer, k integer) USING ducklake;
+CALL ducklake.set_partition('upstream_bucket_promo_w0'::regclass, 'bucket(16, c)');
+INSERT INTO upstream_bucket_promo_w0 SELECT g, g FROM generate_series(0, 63) AS g;
+ALTER TABLE upstream_bucket_promo_w0 ALTER c TYPE bigint;
+SELECT k FROM upstream_bucket_promo_w0 WHERE c = 5;
+ k 
+---
+ 5
+(1 row)
+
+DROP TABLE upstream_bucket_promo_w0;
+CREATE TABLE upstream_bucket_promo_w1 (c integer, k integer) USING ducklake;
+CALL ducklake.set_partition('upstream_bucket_promo_w1'::regclass, 'bucket(16, c)');
+INSERT INTO upstream_bucket_promo_w1 SELECT g, g FROM generate_series(0, 63) AS g;
+ALTER TABLE upstream_bucket_promo_w1 ALTER c TYPE numeric(18,0);
+SELECT k FROM upstream_bucket_promo_w1 WHERE c = 5;
+ k 
+---
+ 5
+(1 row)
+
+DROP TABLE upstream_bucket_promo_w1;
+CREATE TABLE upstream_bucket_promo_w2 (c real, k integer) USING ducklake;
+CALL ducklake.set_partition('upstream_bucket_promo_w2'::regclass, 'bucket(16, c)');
+INSERT INTO upstream_bucket_promo_w2 SELECT g, g FROM generate_series(0, 63) AS g;
+ALTER TABLE upstream_bucket_promo_w2 ALTER c TYPE double precision;
+SELECT k FROM upstream_bucket_promo_w2 WHERE c = 5;
+ k 
+---
+ 5
+(1 row)
+
+DROP TABLE upstream_bucket_promo_w2;
+CREATE TABLE upstream_bucket_promo_w3 (c numeric(4,0), k integer) USING ducklake;
+CALL ducklake.set_partition('upstream_bucket_promo_w3'::regclass, 'bucket(16, c)');
+INSERT INTO upstream_bucket_promo_w3 SELECT g, g FROM generate_series(0, 63) AS g;
+ALTER TABLE upstream_bucket_promo_w3 ALTER c TYPE numeric(18,0);
+SELECT k FROM upstream_bucket_promo_w3 WHERE c = 5;
+ k 
+---
+ 5
+(1 row)
+
+DROP TABLE upstream_bucket_promo_w3;
+CREATE TABLE upstream_bucket_promo_w4 (c numeric(20,0), k integer) USING ducklake;
+CALL ducklake.set_partition('upstream_bucket_promo_w4'::regclass, 'bucket(16, c)');
+INSERT INTO upstream_bucket_promo_w4 SELECT g, g FROM generate_series(0, 63) AS g;
+ALTER TABLE upstream_bucket_promo_w4 ALTER c TYPE numeric(38,0);
+SELECT k FROM upstream_bucket_promo_w4 WHERE c = 5;
+ k 
+---
+ 5
+(1 row)
+
+DROP TABLE upstream_bucket_promo_w4;
+-- a type change of a column that is no bucket key keeps the spec
+CREATE TABLE upstream_bucket_promo_p (c integer, k integer) USING ducklake;
+CALL ducklake.set_partition('upstream_bucket_promo_p'::regclass, 'c', 'bucket(16, k)');
+INSERT INTO upstream_bucket_promo_p SELECT 1, g FROM generate_series(0, 63) AS g;
+ALTER TABLE upstream_bucket_promo_p ALTER c TYPE bigint;
+SELECT k FROM upstream_bucket_promo_p WHERE k = 5;
+ k 
+---
+ 5
+(1 row)
+
+SELECT count(*) AS partition_specs FROM ducklake.ducklake_partition_info
+WHERE table_id = (SELECT table_id FROM ducklake.ducklake_table WHERE table_name = 'upstream_bucket_promo_p' AND end_snapshot IS NULL);
+ partition_specs 
+-----------------
+               1
+(1 row)
+
+DROP TABLE upstream_bucket_promo_p;

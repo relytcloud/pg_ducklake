@@ -32,25 +32,19 @@ SELECT * FROM read_vortex(:fixture) AS r(x bigint, y bigint) ORDER BY x;
 
 -- EXPLAIN to show the plan is a VortexScan custom-scan node.
 EXPLAIN (COSTS OFF) SELECT * FROM read_vortex(:fixture) AS r(x bigint, y bigint);
-          QUERY PLAN           
--------------------------------
+        QUERY PLAN         
+---------------------------
  Custom Scan (VortexScan)
    DuckDB Execution Plan: 
  
- ┌───────────────────────────┐
- │        READ_VORTEX        │
- │    ────────────────────   │
- │   Function: Vortex Scan   │
- │                           │
- │        Projections:       │
- │             x             │
- │             y             │
- │                           │
- │          ~5 rows          │
- └───────────────────────────┘
+ ╭─ Read Vortex ─────────╮
+ │ Function: Vortex Scan │
+ │ Projections: x, y     │
+ │ ~5 rows               │
+ ╰───────────────────────╯
  
  
-(16 rows)
+(10 rows)
 
 -- Projection: only one column survives the deparse.
 SELECT x FROM read_vortex(:fixture) AS r(x bigint, y bigint) ORDER BY x;
@@ -90,7 +84,7 @@ SELECT * FROM read_vortex(:fixture) AS r(x bigint, y bigint) ORDER BY y DESC LIM
 
 -- Missing file: DuckDB error propagates back through pg_vortex/CreatePlan.
 SELECT * FROM read_vortex('/nonexistent.vortex') AS r(x bigint, y bigint);
-ERROR:  (pg_vortex/CreatePlan) Prepared query returned an error: Binder Error: Object store error: Object at location /nonexistent.vortex not found: No such file or directory (os error 2)
+ERROR:  (pg_vortex/CreatePlan) Prepared query returned an error: IO Error: No files found that match the pattern "/nonexistent.vortex"
 
-LINE 1: SELECT x, y FROM read_vortex('/nonexistent.vortex'::text) r(x bigint, y bigint...
-                         ^
+LINE 1: SELECT x, y FROM read_vortex('/nonexistent.vortex'::text) r(x, y)
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

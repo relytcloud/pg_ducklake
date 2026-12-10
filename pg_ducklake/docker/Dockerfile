@@ -15,15 +15,17 @@ RUN apt-get update -qq && \
     build-essential libreadline-dev zlib1g-dev flex bison libxml2-dev libxslt-dev \
     libssl-dev libxml2-utils xsltproc pkg-config libc++-dev libc++abi-dev libglib2.0-dev \
     libtinfo6 cmake libstdc++-12-dev liblz4-dev ccache ninja-build git libcurl4-openssl-dev \
-    curl zip unzip && \
+    curl zip unzip clang && \
     rm -rf /var/lib/apt/lists/*
 
-# vcpkg provides CRoaring for DuckLake >= v1.5 deletion vectors (declared in
-# the vendored ducklake's vcpkg.json), pinned to the same commit as CI.
-# VCPKG_FORCE_SYSTEM_BINARIES is required on linux/arm64 (harmless on amd64).
-ENV VCPKG_FORCE_SYSTEM_BINARIES=1
+# vcpkg provides CRoaring (DuckLake deletion vectors) and libpq (postgres_scanner),
+# declared in pg_ducklake/vcpkg.json, pinned to the same commit as CI.
+# vcpkg downloads its own cmake and ninja (the image's cmake is too old for it).
+# DuckDB and its extensions build with clang: postgres_scanner does not compile
+# with the image's GCC 12. pg_ducklake itself is still built with GCC, like Postgres.
+ENV DUCKDB_CC=clang DUCKDB_CXX=clang++
 RUN git clone https://github.com/microsoft/vcpkg.git /vcpkg && \
-    git -C /vcpkg checkout 84bab45d415d22042bd0b9081aea57f362da3f35 && \
+    git -C /vcpkg checkout 9e593bb18ea69cc5095e012465dcd675a822ed0d && \
     /vcpkg/bootstrap-vcpkg.sh -disableMetrics
 ENV VCPKG_TOOLCHAIN_PATH=/vcpkg/scripts/buildsystems/vcpkg.cmake
 # vcpkg triplet for the target platform, read back in the make invocations.
@@ -52,7 +54,7 @@ COPY --chown=postgres:postgres duckdb duckdb
 # Dockerfile.dockerignore) at the same relative layout, so the Makefile's
 # patch-stamp rule (git checkout/clean/apply) works inside the build.
 COPY --chown=postgres:postgres .git/modules/pg_ducklake/third_party/ducklake .git/modules/pg_ducklake/third_party/ducklake
-COPY --chown=postgres:postgres pg_ducklake/Makefile pg_ducklake/pg_ducklake_extensions.cmake pg_ducklake/
+COPY --chown=postgres:postgres pg_ducklake/Makefile pg_ducklake/pg_ducklake_extensions.cmake pg_ducklake/vcpkg.json pg_ducklake/
 COPY --chown=postgres:postgres pg_ducklake/third_party pg_ducklake/third_party
 
 RUN --mount=type=cache,target=/ccache/,uid=999,gid=999 \

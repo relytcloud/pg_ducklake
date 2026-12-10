@@ -41,16 +41,16 @@ WHERE t.table_name IN ('upstream_default_expr_time',
                        'upstream_default_expr_num',
                        'upstream_default_expr_literal')
 ORDER BY t.table_name, c.column_order, c.begin_snapshot;
-          table_name           | column_name |        default_value        | default_value_type | default_value_dialect | active 
--------------------------------+-------------+-----------------------------+--------------------+-----------------------+--------
- upstream_default_expr_literal | a           | NULL                        | literal            | duckdb                | t
- upstream_default_expr_literal | b           | NULL                        | literal            | duckdb                | f
- upstream_default_expr_literal | b           | CAST('random()' AS VARCHAR) | expression         | duckdb                | t
- upstream_default_expr_num     | id          | NULL                        | literal            | duckdb                | t
- upstream_default_expr_num     | id_plus     | 1                           | literal            | duckdb                | f
- upstream_default_expr_num     | id_plus     | round(pi())                 | expression         | duckdb                | t
- upstream_default_expr_time    | id          | NULL                        | literal            | duckdb                | t
- upstream_default_expr_time    | created_at  | now()                       | expression         | duckdb                | t
+          table_name           | column_name | default_value | default_value_type | default_value_dialect | active 
+-------------------------------+-------------+---------------+--------------------+-----------------------+--------
+ upstream_default_expr_literal | a           | NULL          | literal            | duckdb                | t
+ upstream_default_expr_literal | b           | NULL          | literal            | duckdb                | f
+ upstream_default_expr_literal | b           | random()      | literal            | duckdb                | t
+ upstream_default_expr_num     | id          | NULL          | literal            | duckdb                | t
+ upstream_default_expr_num     | id_plus     | 1             | literal            | duckdb                | f
+ upstream_default_expr_num     | id_plus     | round(pi())   | expression         | duckdb                | t
+ upstream_default_expr_time    | id          | NULL          | literal            | duckdb                | t
+ upstream_default_expr_time    | created_at  | now()         | expression         | duckdb                | t
 (8 rows)
 
 ALTER TABLE upstream_default_expr_literal ADD COLUMN j double precision DEFAULT random();

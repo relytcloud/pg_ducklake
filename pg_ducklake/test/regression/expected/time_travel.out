@@ -116,12 +116,12 @@ SELECT * FROM ducklake.time_travel('tt', 999999);
 ERROR:  (PGDuckDB/CreatePlan) Prepared query returned an error: Invalid Input Error: No snapshot found at version 999999
 
 LINE 1: SELECT time_travel.* FROM system.main.time_travel('tt'::text, (999999)::bigint) time_...
-                                  ^
+                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 CREATE VIEW tt_v_bad AS SELECT * FROM ducklake.time_travel('tt', 999999);
 ERROR:  (PGDuckDB/CreatePlan) Prepared query returned an error: Invalid Input Error: No snapshot found at version 999999
 
 LINE 1: SELECT time_travel.* FROM system.main.time_travel('tt'::text, (999999)::bigint) time_...
-                                  ^
+                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 SELECT * FROM tt_v_bad;
 ERROR:  relation "tt_v_bad" does not exist
 LINE 1: SELECT * FROM tt_v_bad;

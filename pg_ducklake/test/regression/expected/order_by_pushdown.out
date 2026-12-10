@@ -14,51 +14,32 @@ INSERT INTO pgducklake_lake VALUES (1), (2), (3);
 EXPLAIN SELECT h.id, h.val
 FROM (SELECT id, val FROM pgducklake_heap_idx ORDER BY id LIMIT 3) h
 JOIN pgducklake_lake ON h.id = pgducklake_lake.x;
-                          QUERY PLAN                          
---------------------------------------------------------------
+                                        QUERY PLAN                                        
+------------------------------------------------------------------------------------------
  Custom Scan (DuckLakeScan)  (cost=0.00..0.00 rows=0 width=0)
    DuckDB Execution Plan: 
  
- ┌───────────────────────────┐
- │         PROJECTION        │
- │    ────────────────────   │
- │             id            │
- │            val            │
- │                           │
- │          ~3 rows          │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │         HASH_JOIN         │
- │    ────────────────────   │
- │      Join Type: INNER     │
- │     Conditions: id = x    ├──────────────┐
- │                           │              │
- │          ~3 rows          │              │
- └─────────────┬─────────────┘              │
- ┌─────────────┴─────────────┐┌─────────────┴─────────────┐
- │   PGDUCKDB_POSTGRES_SCAN  ││       DUCKLAKE_SCAN       │
- │    ────────────────────   ││    ────────────────────   │
- │           Table:          ││           Table:          │
- │    pgducklake_heap_idx    ││      pgducklake_lake      │
- │                           ││                           │
- │         Order By:         ││       Projections: x      │
- │     id ASC NULLS LAST     ││                           │
- │                           ││                           │
- │          Limit: 3         ││                           │
- │                           ││                           │
- │        Projections:       ││                           │
- │             id            ││                           │
- │            val            ││                           │
- │                           ││                           │
- │          Filters:         ││                           │
- │ optional: Dynamic Filter  ││                           │
- │            (id)           ││                           │
- │                           ││                           │
- │        ~1,270 rows        ││          ~3 rows          │
- └───────────────────────────┘└───────────────────────────┘
+ ╭─ Projection ───────────────────────────╮
+ │ Projections: id, val                   │
+ │ ~3 rows                                │
+ ╰────────────────────┬───────────────────╯
+ ╭─ Hash Join ────────┴───────────────────╮
+ │ Join Type: INNER                       │
+ │ Conditions: id = x                     │
+ │ ~3 rows                                │
+ ╰────────────────────┬───────────────────╯
+                      ├────────────────────────────────────────────╮
+ ╭─ Pgduckdb Postgres Scan ───────────────╮  ╭─ Ducklake Scan ─────┴────────────────────╮
+ │ Table: pgducklake_heap_idx             │  │ Table: pgducklake.public.pgducklake_lake │
+ │ Order By: id ASC NULLS LAST            │  │ Projections: x                           │
+ │ Limit: 3                               │  │ ~3 rows                                  │
+ │ Projections: id, val                   │  ╰──────────────────────────────────────────╯
+ │ Filters: optional: Dynamic Filter (id) │
+ │ ~1,270 rows                            │
+ ╰────────────────────────────────────────╯
  
  
-(42 rows)
+(23 rows)
 
 SELECT h.id, h.val
 FROM (SELECT id, val FROM pgducklake_heap_idx ORDER BY id LIMIT 3) h
@@ -75,47 +56,33 @@ ORDER BY h.id;
 EXPLAIN SELECT h.id
 FROM (SELECT id FROM pgducklake_heap_idx ORDER BY id DESC LIMIT 3) h
 JOIN pgducklake_lake ON h.id = pgducklake_lake.x;
-                          QUERY PLAN                          
---------------------------------------------------------------
+                                            QUERY PLAN                                             
+---------------------------------------------------------------------------------------------------
  Custom Scan (DuckLakeScan)  (cost=0.00..0.00 rows=0 width=0)
    DuckDB Execution Plan: 
  
- ┌───────────────────────────┐
- │         PROJECTION        │
- │    ────────────────────   │
- │             id            │
- │                           │
- │          ~3 rows          │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │         HASH_JOIN         │
- │    ────────────────────   │
- │      Join Type: INNER     │
- │     Conditions: id = x    ├──────────────┐
- │                           │              │
- │          ~3 rows          │              │
- └─────────────┬─────────────┘              │
- ┌─────────────┴─────────────┐┌─────────────┴─────────────┐
- │   PGDUCKDB_POSTGRES_SCAN  ││       DUCKLAKE_SCAN       │
- │    ────────────────────   ││    ────────────────────   │
- │           Table:          ││           Table:          │
- │    pgducklake_heap_idx    ││      pgducklake_lake      │
- │                           ││                           │
- │         Order By:         ││       Projections: x      │
- │    id DESC NULLS FIRST    ││                           │
- │                           ││                           │
- │          Limit: 3         ││                           │
- │      Projections: id      ││                           │
- │                           ││                           │
- │          Filters:         ││                           │
- │  optional: id IS NULL OR  ││                           │
- │     Dynamic Filter (id)   ││                           │
- │                           ││                           │
- │        ~1,270 rows        ││          ~3 rows          │
- └───────────────────────────┘└───────────────────────────┘
+ ╭─ Projection ────────────────────────────────────╮
+ │ Projections: id                                 │
+ │ ~3 rows                                         │
+ ╰────────────────────────┬────────────────────────╯
+ ╭─ Hash Join ────────────┴────────────────────────╮
+ │ Join Type: INNER                                │
+ │ Conditions: id = x                              │
+ │ ~3 rows                                         │
+ ╰────────────────────────┬────────────────────────╯
+                          ├─────────────────────────────────────────────────╮
+ ╭─ Pgduckdb Postgres Scan ────────────────────────╮  ╭─ Ducklake Scan ─────┴────────────────────╮
+ │ Table: pgducklake_heap_idx                      │  │ Table: pgducklake.public.pgducklake_lake │
+ │ Order By: id DESC NULLS FIRST                   │  │ Projections: x                           │
+ │ Limit: 3                                        │  │ ~3 rows                                  │
+ │ Projections: id                                 │  ╰──────────────────────────────────────────╯
+ │ Filters:                                        │
+ │ optional: ((id IS NULL) OR Dynamic Filter (id)) │
+ │ ~1,270 rows                                     │
+ ╰─────────────────────────────────────────────────╯
  
  
-(38 rows)
+(24 rows)
 
 DROP TABLE pgducklake_lake;
 DROP TABLE pgducklake_heap_idx;

@@ -39,6 +39,7 @@ public:
 private:
 	DuckDBManager(const DuckDBManager &) = delete;
 	DuckDBManager &operator=(const DuckDBManager &) = delete;
+	void InitializeDatabase();
 
 protected:
 	void Initialize();

@@ -1,0 +1,104 @@
+-- Upstream: test/sql/settings/set_option_null.test
+-- set_option with a NULL value raises a regular error.
+CALL ducklake.set_option('parquet_compression', NULL);
+ERROR:  Binder Error: The parquet_compression option can't be null.
+
+LINE 1: CALL pgducklake.set_option('parquet_compression', NULL)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+CALL ducklake.set_option('parquet_version', NULL);
+ERROR:  Binder Error: The parquet_version option can't be null.
+
+LINE 1: CALL pgducklake.set_option('parquet_version', NULL)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+CALL ducklake.set_option('parquet_compression_level', NULL);
+ERROR:  Binder Error: The parquet_compression_level option can't be null.
+
+LINE 1: CALL pgducklake.set_option('parquet_compression_level', NULL)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+CALL ducklake.set_option('data_inlining_row_limit', NULL);
+ERROR:  Binder Error: The data_inlining_row_limit option can't be null.
+
+LINE 1: CALL pgducklake.set_option('data_inlining_row_limit', NULL)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+CALL ducklake.set_option('parquet_row_group_size', NULL);
+ERROR:  Binder Error: The parquet_row_group_size option can't be null.
+
+LINE 1: CALL pgducklake.set_option('parquet_row_group_size', NULL)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+CALL ducklake.set_option('parquet_row_group_size_bytes', NULL);
+ERROR:  Binder Error: The parquet_row_group_size_bytes option can't be null.
+
+LINE 1: CALL pgducklake.set_option('parquet_row_group_size_bytes', NULL)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+CALL ducklake.set_option('target_file_size', NULL);
+ERROR:  Binder Error: The target_file_size option can't be null.
+
+LINE 1: CALL pgducklake.set_option('target_file_size', NULL)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+CALL ducklake.set_option('require_commit_message', NULL);
+ERROR:  Binder Error: The require_commit_message option can't be null.
+
+LINE 1: CALL pgducklake.set_option('require_commit_message', NULL)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+CALL ducklake.set_option('hive_file_pattern', NULL);
+ERROR:  Binder Error: The hive_file_pattern option can't be null.
+
+LINE 1: CALL pgducklake.set_option('hive_file_pattern', NULL)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+CALL ducklake.set_option('rewrite_delete_threshold', NULL);
+ERROR:  Binder Error: The rewrite_delete_threshold option can't be null.
+
+LINE 1: CALL pgducklake.set_option('rewrite_delete_threshold', NULL)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+CALL ducklake.set_option('delete_older_than', NULL);
+ERROR:  Binder Error: The delete_older_than option can't be null.
+
+LINE 1: CALL pgducklake.set_option('delete_older_than', NULL)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+CALL ducklake.set_option('expire_older_than', NULL);
+ERROR:  Binder Error: The expire_older_than option can't be null.
+
+LINE 1: CALL pgducklake.set_option('expire_older_than', NULL)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+CALL ducklake.set_option('auto_compact', NULL);
+ERROR:  Binder Error: The auto_compact option can't be null.
+
+LINE 1: CALL pgducklake.set_option('auto_compact', NULL)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+CALL ducklake.set_option('per_thread_output', NULL);
+ERROR:  Binder Error: The per_thread_output option can't be null.
+
+LINE 1: CALL pgducklake.set_option('per_thread_output', NULL)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+CALL ducklake.set_option('write_deletion_vectors', NULL);
+ERROR:  Binder Error: The write_deletion_vectors option can't be null.
+
+LINE 1: CALL pgducklake.set_option('write_deletion_vectors', NULL)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+CALL ducklake.set_option('sort_on_insert', NULL);
+ERROR:  Binder Error: The sort_on_insert option can't be null.
+
+LINE 1: CALL pgducklake.set_option('sort_on_insert', NULL)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+CREATE TABLE upstream_son_t (i integer, j integer) USING ducklake;
+CALL ducklake.set_option('parquet_compression', NULL, 'upstream_son_t'::regclass);
+ERROR:  Binder Error: The parquet_compression option can't be null.
+
+LINE 1: CALL pgducklake.set_option('parquet_compression', NULL, table_name...
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+-- a NULL list of columns clears skip_stats_columns
+CALL ducklake.set_option('skip_stats_columns', 'j', 'upstream_son_t'::regclass);
+SELECT value FROM ducklake.options() WHERE option_name = 'skip_stats_columns' AND scope_entry = 'public.upstream_son_t';
+ value 
+-------
+ 2
+(1 row)
+
+CALL ducklake.set_option('skip_stats_columns', NULL, 'upstream_son_t'::regclass);
+SELECT count(*) FROM ducklake.options() WHERE option_name = 'skip_stats_columns' AND scope_entry = 'public.upstream_son_t' AND value <> '';
+ count 
+-------
+     0
+(1 row)
+
+DROP TABLE upstream_son_t;

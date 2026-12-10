@@ -1,0 +1,121 @@
+-- Upstream: test/sql/functions/table_functions_reject_views.test
+-- DuckLake table functions that take a table name reject views.
+-- A view over a DuckLake table is a PostgreSQL view, which the DuckLake catalog does not know.
+CALL ducklake.set_option('data_inlining_row_limit', 0);
+CREATE SCHEMA upstream_reject_views;
+CREATE TABLE upstream_reject_views.t (i integer) USING ducklake;
+INSERT INTO upstream_reject_views.t VALUES (1);
+CREATE VIEW upstream_reject_views.v AS SELECT * FROM upstream_reject_views.t;
+SELECT * FROM ducklake.merge_adjacent_files('upstream_reject_views.v'::regclass);
+ERROR:  table "v" is not a DuckLake table
+SELECT * FROM ducklake.rewrite_data_files('upstream_reject_views.v'::regclass);
+ERROR:  table "v" is not a DuckLake table
+SELECT * FROM ducklake.list_files('upstream_reject_views.v'::regclass);
+ERROR:  table "v" is not a DuckLake table
+SELECT * FROM ducklake.flush_inlined_data('upstream_reject_views.v'::regclass);
+ERROR:  table "v" is not a DuckLake table
+\set VERBOSITY sqlstate
+CALL ducklake.set_option('parquet_compression', 'zstd', 'upstream_reject_views.v'::regclass);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                      error                       
+--------------------------------------------------
+ Catalog Error: Table with name v does not exist!
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.merge_adjacent_files('upstream_reject_views', 'v');
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                  error                                                   
+----------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Catalog Error: Table with name v does not exist!
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.rewrite_data_files('upstream_reject_views', 'v');
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                  error                                                   
+----------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Catalog Error: Table with name v does not exist!
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.list_files('upstream_reject_views', 'v');
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                  error                                                   
+----------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Catalog Error: Table with name v does not exist!
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.flush_inlined_data('upstream_reject_views', 'v');
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                  error                                                   
+----------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Catalog Error: Table with name v does not exist!
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.merge_adjacent_files('upstream_reject_views', '');
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                  error                                                  
+---------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Catalog Error: Table with name  does not exist!
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.rewrite_data_files('upstream_reject_views', '');
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                  error                                                  
+---------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Catalog Error: Table with name  does not exist!
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT * FROM ducklake.query($$SELECT * FROM ducklake_add_data_files('pgducklake', 'v', 'upstream_missing.parquet', schema => 'upstream_reject_views')$$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
+                                                  error                                                   
+----------------------------------------------------------------------------------------------------------
+ (PGDuckDB/CreatePlan) Prepared query returned an error: Catalog Error: Table with name v does not exist!
+(1 row)
+
+-- scopes that cover the view skip it
+CALL ducklake.set_option('data_inlining_row_limit', 5, 'upstream_reject_views'::regnamespace);
+SELECT count(*) >= 0 AS ok FROM ducklake.merge_adjacent_files();
+ ok 
+----
+ t
+(1 row)
+
+SELECT count(*) >= 0 AS ok FROM ducklake.flush_inlined_data();
+ ok 
+----
+ t
+(1 row)
+
+SELECT * FROM upstream_reject_views.v;
+ i 
+---
+ 1
+(1 row)
+
+DELETE FROM ducklake.ducklake_metadata m USING ducklake.ducklake_schema s
+WHERE m.scope = 'schema' AND m.scope_id = s.schema_id AND s.schema_name = 'upstream_reject_views';
+DROP VIEW upstream_reject_views.v;
+DROP TABLE upstream_reject_views.t;
+DROP SCHEMA upstream_reject_views;

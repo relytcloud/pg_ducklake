@@ -35,7 +35,7 @@ FROM ducklake.ducklake_inlined_data_tables idt
 JOIN ducklake.ducklake_table dt USING (table_id)
 WHERE dt.table_name = 'api_part' AND dt.end_snapshot IS NULL
 \gset
-SELECT row_id, a, b FROM ducklake.:"seed_inlined" ORDER BY row_id;
+SELECT _ducklake_row_id, a, b FROM ducklake.:"seed_inlined" ORDER BY _ducklake_row_id;
 
 CALL ducklake.set_partition('api_part'::regclass, 'a');      -- bumps schema_version
 
@@ -69,9 +69,9 @@ ORDER BY idt.schema_version DESC LIMIT 1
 \gset
 
 -- Old (seed-sv) heap table: still holds the pre-ALTER rows, no new row here.
-SELECT 'old' AS which, row_id, a, b FROM ducklake.:"old_inlined" ORDER BY row_id;
+SELECT 'old' AS which, _ducklake_row_id, a, b FROM ducklake.:"old_inlined" ORDER BY _ducklake_row_id;
 -- New (bumped-sv) heap table: receives the post-ALTER row only.
-SELECT 'new' AS which, row_id, a, b FROM ducklake.:"new_inlined" ORDER BY row_id;
+SELECT 'new' AS which, _ducklake_row_id, a, b FROM ducklake.:"new_inlined" ORDER BY _ducklake_row_id;
 
 DROP TABLE api_part;
 

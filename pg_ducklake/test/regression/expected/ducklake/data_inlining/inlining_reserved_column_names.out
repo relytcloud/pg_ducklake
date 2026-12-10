@@ -1,41 +1,81 @@
 NOTICE:  identifier "pg_regress/ducklake/data_inlining/inlining_reserved_column_names" will be truncated to "pg_regress/ducklake/data_inlining/inlining_reserved_column_name"
 -- Upstream: test/sql/data_inlining/inlining_reserved_column_names.test
 CALL ducklake.set_option('data_inlining_row_limit', 10);
-CREATE TABLE upstream_inline_reserved_fail (row_id integer, v integer) USING ducklake;
-ERROR:  (PGDuckDB/ducklake_create_table_trigger_cpp) Binder Error: Column name "row_id" is reserved by DuckLake for internal use when data inlining is enabled. If you must use this column name, disable inlining by calling ducklake_set_option('data_inlining_row_limit', 0).
-CREATE TABLE upstream_inline_reserved_fail (begin_snapshot integer, v integer) USING ducklake;
-ERROR:  (PGDuckDB/ducklake_create_table_trigger_cpp) Binder Error: Column name "begin_snapshot" is reserved by DuckLake for internal use when data inlining is enabled. If you must use this column name, disable inlining by calling ducklake_set_option('data_inlining_row_limit', 0).
-CREATE TABLE upstream_inline_reserved_fail (end_snapshot integer, v integer) USING ducklake;
-ERROR:  (PGDuckDB/ducklake_create_table_trigger_cpp) Binder Error: Column name "end_snapshot" is reserved by DuckLake for internal use when data inlining is enabled. If you must use this column name, disable inlining by calling ducklake_set_option('data_inlining_row_limit', 0).
-CALL ducklake.set_option('data_inlining_row_limit', 0);
-CREATE TABLE upstream_inline_reserved (row_id integer, v integer) USING ducklake;
-INSERT INTO upstream_inline_reserved VALUES (1,10), (2,20);
-ALTER TABLE upstream_inline_reserved ADD COLUMN begin_snapshot integer;
-ALTER TABLE upstream_inline_reserved RENAME COLUMN v TO end_snapshot;
-CALL ducklake.set_option('data_inlining_row_limit', 10, 'upstream_inline_reserved'::regclass);
-ERROR:  Binder Error: Cannot enable data inlining for table "upstream_inline_reserved". Column "row_id" conflicts with a reserved DuckLake internal column name used for inlining. To enable inlining for this table, rename or drop column "row_id".
+-- legacy reserved names are regular columns, even with inlining enabled
+CREATE TABLE upstream_inline_reserved (row_id integer, begin_snapshot integer, end_snapshot integer) USING ducklake;
+INSERT INTO upstream_inline_reserved VALUES (1, 10, 100), (2, 20, 200);
+SELECT count(*) AS data_files FROM ducklake.list_files('upstream_inline_reserved'::regclass);
+ data_files 
+------------
+          0
+(1 row)
 
-LINE 1: CALL pgducklake.set_option('data_inlining_row_limit', 10, table_...
-             ^
-CALL ducklake.set_option('data_inlining_row_limit', 0, 'upstream_inline_reserved'::regclass);
-CALL ducklake.set_option('data_inlining_row_limit', 10);
-CREATE TABLE upstream_inline_reserved_ok (i integer, j integer) USING ducklake;
-INSERT INTO upstream_inline_reserved_ok VALUES (1,2), (3,4);
-INSERT INTO upstream_inline_reserved VALUES (3,30,300);
+-- the metadata columns of the inlined table are prefixed
+SELECT count(*) AS prefixed_columns
+FROM information_schema.columns c
+JOIN ducklake.ducklake_inlined_data_tables i ON c.table_name = i.table_name
+JOIN ducklake.ducklake_table t ON t.table_id = i.table_id
+WHERE c.table_schema = 'ducklake' AND t.table_name = 'upstream_inline_reserved'
+  AND t.end_snapshot IS NULL
+  AND c.column_name IN ('_ducklake_row_id', '_ducklake_begin_snapshot', '_ducklake_end_snapshot');
+ prefixed_columns 
+------------------
+                3
+(1 row)
+
 SELECT * FROM upstream_inline_reserved ORDER BY row_id;
- row_id | end_snapshot | begin_snapshot 
---------+--------------+----------------
-      1 |           10 |               
-      2 |           20 |               
-      3 |           30 |            300
-(3 rows)
-
-SELECT * FROM upstream_inline_reserved_ok ORDER BY i;
- i | j 
----+---
- 1 | 2
- 3 | 4
+ row_id | begin_snapshot | end_snapshot 
+--------+----------------+--------------
+      1 |             10 |          100
+      2 |             20 |          200
 (2 rows)
 
-DROP TABLE upstream_inline_reserved, upstream_inline_reserved_ok;
+SELECT * FROM ducklake.query($$
+  SELECT rowid, row_id FROM pgducklake.public.upstream_inline_reserved ORDER BY rowid
+$$);
+ rowid | row_id 
+-------+--------
+     0 |      1
+     1 |      2
+(2 rows)
+
+UPDATE upstream_inline_reserved SET begin_snapshot = 11 WHERE row_id = 1;
+DELETE FROM upstream_inline_reserved WHERE end_snapshot = 200;
+SELECT * FROM upstream_inline_reserved;
+ row_id | begin_snapshot | end_snapshot 
+--------+----------------+--------------
+      1 |             11 |          100
+(1 row)
+
+ALTER TABLE upstream_inline_reserved ADD COLUMN extra integer;
+ALTER TABLE upstream_inline_reserved RENAME COLUMN extra TO row_id2;
+-- the _ducklake_ prefix is rejected with inlining enabled
+CREATE TABLE upstream_inline_reserved_fail (_ducklake_row_id integer) USING ducklake;
+ERROR:  (PGDuckDB/ducklake_create_table_trigger_cpp) Binder Error: Column name "_ducklake_row_id" is reserved by DuckLake for internal use: column names starting with "_ducklake_" are not allowed.
+ALTER TABLE upstream_inline_reserved ADD COLUMN _ducklake_thing integer;
+ERROR:  (PGDuckDB/ducklake_alter_table_trigger_cpp) Binder Error: Column name "_ducklake_thing" is reserved by DuckLake for internal use: column names starting with "_ducklake_" are not allowed.
+ALTER TABLE upstream_inline_reserved RENAME COLUMN row_id2 TO "_DUCKLAKE_upper";
+ERROR:  (PGDuckDB/ducklake_alter_table_trigger_cpp) Binder Error: Column name "_DUCKLAKE_upper" is reserved by DuckLake for internal use: column names starting with "_ducklake_" are not allowed.
+-- and also with inlining disabled
 CALL ducklake.set_option('data_inlining_row_limit', 0);
+CREATE TABLE upstream_inline_reserved_fail (_ducklake_row_id integer) USING ducklake;
+ERROR:  (PGDuckDB/ducklake_create_table_trigger_cpp) Binder Error: Column name "_ducklake_row_id" is reserved by DuckLake for internal use: column names starting with "_ducklake_" are not allowed.
+ALTER TABLE upstream_inline_reserved ADD COLUMN _ducklake_thing integer;
+ERROR:  (PGDuckDB/ducklake_alter_table_trigger_cpp) Binder Error: Column name "_ducklake_thing" is reserved by DuckLake for internal use: column names starting with "_ducklake_" are not allowed.
+-- enabling inlining on a table with legacy reserved names is allowed
+CALL ducklake.set_option('data_inlining_row_limit', 10, 'upstream_inline_reserved'::regclass);
+INSERT INTO upstream_inline_reserved VALUES (5, 50, 500, 5000);
+SELECT * FROM upstream_inline_reserved ORDER BY row_id;
+ row_id | begin_snapshot | end_snapshot | row_id2 
+--------+----------------+--------------+---------
+      1 |             11 |          100 |        
+      5 |             50 |          500 |    5000
+(2 rows)
+
+SELECT count(*) AS data_files FROM ducklake.list_files('upstream_inline_reserved'::regclass);
+ data_files 
+------------
+          0
+(1 row)
+
+DROP TABLE upstream_inline_reserved;

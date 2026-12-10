@@ -1,0 +1,197 @@
+Parsed test spec with 7 sessions
+NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_replaced_delete_file" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_replaced_d"
+NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_replaced_delete_file" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_replaced_d"
+prep: NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_replaced_d/prep" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_replaced_d"
+NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_replaced_delete_file" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_replaced_d"
+w: NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_replaced_d/w" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_replaced_d"
+NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_replaced_delete_file" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_replaced_d"
+a: NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_replaced_d/a" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_replaced_d"
+NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_replaced_delete_file" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_replaced_d"
+b: NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_replaced_d/b" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_replaced_d"
+NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_replaced_delete_file" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_replaced_d"
+c: NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_replaced_d/c" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_replaced_d"
+NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_replaced_delete_file" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_replaced_d"
+d: NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_replaced_d/d" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_replaced_d"
+NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_replaced_delete_file" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_replaced_d"
+checker: NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_replaced_d/checker" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_replaced_d"
+
+starting permutation: w_begin a_begin w_delete_1 a_delete_2 w_commit a_commit a_rollback check_rows check_delete_files
+count
+-----
+  999
+(1 row)
+
+count
+-----
+  999
+(1 row)
+
+count
+-----
+  999
+(1 row)
+
+step w_begin: BEGIN;
+step a_begin: BEGIN;
+step w_delete_1: DELETE FROM upstream_iso_replaced_del WHERE i = 1;
+step a_delete_2: DELETE FROM upstream_iso_replaced_del WHERE i = 2;
+step w_commit: COMMIT;
+step a_commit: COMMIT;
+ERROR:  pg_ducklake commit hook failed to commit DuckDB: TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+Transaction conflict - attempting to delete from file - but another transaction has deleted from it
+step a_rollback: ROLLBACK;
+step check_rows: SELECT array_agg(i ORDER BY i) AS below_8 FROM upstream_iso_replaced_del WHERE i < 8;
+below_8      
+-------------
+{2,3,4,5,6,7}
+(1 row)
+
+step check_delete_files: 
+  SELECT count(*) AS delete_files FROM ducklake.ducklake_delete_file d
+  JOIN ducklake.ducklake_table t ON t.table_id = d.table_id AND t.end_snapshot IS NULL
+  WHERE t.table_name = 'upstream_iso_replaced_del' AND d.end_snapshot IS NULL;
+
+delete_files
+------------
+           1
+(1 row)
+
+
+starting permutation: prep_inline prep_delete_3 w_begin b_begin w_flush b_delete_4_5 w_commit b_commit b_rollback check_rows check_delete_files
+count
+-----
+  999
+(1 row)
+
+count
+-----
+  999
+(1 row)
+
+count
+-----
+  999
+(1 row)
+
+step prep_inline: CALL ducklake.set_option('data_inlining_row_limit', 1);
+step prep_delete_3: DELETE FROM upstream_iso_replaced_del WHERE i = 3;
+step w_begin: BEGIN;
+step b_begin: BEGIN;
+step w_flush: SELECT count(*) AS flushed FROM ducklake.flush_inlined_data('upstream_iso_replaced_del'::regclass);
+flushed
+-------
+      0
+(1 row)
+
+step b_delete_4_5: DELETE FROM upstream_iso_replaced_del WHERE i IN (4, 5);
+step w_commit: COMMIT;
+step b_commit: COMMIT;
+ERROR:  pg_ducklake commit hook failed to commit DuckDB: TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+Transaction conflict - attempting to delete from file - but another transaction has deleted from it
+step b_rollback: ROLLBACK;
+step check_rows: SELECT array_agg(i ORDER BY i) AS below_8 FROM upstream_iso_replaced_del WHERE i < 8;
+below_8      
+-------------
+{1,2,4,5,6,7}
+(1 row)
+
+step check_delete_files: 
+  SELECT count(*) AS delete_files FROM ducklake.ducklake_delete_file d
+  JOIN ducklake.ducklake_table t ON t.table_id = d.table_id AND t.end_snapshot IS NULL
+  WHERE t.table_name = 'upstream_iso_replaced_del' AND d.end_snapshot IS NULL;
+
+delete_files
+------------
+           1
+(1 row)
+
+
+starting permutation: prep_inline prep_delete_3 w_begin c_begin w_delete_5_6 c_flush w_commit c_commit c_rollback check_rows check_delete_files
+count
+-----
+  999
+(1 row)
+
+count
+-----
+  999
+(1 row)
+
+count
+-----
+  999
+(1 row)
+
+step prep_inline: CALL ducklake.set_option('data_inlining_row_limit', 1);
+step prep_delete_3: DELETE FROM upstream_iso_replaced_del WHERE i = 3;
+step w_begin: BEGIN;
+step c_begin: BEGIN;
+step w_delete_5_6: DELETE FROM upstream_iso_replaced_del WHERE i IN (5, 6);
+step c_flush: SELECT count(*) AS flushed FROM ducklake.flush_inlined_data('upstream_iso_replaced_del'::regclass);
+flushed
+-------
+      0
+(1 row)
+
+step w_commit: COMMIT;
+step c_commit: COMMIT;
+ERROR:  pg_ducklake commit hook failed to commit DuckDB: TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+Transaction conflict - attempting to delete from file - but another transaction has deleted from it
+step c_rollback: ROLLBACK;
+step check_rows: SELECT array_agg(i ORDER BY i) AS below_8 FROM upstream_iso_replaced_del WHERE i < 8;
+below_8  
+---------
+{1,2,4,7}
+(1 row)
+
+step check_delete_files: 
+  SELECT count(*) AS delete_files FROM ducklake.ducklake_delete_file d
+  JOIN ducklake.ducklake_table t ON t.table_id = d.table_id AND t.end_snapshot IS NULL
+  WHERE t.table_name = 'upstream_iso_replaced_del' AND d.end_snapshot IS NULL;
+
+delete_files
+------------
+           1
+(1 row)
+
+
+starting permutation: prep_second_file prep_delete_1000 w_begin d_begin w_delete_7 d_delete_1001 w_commit d_commit check_count check_delete_files
+count
+-----
+  999
+(1 row)
+
+count
+-----
+  999
+(1 row)
+
+count
+-----
+  999
+(1 row)
+
+step prep_second_file: INSERT INTO upstream_iso_replaced_del SELECT i FROM generate_series(1000, 1999) AS g(i);
+step prep_delete_1000: DELETE FROM upstream_iso_replaced_del WHERE i = 1000;
+step w_begin: BEGIN;
+step d_begin: BEGIN;
+step w_delete_7: DELETE FROM upstream_iso_replaced_del WHERE i = 7;
+step d_delete_1001: DELETE FROM upstream_iso_replaced_del WHERE i = 1001;
+step w_commit: COMMIT;
+step d_commit: COMMIT;
+step check_count: SELECT count(*), count(DISTINCT i), count(*) FILTER (WHERE i IN (7, 1000, 1001)) AS deleted_left FROM upstream_iso_replaced_del;
+count|count|deleted_left
+-----+-----+------------
+ 1996| 1996|           0
+(1 row)
+
+step check_delete_files: 
+  SELECT count(*) AS delete_files FROM ducklake.ducklake_delete_file d
+  JOIN ducklake.ducklake_table t ON t.table_id = d.table_id AND t.end_snapshot IS NULL
+  WHERE t.table_name = 'upstream_iso_replaced_del' AND d.end_snapshot IS NULL;
+
+delete_files
+------------
+           2
+(1 row)
+

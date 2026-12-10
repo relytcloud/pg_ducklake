@@ -354,7 +354,7 @@ InferForeignTableColumns(CreateForeignTableStmt *stmt) {
 
 	auto prepared = conn->Prepare(select_query);
 	if (prepared->HasError()) {
-		auto error = prepared->error.Message();
+		auto error = prepared->GetErrorObject().Message();
 		prepared.reset();
 		attach_result.reset();
 		elog(ERROR, "ducklake_fdw: cannot read table \"%s\".\"%s\": %s", schema_name, table_name, error.c_str());
@@ -411,8 +411,8 @@ DucklakeImportForeignSchema(ImportForeignSchemaStmt *stmt, Oid serverOid) {
 			     list_result->GetError().c_str());
 
 		duckdb::vector<duckdb::string> table_names;
-		for (idx_t row = 0; row < list_result->RowCount(); row++) {
-			duckdb::string tname = list_result->GetValue(0, row).ToString();
+		for (auto &list_row : *list_result) {
+			duckdb::string tname = list_row.GetValue<duckdb::string>(0);
 
 			if (stmt->list_type == FDW_IMPORT_SCHEMA_LIMIT_TO) {
 				bool found = false;
@@ -452,7 +452,7 @@ DucklakeImportForeignSchema(ImportForeignSchemaStmt *stmt, Oid serverOid) {
 			auto prepared = conn->Prepare(select_query);
 			if (prepared->HasError())
 				elog(ERROR, "ducklake_fdw: cannot read table \"%s\".\"%s\": %s", stmt->remote_schema, tname.c_str(),
-				     prepared->error.Message().c_str());
+				     prepared->GetErrorObject().Message().c_str());
 
 			auto &names = prepared->GetNames();
 			auto &types = prepared->GetTypes();

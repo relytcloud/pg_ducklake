@@ -3,6 +3,7 @@ NOTICE:  identifier "pg_regress/ducklake/compaction/rewrite_deletes_full_file_de
 -- Rewriting after flushing a full-file delete keeps current and historical visibility.
 CALL ducklake.set_option('data_inlining_row_limit', 100);
 CREATE TABLE upstream_rewrite_full_flush (id integer) USING ducklake;
+CALL ducklake.set_option('per_thread_output', true, 'upstream_rewrite_full_flush'::regclass);
 INSERT INTO upstream_rewrite_full_flush SELECT i FROM generate_series(0, 19) AS g(i);
 SELECT max(snapshot_id) AS inserted_snapshot FROM ducklake.ducklake_snapshot \gset
 DELETE FROM upstream_rewrite_full_flush WHERE id < 20;
@@ -18,6 +19,17 @@ SELECT * FROM ducklake.rewrite_data_files('upstream_rewrite_full_flush'::regclas
  schema_name |         table_name          | files_processed | files_created 
 -------------+-----------------------------+-----------------+---------------
  public      | upstream_rewrite_full_flush |               1 |             0
+(1 row)
+
+SELECT count(*) AS file_versions,
+       count(*) FILTER (WHERE f.record_count = 0) AS empty_files,
+       count(*) FILTER (WHERE f.end_snapshot IS NULL) AS live_files
+FROM ducklake.ducklake_data_file f
+JOIN ducklake.ducklake_table t USING (table_id)
+WHERE t.table_name = 'upstream_rewrite_full_flush' AND t.end_snapshot IS NULL;
+ file_versions | empty_files | live_files 
+---------------+-------------+------------
+             1 |           0 |          0
 (1 row)
 
 SELECT count(*) FROM upstream_rewrite_full_flush;

@@ -56,7 +56,22 @@ ORDER BY c.column_order;
  c_varchar   | f             | a                                    | c
  c_bytea     | f             | a                                    | c
  c_uuid      | f             | 11111111-1111-1111-1111-111111111111 | 33333333-3333-3333-3333-333333333333
-(15 rows)
+ n_bool      | f             | true                                 | true
+ n_smallint  | f             | 700                                  | 700
+ n_int       | f             | -5                                   | -5
+ n_bigint    | f             | 1234567890123                        | 1234567890123
+ n_real      | f             | 3.14                                 | 3.14
+ n_double    | f             | 2.71828                              | 2.71828
+ n_numeric   | f             | 100.5000                             | 100.5000
+ n_date      | f             | 2024-06-15                           | 2024-06-15
+ n_time      | f             | 12:34:56                             | 12:34:56
+ n_timetz    | f             | 12:34:56+02                          | 12:34:56+02
+ n_ts        | f             | 2024-06-15 12:34:56                  | 2024-06-15 12:34:56
+ n_tstz      | f             | 2024-06-15 12:34:56+00               | 2024-06-15 12:34:56+00
+ n_varchar   | f             | hello                                | hello
+ n_bytea     | f             | abc                                  | abc
+ n_uuid      | f             | 12345678-1234-1234-1234-123456789012 | 12345678-1234-1234-1234-123456789012
+(30 rows)
 
 DROP TABLE upstream_default_stats_types;
 SET TIME ZONE DEFAULT;

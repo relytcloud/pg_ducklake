@@ -11,11 +11,11 @@ DELETE FROM upstream_delete_multi_1 WHERE a = 5;
 DELETE FROM upstream_delete_multi_2 WHERE a = 2;
 DELETE FROM upstream_delete_multi_2 WHERE a = 1;
 DELETE FROM upstream_delete_multi_2 WHERE a = 5;
-SELECT * FROM ducklake.flush_inlined_data();
+SELECT * FROM ducklake.flush_inlined_data() r ORDER BY r['table_name'];
  schema_name |       table_name        | rows_flushed 
 -------------+-------------------------+--------------
- public      | upstream_delete_multi_2 |            8
  public      | upstream_delete_multi_1 |            8
+ public      | upstream_delete_multi_2 |            8
 (2 rows)
 
 SELECT * FROM upstream_delete_multi_1 ORDER BY a;

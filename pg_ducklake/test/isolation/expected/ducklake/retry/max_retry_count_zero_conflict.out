@@ -1,0 +1,56 @@
+Parsed test spec with 4 sessions
+
+starting permutation: s2_no_retry s1_begin s2_begin s1_insert s2_insert s1_commit s2_commit s2_rollback check
+step s2_no_retry: SELECT ducklake.raw_query('SET ducklake_max_retry_count = 0');
+raw_query
+---------
+         
+(1 row)
+
+step s1_begin: BEGIN;
+step s2_begin: BEGIN;
+step s1_insert: INSERT INTO upstream_iso_retry_zero VALUES (1);
+step s2_insert: INSERT INTO upstream_iso_retry_zero VALUES (2);
+step s1_commit: COMMIT;
+step s2_commit: COMMIT;
+ERROR:  pg_ducklake commit hook failed to commit DuckDB: TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+Exceeded the maximum retry count of 0 set by the ducklake_max_retry_count setting.
+Consider increasing the value with: e.g., "SET ducklake_max_retry_count = 10;"
+duplicate key value violates unique constraint "ducklake_snapshot_pkey"
+step s2_rollback: ROLLBACK;
+step check: SELECT * FROM upstream_iso_retry_zero ORDER BY i;
+i
+-
+1
+(1 row)
+
+checker: NOTICE:  table "upstream_iso_retry_zero_a" does not exist, skipping
+checker: NOTICE:  table "upstream_iso_retry_zero_b" does not exist, skipping
+
+starting permutation: s3_no_retry s1_begin s3_begin s1_create s3_create s1_commit s1_drop s3_commit s3_rollback check_b
+step s3_no_retry: SELECT ducklake.raw_query('SET ducklake_max_retry_count = 0');
+raw_query
+---------
+         
+(1 row)
+
+step s1_begin: BEGIN;
+step s3_begin: BEGIN;
+step s1_create: CREATE TABLE upstream_iso_retry_zero_a USING ducklake AS SELECT 1 AS x;
+step s3_create: CREATE TABLE upstream_iso_retry_zero_b USING ducklake AS SELECT 2 AS x;
+step s1_commit: COMMIT;
+step s1_drop: DROP TABLE upstream_iso_retry_zero_a;
+step s3_commit: COMMIT;
+ERROR:  pg_ducklake commit hook failed to commit DuckDB: TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+Exceeded the maximum retry count of 0 set by the ducklake_max_retry_count setting.
+Consider increasing the value with: e.g., "SET ducklake_max_retry_count = 10;"
+duplicate key value violates unique constraint "ducklake_snapshot_pkey"
+step s3_rollback: ROLLBACK;
+step check_b: SELECT to_regclass('upstream_iso_retry_zero_b') IS NULL AS not_created;
+not_created
+-----------
+t          
+(1 row)
+
+checker: NOTICE:  table "upstream_iso_retry_zero_a" does not exist, skipping
+checker: NOTICE:  table "upstream_iso_retry_zero_b" does not exist, skipping

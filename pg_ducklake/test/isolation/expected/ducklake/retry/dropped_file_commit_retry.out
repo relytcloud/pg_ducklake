@@ -1,0 +1,29 @@
+Parsed test spec with 3 sessions
+
+starting permutation: s1_begin s1_delete s2_insert s1_commit check check_files check_stats
+step s1_begin: BEGIN;
+step s1_delete: DELETE FROM upstream_iso_dropped_retry WHERE i < 100;
+step s2_insert: INSERT INTO upstream_iso_dropped_retry_other VALUES (1);
+step s1_commit: COMMIT;
+step check: SELECT count(*), min(i), max(i) FROM upstream_iso_dropped_retry;
+count|min|max
+-----+---+---
+  100|100|199
+(1 row)
+
+step check_files: SELECT count(*) AS data_files FROM ducklake.list_files('upstream_iso_dropped_retry'::regclass);
+data_files
+----------
+         1
+(1 row)
+
+step check_stats: 
+  SELECT s.record_count FROM ducklake.ducklake_table_stats s
+  JOIN ducklake.ducklake_table t ON t.table_id = s.table_id AND t.end_snapshot IS NULL
+  WHERE t.table_name = 'upstream_iso_dropped_retry';
+
+record_count
+------------
+         100
+(1 row)
+

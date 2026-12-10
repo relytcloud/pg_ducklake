@@ -4,10 +4,10 @@ NOTICE:  identifier "pg_regress/ducklake/data_inlining/data_inlining_per_schema_
 CALL ducklake.set_option('data_inlining_row_limit', 10);
 CREATE SCHEMA upstream_inline_noinline;
 CALL ducklake.set_option('data_inlining_row_limit', 0, 'upstream_inline_noinline'::regnamespace);
-ERROR:  Binder Error: Schema "upstream_inline_noinline" not found in DuckLakeCatalog "pgducklake"
+ERROR:  Catalog Error: Schema with name upstream_inline_noinline does not exist!
 
 LINE 1: CALL pgducklake.set_option('data_inlining_row_limit', 0, schema...
-             ^
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 CREATE TABLE upstream_inline_noinline.t (i integer, j text) USING ducklake;
 INSERT INTO upstream_inline_noinline.t VALUES (1, 'hello'), (2, 'world');
 ALTER TABLE upstream_inline_noinline.t ADD COLUMN k integer DEFAULT 42;

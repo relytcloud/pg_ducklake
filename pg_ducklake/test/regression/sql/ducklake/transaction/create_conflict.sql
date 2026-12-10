@@ -5,6 +5,8 @@ CREATE TABLE upstream_create_conflict (i integer, j integer) USING ducklake;
 CREATE TABLE upstream_create_conflict (i text) USING ducklake;
 CREATE TABLE IF NOT EXISTS upstream_create_conflict (i text) USING ducklake;
 SELECT * FROM upstream_create_conflict;
+CREATE TABLE IF NOT EXISTS upstream_create_conflict USING ducklake AS SELECT 1 AS i, 2 AS j;
+SELECT * FROM upstream_create_conflict;
 
 -- PostgreSQL has no CREATE OR REPLACE TABLE syntax; map it to an atomic drop/create.
 BEGIN;

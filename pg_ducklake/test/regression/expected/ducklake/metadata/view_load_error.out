@@ -1,0 +1,15 @@
+-- Upstream: test/sql/metadata/view_load_error.test
+-- The metadata table is renamed instead of dropped so that it can be put back.
+CREATE TABLE upstream_view_load_error (i integer) USING ducklake;
+ALTER TABLE ducklake.ducklake_view RENAME TO ducklake_view_hidden;
+CALL ducklake.recycle_ddb();
+SELECT * FROM upstream_view_load_error;
+ERROR:  (PGDuckDB/CreatePlan) Prepared query returned an error: IO Error: Failed to get view information from DuckLake: SPI execution failed: relation "ducklake.ducklake_view" does not exist
+ALTER TABLE ducklake.ducklake_view_hidden RENAME TO ducklake_view;
+CALL ducklake.recycle_ddb();
+SELECT * FROM upstream_view_load_error;
+ i 
+---
+(0 rows)
+
+DROP TABLE upstream_view_load_error;

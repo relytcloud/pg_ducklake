@@ -49,11 +49,11 @@ WHERE table_id = (SELECT table_id FROM ducklake.ducklake_table WHERE table_name 
 SELECT column_name, data_type
 FROM information_schema.columns
 WHERE table_schema = 'ducklake' AND table_name = :'inlined_table_name'
-AND column_name NOT IN ('row_id', 'begin_snapshot', 'end_snapshot')
+AND column_name NOT IN ('_ducklake_row_id', '_ducklake_begin_snapshot', '_ducklake_end_snapshot')
 ORDER BY ordinal_position;
 
 -- Query inlined table directly -- values should be identical
-SELECT b, i2, i4, i8, f4, f8, t, ttz, iv, u FROM ducklake.:inlined_table_name ORDER BY row_id;
+SELECT b, i2, i4, i8, f4, f8, t, ttz, iv, u FROM ducklake.:inlined_table_name ORDER BY _ducklake_row_id;
 
 DROP TABLE types_native;
 
@@ -99,14 +99,14 @@ WHERE table_id = (SELECT table_id FROM ducklake.ducklake_table WHERE table_name 
 SELECT column_name, data_type
 FROM information_schema.columns
 WHERE table_schema = 'ducklake' AND table_name = :'inlined_table_name'
-AND column_name NOT IN ('row_id', 'begin_snapshot', 'end_snapshot')
+AND column_name NOT IN ('_ducklake_row_id', '_ducklake_begin_snapshot', '_ducklake_end_snapshot')
 ORDER BY ordinal_position;
 
 -- Query inlined table directly -- values are stored in the inlined PG type
 -- v: bytea (need convert_from to see text)
 -- d, ts, tstz: character varying (DuckDB text representation, not PG format)
 SELECT convert_from(v, 'UTF8') AS v, d, ts, tstz
-FROM ducklake.:inlined_table_name ORDER BY row_id;
+FROM ducklake.:inlined_table_name ORDER BY _ducklake_row_id;
 
 DROP TABLE types_not_native;
 

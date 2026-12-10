@@ -115,35 +115,21 @@ EXPLAIN INSERT INTO ivs VALUES (NULL, NULL, (random() * 100)::int);
  Custom Scan (DuckLakeScan)  (cost=0.00..0.00 rows=0 width=0)
    DuckDB Execution Plan: 
  
- ┌───────────────────────────┐
- │      DUCKLAKE_INSERT      │
- │    ────────────────────   │
- │      Table Name: ivs      │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │        COPY_TO_FILE       │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │    DUCKLAKE_INLINE_DATA   │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │         PROJECTION        │
- │    ────────────────────   │
- │             #0            │
- │             #1            │
- │             #2            │
- │                           │
- │           ~1 row          │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │      EXPRESSION_SCAN      │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │         DUMMY_SCAN        │
- └───────────────────────────┘
+ ╭─ Ducklake Insert ──────╮
+ │ Table Name: ivs        │
+ ╰────────────┬───────────╯
+ ╭─ Copy To File ─────────╮
+ │ FORMAT: PARQUET        │
+ ╰────────────┬───────────╯
+ ╭─ Ducklake Inline Data ─╮
+ ╰────────────┬───────────╯
+ ╭─ Expression Scan ──────╮
+ ╰────────────┬───────────╯
+ ╭─ Dummy Scan ───────────╮
+ ╰────────────────────────╯
  
  
-(31 rows)
+(17 rows)
 
 SELECT pattern, reason, count
     FROM ducklake.direct_insert_stats() WHERE count > 0
@@ -173,45 +159,26 @@ EXPLAIN INSERT INTO ivs SELECT NULL::timestamp, NULL::date, 200 FROM ivs_src;
  Custom Scan (DuckLakeScan)  (cost=0.00..0.00 rows=0 width=0)
    DuckDB Execution Plan: 
  
- ┌───────────────────────────┐
- │      DUCKLAKE_INSERT      │
- │    ────────────────────   │
- │      Table Name: ivs      │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │        COPY_TO_FILE       │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │    DUCKLAKE_INLINE_DATA   │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │         PROJECTION        │
- │    ────────────────────   │
- │             #0            │
- │             #1            │
- │             #2            │
- │                           │
- │        ~2,550 rows        │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │         PROJECTION        │
- │    ────────────────────   │
- │         timestamp         │
- │            date           │
- │            200            │
- │                           │
- │        ~2,550 rows        │
- └─────────────┬─────────────┘
- ┌─────────────┴─────────────┐
- │   PGDUCKDB_POSTGRES_SCAN  │
- │    ────────────────────   │
- │       Table: ivs_src      │
- │                           │
- │        ~2,550 rows        │
- └───────────────────────────┘
+ ╭─ Ducklake Insert ────────╮
+ │ Table Name: ivs          │
+ ╰─────────────┬────────────╯
+ ╭─ Copy To File ───────────╮
+ │ FORMAT: PARQUET          │
+ ╰─────────────┬────────────╯
+ ╭─ Ducklake Inline Data ───╮
+ ╰─────────────┬────────────╯
+ ╭─ Projection ┴────────────╮
+ │ Projections: timestamp,  │
+ │              date, 200   │
+ │ ~2,550 rows              │
+ ╰─────────────┬────────────╯
+ ╭─ Pgduckdb Postgres Scan ─╮
+ │ Table: ivs_src           │
+ │ ~2,550 rows              │
+ ╰──────────────────────────╯
  
  
-(41 rows)
+(22 rows)
 
 SELECT pattern, reason, count
     FROM ducklake.direct_insert_stats() WHERE count > 0

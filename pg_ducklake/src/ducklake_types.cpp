@@ -167,9 +167,9 @@ ConvertDuckToPostgresValueHook(Oid pg_oid, duckdb::Value &value, TupleTableSlot 
 
 static bool
 IsFakeTypeHook(Oid type_oid) {
-	return OidIsValid(type_oid) && (type_oid == DuckdbRowOid() || type_oid == UnresolvedTypeOid() ||
-	                                type_oid == DuckdbStructOid() || type_oid == VariantOid() ||
-	                                type_oid == PgDuckdbRowOid() || type_oid == PgDuckdbUnresolvedTypeOid());
+	return OidIsValid(type_oid) &&
+	       (type_oid == DuckdbRowOid() || type_oid == UnresolvedTypeOid() || type_oid == DuckdbStructOid() ||
+	        type_oid == VariantOid() || type_oid == PgDuckdbRowOid() || type_oid == PgDuckdbUnresolvedTypeOid());
 }
 
 // Returning -1 suppresses the "::ducklake.variant" cast get_const_expr would

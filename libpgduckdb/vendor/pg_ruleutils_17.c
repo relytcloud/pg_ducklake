@@ -11214,10 +11214,11 @@ get_const_expr(Const *constval, deparse_context *context, int showtype)
 			break;
 	}
 
-	pfree(extval);
-
 	if (showtype < 0)
+	{
+		pfree(extval);
 		return;
+	}
 
 	/*
 	 * For showtype == 0, append ::typename unless the constant will be
@@ -11251,8 +11252,8 @@ get_const_expr(Const *constval, deparse_context *context, int showtype)
 	}
 	if (needlabel || showtype > 0)
 		appendStringInfo(buf, "::%s",
-						 format_type_with_typemod(constval->consttype,
-												  constval->consttypmod));
+						 pgddb_const_type_name(constval, extval));
+	pfree(extval);
 
 	get_const_collation(constval, context);
 }
@@ -12463,10 +12464,12 @@ get_from_clause_coldeflist(RangeTblFunction *rtfunc,
 			l3, rtfunc->funccolcollations,
 			l4, rtfunc->funccolnames)
 	{
-		Oid			atttypid = lfirst_oid(l1);
-		int32		atttypmod = lfirst_int(l2);
-		Oid			attcollation = lfirst_oid(l3);
 		char	   *attname;
+
+		/* DuckDB accepts only column names in a function alias. */
+		(void) l1;
+		(void) l2;
+		(void) l3;
 
 		if (colinfo)
 			attname = colinfo->colnames[i];
@@ -12477,13 +12480,7 @@ get_from_clause_coldeflist(RangeTblFunction *rtfunc,
 
 		if (i > 0)
 			appendStringInfoString(buf, ", ");
-		appendStringInfo(buf, "%s %s",
-						 quote_identifier(attname),
-						 format_type_with_typemod(atttypid, atttypmod));
-		if (OidIsValid(attcollation) &&
-			attcollation != get_typcollation(atttypid))
-			appendStringInfo(buf, " COLLATE %s",
-							 generate_collation_name(attcollation));
+		appendStringInfoString(buf, quote_identifier(attname));
 
 		i++;
 	}

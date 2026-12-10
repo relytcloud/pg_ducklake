@@ -37,5 +37,5 @@ ERROR:  (PGDuckDB/CreatePlan) Prepared query returned an error: Catalog Error: T
 Did you mean "upstream_list_files"?
 
 LINE 1: SELECT count(*) AS count FROM system.main.list_files('public'::text, 'upstream_list_files...
-                                      ^
+                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 DROP TABLE upstream_list_files;

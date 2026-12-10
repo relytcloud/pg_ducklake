@@ -1,0 +1,35 @@
+Parsed test spec with 2 sessions
+NOTICE:  identifier "isolation/ducklake/metadata/duckdb_tables_record_counts_concurrent" will be truncated to "isolation/ducklake/metadata/duckdb_tables_record_counts_concurr"
+NOTICE:  identifier "isolation/ducklake/metadata/duckdb_tables_record_counts_concurrent" will be truncated to "isolation/ducklake/metadata/duckdb_tables_record_counts_concurr"
+reader: NOTICE:  identifier "isolation/ducklake/metadata/duckdb_tables_record_counts_concurr/reader" will be truncated to "isolation/ducklake/metadata/duckdb_tables_record_counts_concurr"
+NOTICE:  identifier "isolation/ducklake/metadata/duckdb_tables_record_counts_concurrent" will be truncated to "isolation/ducklake/metadata/duckdb_tables_record_counts_concurr"
+writer: NOTICE:  identifier "isolation/ducklake/metadata/duckdb_tables_record_counts_concurr/writer" will be truncated to "isolation/ducklake/metadata/duckdb_tables_record_counts_concurr"
+
+starting permutation: r_begin r_count w_delete r_size r_commit w_size r_size
+step r_begin: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step r_count: SELECT count(*) FROM upstream_iso_record_counts;
+count
+-----
+10000
+(1 row)
+
+step w_delete: DELETE FROM upstream_iso_record_counts;
+step r_size: SELECT * FROM ducklake.query($$ SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'pgducklake' AND table_name = 'upstream_iso_record_counts' $$);
+estimated_size
+--------------
+         10000
+(1 row)
+
+step r_commit: COMMIT;
+step w_size: SELECT * FROM ducklake.query($$ SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'pgducklake' AND table_name = 'upstream_iso_record_counts' $$);
+estimated_size
+--------------
+             0
+(1 row)
+
+step r_size: SELECT * FROM ducklake.query($$ SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'pgducklake' AND table_name = 'upstream_iso_record_counts' $$);
+estimated_size
+--------------
+             0
+(1 row)
+

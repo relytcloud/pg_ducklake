@@ -1,0 +1,52 @@
+-- Upstream: test/sql/checkpoint/checkpoint_errors_as_json.test
+-- A failed CHECKPOINT reports the error of its step as text, also under a global errors_as_json.
+CALL ducklake.set_option('expire_older_than', '1 day');
+-- An age before the year 1 makes the expiration step of the CHECKPOINT fail.
+UPDATE ducklake.ducklake_metadata SET value = '3000 years' WHERE key = 'expire_older_than' AND scope IS NULL;
+CALL ducklake.recycle_ddb();
+SELECT ducklake.raw_query($$ SET GLOBAL errors_as_json = true $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT ducklake.raw_query($$ CHECKPOINT pgducklake $$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT :'LAST_ERROR_MESSAGE' LIKE '%"exception_message":"Failed to perform CHECKPOINT; in DuckLake:  The expire_older_than option ''3000 years'' reaches back before the year 1"%' AS json_error;
+ json_error 
+------------
+ t
+(1 row)
+
+SELECT ducklake.raw_query($$ SET errors_as_json = false $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+\set VERBOSITY sqlstate
+SELECT ducklake.raw_query($$ CHECKPOINT pgducklake $$);
+ERROR:  XX000
+\set VERBOSITY default
+SELECT :'LAST_ERROR_MESSAGE' ~ 'Invalid Input Error: Failed to perform CHECKPOINT; in DuckLake:  The expire_older_than option ''3000 years'' reaches back before the year 1[^{]*$' AS text_error;
+ text_error 
+------------
+ t
+(1 row)
+
+SELECT ducklake.raw_query($$ SET GLOBAL errors_as_json = false $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+DELETE FROM ducklake.ducklake_metadata WHERE key = 'expire_older_than' AND scope IS NULL;
+CALL ducklake.recycle_ddb();
+SELECT count(*) FROM ducklake.options() WHERE option_name = 'expire_older_than';
+ count 
+-------
+     0
+(1 row)
+

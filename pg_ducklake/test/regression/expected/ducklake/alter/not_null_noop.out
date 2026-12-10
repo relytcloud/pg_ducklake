@@ -1,0 +1,37 @@
+-- Upstream: test/sql/alter/not_null_noop.test
+-- SET NOT NULL on a NOT NULL column and DROP NOT NULL on a nullable column change nothing.
+CREATE TABLE upstream_nnn_t (i integer, j integer NOT NULL) USING ducklake;
+SELECT count(*) AS snapshots FROM ducklake.ducklake_snapshot \gset
+ALTER TABLE upstream_nnn_t ALTER COLUMN j SET NOT NULL;
+ALTER TABLE upstream_nnn_t ALTER COLUMN i DROP NOT NULL;
+BEGIN;
+ALTER TABLE upstream_nnn_t ALTER COLUMN j SET NOT NULL;
+ALTER TABLE upstream_nnn_t ALTER COLUMN i DROP NOT NULL;
+COMMIT;
+SELECT count(*) = :snapshots AS no_new_snapshot FROM ducklake.ducklake_snapshot;
+ no_new_snapshot 
+-----------------
+ t
+(1 row)
+
+SELECT column_name, is_nullable FROM information_schema.columns
+WHERE table_name = 'upstream_nnn_t' ORDER BY ordinal_position;
+ column_name | is_nullable 
+-------------+-------------
+ i           | YES
+ j           | NO
+(2 rows)
+
+SELECT c.column_name, c.nulls_allowed
+FROM ducklake.ducklake_column c JOIN ducklake.ducklake_table t USING (table_id)
+WHERE t.table_name = 'upstream_nnn_t' AND c.end_snapshot IS NULL ORDER BY c.column_order;
+ column_name | nulls_allowed 
+-------------+---------------
+ i           | t
+ j           | f
+(2 rows)
+
+INSERT INTO upstream_nnn_t VALUES (1, NULL);
+ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) Constraint Error: NOT NULL constraint failed: upstream_nnn_t.j
+INSERT INTO upstream_nnn_t VALUES (NULL, 1);
+DROP TABLE upstream_nnn_t;

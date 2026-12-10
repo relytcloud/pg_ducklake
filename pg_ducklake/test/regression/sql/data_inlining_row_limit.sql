@@ -41,8 +41,8 @@ WHERE table_id = (SELECT table_id FROM ducklake.ducklake_table WHERE table_name 
 \gset
 
 -- Query the inlined data table content directly using the dynamic table name
--- The inlined data table stores row_id, begin_snapshot, end_snapshot, then user columns
-SELECT row_id, i, convert_from(j, 'UTF8') AS j FROM ducklake.:inlined_table_name ORDER BY row_id;
+-- The inlined data table stores _ducklake_row_id, _ducklake_begin_snapshot, _ducklake_end_snapshot, then user columns
+SELECT _ducklake_row_id, i, convert_from(j, 'UTF8') AS j FROM ducklake.:inlined_table_name ORDER BY _ducklake_row_id;
 
 -- Test 4: Insert more data within inlining limit - should still be inlined
 INSERT INTO test_inlining VALUES (3, 'three'), (4, 'four');

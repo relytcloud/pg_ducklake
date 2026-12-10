@@ -39,6 +39,11 @@ ifeq ($(shell uname -s),Linux)
 	PG_DUCKDB_LINK_FLAGS += -Wl,-Bsymbolic
 endif
 
+# httpfs loads the system CA certificates through the macOS keychain APIs.
+ifeq ($(shell uname -s),Darwin)
+	PG_DUCKDB_LINK_FLAGS += -framework Security -framework CoreFoundation
+endif
+
 # Ensure -lstdc++fs is included for GCC 8 builds
 CXX ?= c++
 IS_GCC := $(shell $(CXX) --version 2>/dev/null | grep -q "Free Software Foundation" && echo true || echo false)

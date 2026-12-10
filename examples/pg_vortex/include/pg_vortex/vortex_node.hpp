@@ -12,7 +12,7 @@ namespace pg_vortex {
 extern CustomScanMethods vortex_scan_scan_methods;
 
 extern bool vortex_explain_analyze;
-extern duckdb::ExplainFormat vortex_explain_format;
+extern duckdb::ProfilerPrintFormat vortex_explain_format;
 
 void InitNode();
 

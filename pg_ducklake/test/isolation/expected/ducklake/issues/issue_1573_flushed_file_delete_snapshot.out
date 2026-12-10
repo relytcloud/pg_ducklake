@@ -1,0 +1,43 @@
+Parsed test spec with 3 sessions
+NOTICE:  identifier "isolation/ducklake/issues/issue_1573_flushed_file_delete_snapshot" will be truncated to "isolation/ducklake/issues/issue_1573_flushed_file_delete_snapsh"
+NOTICE:  identifier "isolation/ducklake/issues/issue_1573_flushed_file_delete_snapshot" will be truncated to "isolation/ducklake/issues/issue_1573_flushed_file_delete_snapsh"
+s1: NOTICE:  identifier "isolation/ducklake/issues/issue_1573_flushed_file_delete_snapsh/s1" will be truncated to "isolation/ducklake/issues/issue_1573_flushed_file_delete_snapsh"
+NOTICE:  identifier "isolation/ducklake/issues/issue_1573_flushed_file_delete_snapshot" will be truncated to "isolation/ducklake/issues/issue_1573_flushed_file_delete_snapsh"
+s2: NOTICE:  identifier "isolation/ducklake/issues/issue_1573_flushed_file_delete_snapsh/s2" will be truncated to "isolation/ducklake/issues/issue_1573_flushed_file_delete_snapsh"
+NOTICE:  identifier "isolation/ducklake/issues/issue_1573_flushed_file_delete_snapshot" will be truncated to "isolation/ducklake/issues/issue_1573_flushed_file_delete_snapsh"
+checker: NOTICE:  identifier "isolation/ducklake/issues/issue_1573_flushed_file_delete_snapsh/checker" will be truncated to "isolation/ducklake/issues/issue_1573_flushed_file_delete_snapsh"
+
+starting permutation: s1_begin s1_flush s1_delete s2_insert s1_commit check_changes check_travel check_delete_file
+step s1_begin: BEGIN;
+step s1_flush: SELECT count(*) >= 0 AS flushed FROM ducklake.flush_inlined_data('upstream_iso_1573f_t3'::regclass);
+flushed
+-------
+t      
+(1 row)
+
+step s1_delete: DELETE FROM upstream_iso_1573f_t3 WHERE id = 1;
+step s2_insert: INSERT INTO upstream_iso_1573f_t2 VALUES (44);
+step s1_commit: COMMIT;
+step check_changes: SELECT * FROM upstream_iso_1573f_feed('table_changes', 0, 2);
+snapshot_offset|change_type|id
+---------------+-----------+--
+              0|delete     | 0
+              2|delete     | 1
+(2 rows)
+
+step check_travel: SELECT upstream_iso_1573f_at(1) AS ids;
+ids    
+-------
+1,2,3,4
+(1 row)
+
+step check_delete_file: 
+  SELECT f.delete_count, f.partial_max - snap.id AS partial_max_offset
+  FROM ducklake.ducklake_delete_file f JOIN ducklake.ducklake_table t USING (table_id), upstream_iso_1573f_snap snap
+  WHERE t.table_name = 'upstream_iso_1573f_t3' AND f.end_snapshot IS NULL;
+
+delete_count|partial_max_offset
+------------+------------------
+           2|                 2
+(1 row)
+

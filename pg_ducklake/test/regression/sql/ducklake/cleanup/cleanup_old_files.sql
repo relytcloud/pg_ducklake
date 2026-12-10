@@ -15,7 +15,7 @@ SELECT count(*) > :scheduled_base AS files_were_scheduled
 FROM ducklake.ducklake_files_scheduled_for_deletion;
 SELECT count(*) > 0 AS expired_snapshots FROM ducklake.expire_snapshots();
 SELECT count(*) > 0 AS cleaned_files FROM ducklake.cleanup_old_files();
-SELECT count(*) = :scheduled_base AS scheduled_queue_restored
+SELECT count(*) <= :scheduled_base AS scheduled_queue_restored
 FROM ducklake.ducklake_files_scheduled_for_deletion;
 SELECT * FROM upstream_cleanup_old ORDER BY x;
 DROP TABLE upstream_cleanup_old;

@@ -236,27 +236,25 @@ BEGIN;
 ALTER TABLE issg_half ALTER COLUMN d TYPE TIMESTAMP;
 INSERT INTO issg_half VALUES ('2025-01-01 00:00:00');
 COMMIT;
--- Half populated: min set, max NULL.
-SELECT min_value, max_value AS half
+-- The retype drops the table-level bounds: no row means unknown.
+SELECT min_value, max_value AS unknown
 FROM ducklake.ducklake_table_column_stats
 WHERE table_id = (SELECT table_id FROM ducklake.ducklake_table WHERE table_name = 'issg_half');
-      min_value      | half 
----------------------+------
- 2024-01-01 00:00:00 | 
-(1 row)
+ min_value | unknown 
+-----------+---------
+(0 rows)
 
 -- A direct insert whose own max is 2026-06-01. Seeding max from it would
 -- claim the table has nothing after 2026, hiding the surviving 3000-01-01 row.
 SET ducklake.enable_direct_insert = true;
 INSERT INTO issg_half VALUES ('2026-06-01 00:00:00');
--- max must still be NULL. min is untouched: the batch is above it.
-SELECT min_value, max_value AS still_null
+-- The bounds must stay unknown.
+SELECT min_value, max_value AS still_unknown
 FROM ducklake.ducklake_table_column_stats
 WHERE table_id = (SELECT table_id FROM ducklake.ducklake_table WHERE table_name = 'issg_half');
-      min_value      | still_null 
----------------------+------------
- 2024-01-01 00:00:00 | 
-(1 row)
+ min_value | still_unknown 
+-----------+---------------
+(0 rows)
 
 -- The row above the batch's max is still found, and all three rows come back.
 SELECT count(*) AS above_2900 FROM issg_half WHERE d > '2900-01-01';

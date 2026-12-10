@@ -25,7 +25,7 @@ setup
     WHERE t.table_name = 'iso_native_failure_t' AND t.end_snapshot IS NULL
     ORDER BY it.schema_version DESC LIMIT 1;
     EXECUTE format('CREATE VIEW iso_native_failure_inlined AS '
-                   'SELECT row_id, begin_snapshot, id FROM ducklake.%I', tname);
+                   'SELECT _ducklake_row_id AS row_id, _ducklake_begin_snapshot AS begin_snapshot, id FROM ducklake.%I', tname);
   END $$;
 }
 

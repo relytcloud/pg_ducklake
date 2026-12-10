@@ -1,11 +1,25 @@
 -- Upstream: test/sql/alter/issue_944.test
 CALL ducklake.set_option('data_inlining_row_limit', 100);
-CREATE TABLE upstream_issue_944 (row_id integer) USING ducklake;
-ERROR:  (PGDuckDB/ducklake_create_table_trigger_cpp) Binder Error: Column name "row_id" is reserved by DuckLake for internal use when data inlining is enabled. If you must use this column name, disable inlining by calling ducklake_set_option('data_inlining_row_limit', 0).
+CREATE TABLE upstream_issue_944 (_ducklake_row_id integer) USING ducklake;
+ERROR:  (PGDuckDB/ducklake_create_table_trigger_cpp) Binder Error: Column name "_ducklake_row_id" is reserved by DuckLake for internal use: column names starting with "_ducklake_" are not allowed.
 CREATE TABLE upstream_issue_944 (a integer) USING ducklake;
-ALTER TABLE upstream_issue_944 ADD COLUMN row_id integer;
-ERROR:  (PGDuckDB/ducklake_alter_table_trigger_cpp) Catalog Error: Column name "row_id" is reserved by DuckLake for internal use when data inlining is enabled. If you must use this column name, disable inlining by calling ducklake_set_option('data_inlining_row_limit', 0).
-ALTER TABLE upstream_issue_944 RENAME COLUMN a TO row_id;
-ERROR:  (PGDuckDB/ducklake_alter_table_trigger_cpp) Catalog Error: Column name "row_id" is reserved by DuckLake for internal use when data inlining is enabled. If you must use this column name, disable inlining by calling ducklake_set_option('data_inlining_row_limit', 0).
-DROP TABLE upstream_issue_944;
+ALTER TABLE upstream_issue_944 ADD COLUMN _ducklake_col integer;
+ERROR:  (PGDuckDB/ducklake_alter_table_trigger_cpp) Binder Error: Column name "_ducklake_col" is reserved by DuckLake for internal use: column names starting with "_ducklake_" are not allowed.
+ALTER TABLE upstream_issue_944 RENAME COLUMN a TO _ducklake_col;
+ERROR:  (PGDuckDB/ducklake_alter_table_trigger_cpp) Binder Error: Column name "_ducklake_col" is reserved by DuckLake for internal use: column names starting with "_ducklake_" are not allowed.
+SELECT * FROM upstream_issue_944;
+ a 
+---
+(0 rows)
+
+-- the names from the original issue are regular columns
+CREATE TABLE upstream_issue_944_2 (row_id integer) USING ducklake;
+ALTER TABLE upstream_issue_944_2 ADD COLUMN begin_snapshot integer;
+ALTER TABLE upstream_issue_944_2 RENAME COLUMN begin_snapshot TO end_snapshot;
+SELECT * FROM upstream_issue_944_2;
+ row_id | end_snapshot 
+--------+--------------
+(0 rows)
+
+DROP TABLE upstream_issue_944, upstream_issue_944_2;
 CALL ducklake.set_option('data_inlining_row_limit', 0);

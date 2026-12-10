@@ -1,6 +1,10 @@
 ROOT_DIR := $(abspath $(CURDIR)/..)
 EXTENSION_CONFIGS := $(CURDIR)/pg_ducklake_extensions.cmake
 EXTENSION_BUNDLE_EXCLUDE := ducklake postgres_scanner
+# vcpkg's static libpq comes with PostgreSQL's frontend libpgcommon/libpgport,
+# which define palloc/pfree & co. In the bundle they would capture this
+# extension's own calls to the backend functions of the same name.
+VCPKG_BUNDLE_EXCLUDE := libpq.a libpgcommon*.a libpgport*.a libecpg*.a libpgtypes.a
 include $(ROOT_DIR)/Makefile
 
 MODULE_big = pg_ducklake
@@ -30,12 +34,12 @@ DUCKLAKE_EXT_LIB := $(DUCKDB_BUILD_DIR)/extension/ducklake/libducklake_extension
 
 POSTGRES_SCANNER_EXT_LIB := $(DUCKDB_BUILD_DIR)/extension/postgres_scanner/libpostgres_scanner_extension.a
 
-# DuckLake needs CRoaring (deletion vectors). CI provides a vcpkg toolchain via
-# VCPKG_TOOLCHAIN_PATH, with the vendored ducklake dir as the manifest dir;
-# without one (local macOS) find_package falls back to homebrew croaring.
+# DuckLake needs CRoaring (deletion vectors) and postgres_scanner needs libpq.
+# CI provides a vcpkg toolchain via VCPKG_TOOLCHAIN_PATH, with vcpkg.json here
+# as the manifest; without one (local macOS) find_package falls back to homebrew.
 ifneq ($(VCPKG_TOOLCHAIN_PATH),)
 DUCKDB_EXTRA_CMAKE_VARS += -DCMAKE_TOOLCHAIN_FILE='$(VCPKG_TOOLCHAIN_PATH)' -DVCPKG_BUILD=1
-DUCKDB_EXTRA_CMAKE_VARS += -DVCPKG_MANIFEST_DIR='$(DUCKLAKE_DIR)'
+DUCKDB_EXTRA_CMAKE_VARS += -DVCPKG_MANIFEST_DIR='$(CURDIR)'
 ifneq ($(VCPKG_TARGET_TRIPLET),)
 DUCKDB_EXTRA_CMAKE_VARS += -DVCPKG_TARGET_TRIPLET='$(VCPKG_TARGET_TRIPLET)'
 endif
@@ -43,12 +47,34 @@ endif
 ROARING_LIB_DIR := $(DUCKDB_BUILD_DIR)/vcpkg_installed/$(VCPKG_TARGET_TRIPLET)/lib
 endif
 
+ifneq ($(ROARING_LIB_DIR),)
+POSTGRES_SCANNER_LINK_LIB := $(DUCKDB_BUILD_DIR)/libpostgres_scanner_with_libpq.a
+else
+POSTGRES_SCANNER_LINK_LIB := $(POSTGRES_SCANNER_EXT_LIB)
+endif
+
+# postgres_scanner needs libpq >= 18 (OAuth hooks), whatever the target
+# PostgreSQL version. With vcpkg it is a static archive that lands in the
+# bundle; without one (local macOS) point LIBPQ_ROOT at an install, by default
+# homebrew's libpq.
+ifeq ($(VCPKG_TOOLCHAIN_PATH),)
+LIBPQ_ROOT ?= $(shell brew --prefix libpq 2>/dev/null)
+ifneq ($(LIBPQ_ROOT),)
+DUCKDB_EXTRA_CMAKE_VARS += -DPostgreSQL_ROOT='$(LIBPQ_ROOT)'
+endif
+endif
+
 PG_DUCKLAKE_LINK_FLAGS = $(FULL_DUCKDB_LIB)
 ifeq ($(shell uname -s),Darwin)
 	PG_DUCKLAKE_LINK_FLAGS += -Wl,-force_load,$(DUCKLAKE_EXT_LIB)
 	PG_DUCKLAKE_LINK_FLAGS += -Wl,-force_load,$(POSTGRES_SCANNER_EXT_LIB)
 else
-	PG_DUCKLAKE_LINK_FLAGS += -Wl,--whole-archive $(DUCKLAKE_EXT_LIB) $(POSTGRES_SCANNER_EXT_LIB) -Wl,--no-whole-archive
+	PG_DUCKLAKE_LINK_FLAGS += -Wl,--whole-archive $(DUCKLAKE_EXT_LIB) $(POSTGRES_SCANNER_LINK_LIB) -Wl,--no-whole-archive
+endif
+ifneq ($(ROARING_LIB_DIR),)
+	# The static libpq was built against vcpkg's OpenSSL and zlib; resolve it
+	# against those rather than mixing in the system libraries.
+	PG_DUCKLAKE_LINK_FLAGS += $(ROARING_LIB_DIR)/libssl.a $(ROARING_LIB_DIR)/libcrypto.a $(ROARING_LIB_DIR)/libz.a
 endif
 # -lroaring must come AFTER the whole-archive'd extension archives: GNU ld
 # resolves static archives in a single left-to-right pass.
@@ -61,10 +87,16 @@ ifneq ($(ROARING_LIB_DIR),)
 else
 	PG_DUCKLAKE_LINK_FLAGS += -lroaring
 endif
+ifneq ($(LIBPQ_ROOT),)
+	# By path: -lpq would bind to the target PostgreSQL's own, possibly older, libpq.
+	PG_DUCKLAKE_LINK_FLAGS += $(firstword $(wildcard $(LIBPQ_ROOT)/lib/libpq.dylib $(LIBPQ_ROOT)/lib/libpq.so))
+endif
 ifneq ($(shell uname -s),Darwin)
 	PG_DUCKLAKE_LINK_FLAGS += -Wl,--exclude-libs,ALL
 # Bind the bundled kernel to this .so, not a copy in another loaded extension.
 	PG_DUCKLAKE_LINK_FLAGS += -Wl,-Bsymbolic
+# Loadable DuckDB extensions export their own classes; another loaded DuckDB must not interpose them.
+	PG_DUCKLAKE_LINK_FLAGS += -Wl,--wrap=dlopen
 endif
 
 SHLIB_LINK += $(PG_DUCKLAKE_LINK_FLAGS)
@@ -92,6 +124,22 @@ $(DUCKLAKE_STAMP): $(DUCKLAKE_PATCHES) $(DUCKLAKE_SUBMODULE_HEAD)
 # Extension .o files and the duckdb build both consume patched ducklake source.
 $(OBJS): $(PGDDB_DIR)/.git/modules/duckdb/HEAD $(DUCKLAKE_STAMP)
 $(FULL_DUCKDB_LIB): $(DUCKLAKE_STAMP)
+
+ifneq ($(ROARING_LIB_DIR),)
+# postgres_scanner pre-linked with the static libpq, whose symbols (including
+# the frontend palloc/pfree it carries) are then made local to that object.
+LIBPQ_ARCHIVES = $(ROARING_LIB_DIR)/libpq.a $(ROARING_LIB_DIR)/libpgcommon.a $(ROARING_LIB_DIR)/libpgport.a
+$(POSTGRES_SCANNER_LINK_LIB): $(POSTGRES_SCANNER_EXT_LIB)
+	$(CC) -r -nostdlib -o $(@:.a=.o) -Wl,--whole-archive $< -Wl,--no-whole-archive $(LIBPQ_ARCHIVES)
+	nm -g --defined-only $(LIBPQ_ARCHIVES) | awk 'NF == 3 {print $$3}' | sort -u > $(@:.a=.syms)
+	objcopy --localize-symbols=$(@:.a=.syms) $(@:.a=.o)
+	@if nm -g --defined-only $(@:.a=.o) | grep -qwE 'palloc|pfree'; then \
+		echo "postgres_scanner exports PostgreSQL frontend allocators"; exit 1; fi
+	rm -f $@
+	$(AR) cr $@ $(@:.a=.o)
+
+$(shlib): $(POSTGRES_SCANNER_LINK_LIB)
+endif
 
 # Both archives are side effects of the duckdb cmake build; declaring that lets
 # a clean build make duckdb first, and listing them as $(shlib) prereqs relinks

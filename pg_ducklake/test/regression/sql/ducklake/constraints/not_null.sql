@@ -65,3 +65,15 @@ INSERT INTO upstream_not_null_update_tx VALUES (NULL);
 DROP TABLE upstream_not_null, upstream_not_null_delete, upstream_not_null_delete_tx,
   upstream_not_null_local_insert, upstream_not_null_update,
   upstream_not_null_introduced, upstream_not_null_update_tx;
+-- Unknown NULL statistics must not bypass validation of the live rows.
+CREATE TABLE upstream_not_null_unknown_stats (i integer, j integer) USING ducklake;
+INSERT INTO upstream_not_null_unknown_stats VALUES (NULL, 1), (2, 3);
+UPDATE ducklake.ducklake_table_column_stats SET contains_null = NULL
+WHERE table_id = (SELECT table_id FROM ducklake.ducklake_table
+                  WHERE table_name = 'upstream_not_null_unknown_stats' AND end_snapshot IS NULL);
+-- Reconnect so validation reads the unknown statistics instead of cached values.
+\c -
+ALTER TABLE upstream_not_null_unknown_stats ALTER i SET NOT NULL;
+ALTER TABLE upstream_not_null_unknown_stats ALTER j SET NOT NULL;
+INSERT INTO upstream_not_null_unknown_stats VALUES (4, NULL);
+DROP TABLE upstream_not_null_unknown_stats;

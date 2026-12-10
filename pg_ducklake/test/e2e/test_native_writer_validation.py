@@ -139,17 +139,17 @@ async def normalized_write_snapshot(conn, table, baseline):
     )
     physical_fields = [
         (
-            row["row_id"] - baseline["next_row_id"],
-            row["begin_snapshot"] - baseline["snapshot_id"],
+            row["_ducklake_row_id"] - baseline["next_row_id"],
+            row["_ducklake_begin_snapshot"] - baseline["snapshot_id"],
             (
                 None
-                if row["end_snapshot"] is None
-                else row["end_snapshot"] - baseline["snapshot_id"]
+                if row["_ducklake_end_snapshot"] is None
+                else row["_ducklake_end_snapshot"] - baseline["snapshot_id"]
             ),
         )
         for row in await conn.fetch(
-            f"SELECT row_id, begin_snapshot, end_snapshot "
-            f"FROM ducklake.{inline_table} WHERE begin_snapshot > $1 ORDER BY row_id",
+            f"SELECT _ducklake_row_id, _ducklake_begin_snapshot, _ducklake_end_snapshot "
+            f"FROM ducklake.{inline_table} WHERE _ducklake_begin_snapshot > $1 ORDER BY _ducklake_row_id",
             baseline["snapshot_id"],
         )
     ]
@@ -527,8 +527,8 @@ async def install_reference_claim_witness(conn, table, application_name):
                            max_value, extra_stats
                     FROM ducklake.ducklake_table_column_stats
                     WHERE table_id = {table_id}) AS x),
-            'physical_data', (SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY row_id), '[]'::jsonb)
-              FROM (SELECT row_id, begin_snapshot, end_snapshot, id, value
+            'physical_data', (SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY _ducklake_row_id), '[]'::jsonb)
+              FROM (SELECT _ducklake_row_id, _ducklake_begin_snapshot, _ducklake_end_snapshot, id, value
                     FROM ducklake.{inline_table}) AS x)
           )
         $state$;
@@ -700,8 +700,8 @@ async def exact_protocol_state(conn, table="writer_validation"):
             table_id,
         ),
         "physical_data": await rows(
-            f"SELECT row_id, begin_snapshot, end_snapshot, id, value "
-            f"FROM ducklake.{inline_table} ORDER BY row_id"
+            f"SELECT _ducklake_row_id, _ducklake_begin_snapshot, _ducklake_end_snapshot, id, value "
+            f"FROM ducklake.{inline_table} ORDER BY _ducklake_row_id"
         ),
         "visible_data": await rows(f"SELECT id, value FROM {table} ORDER BY id"),
     }
@@ -865,7 +865,7 @@ async def test_unsafe_inline_state_uses_ownership_update(
     if unsafe_state == "index":
         await pg.execute(
             f"CREATE INDEX retag_protocol_index ON ducklake.{inline_table} "
-            "(row_id, begin_snapshot)"
+            "(_ducklake_row_id, _ducklake_begin_snapshot)"
         )
     elif unsafe_state == "trigger":
         await pg.execute(
@@ -907,14 +907,14 @@ async def test_unsafe_inline_state_uses_ownership_update(
                 row[0]
                 for row in await pg.fetch(
                     f"EXPLAIN SELECT id FROM ducklake.{inline_table} "
-                    "WHERE row_id IN (2, 3) AND begin_snapshot = $1",
+                    "WHERE _ducklake_row_id IN (2, 3) AND _ducklake_begin_snapshot = $1",
                     latest_snapshot,
                 )
             )
             assert "retag_protocol_index" in plan
             assert await pg.fetchval(
                 f"SELECT array_agg(id ORDER BY id) FROM ducklake.{inline_table} "
-                "WHERE row_id IN (2, 3) AND begin_snapshot = $1",
+                "WHERE _ducklake_row_id IN (2, 3) AND _ducklake_begin_snapshot = $1",
                 latest_snapshot,
             ) == [10, 11]
         finally:

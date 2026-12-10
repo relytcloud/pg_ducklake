@@ -1,0 +1,35 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1_begin s1_insert s2_insert s2_clear_totals s1_commit s2_check_rows s2_check_stats
+step s1_begin: BEGIN;
+step s1_insert: INSERT INTO upstream_iso_null_totals_t VALUES (20);
+step s2_insert: INSERT INTO upstream_iso_null_totals_u VALUES (1);
+step s2_clear_totals: 
+  UPDATE ducklake.ducklake_table_stats SET record_count = NULL, file_size_bytes = NULL
+   WHERE table_id = (SELECT table_id FROM ducklake.ducklake_table
+                      WHERE table_name = 'upstream_iso_null_totals_t' AND end_snapshot IS NULL);
+
+step s1_commit: COMMIT;
+step s2_check_rows: 
+  SELECT count(DISTINCT ducklake.rowid()) AS distinct_row_ids, count(*) AS rows
+    FROM upstream_iso_null_totals_t;
+
+distinct_row_ids|rows
+----------------+----
+               3|   3
+(1 row)
+
+step s2_check_stats: 
+  SELECT count(*) AS stat_rows, max(s.record_count) AS record_count, max(s.next_row_id) AS next_row_id,
+         max(s.file_size_bytes) = (SELECT sum(d.file_size_bytes) FROM ducklake.ducklake_data_file d
+                                    WHERE d.end_snapshot IS NULL AND d.table_id = t.table_id) AS size_matches
+    FROM ducklake.ducklake_table_stats s
+    JOIN ducklake.ducklake_table t USING (table_id)
+   WHERE t.table_name = 'upstream_iso_null_totals_t' AND t.end_snapshot IS NULL
+   GROUP BY t.table_id;
+
+stat_rows|record_count|next_row_id|size_matches
+---------+------------+-----------+------------
+        1|            |          3|t           
+(1 row)
+

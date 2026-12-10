@@ -63,7 +63,7 @@ ERROR:  (PGDuckDB/CreatePlan) Prepared query returned an error: Catalog Error: T
 Did you mean "pg_catalog.pg_tables"?
 
 LINE 1: SELECT flush_inlined_data.* FROM system.main.flush_inlined_data('missing_schema'::text, ...
-                                         ^
+                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 DROP TABLE upstream_inline_flush_main, upstream_inline_s1.t, upstream_inline_s1.t2, upstream_inline_s2.t;
 DROP SCHEMA upstream_inline_s1, upstream_inline_s2;
 CALL ducklake.set_option('data_inlining_row_limit', 0);

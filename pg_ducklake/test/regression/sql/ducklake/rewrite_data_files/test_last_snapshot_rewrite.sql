@@ -23,4 +23,6 @@ SELECT count(*) = 801 AS first_history_ok
 FROM ducklake.time_travel('upstream_last_rewrite'::regclass, :first_deleted_snapshot);
 SELECT count(*) = 701 AS second_history_ok
 FROM ducklake.time_travel('upstream_last_rewrite'::regclass, :second_deleted_snapshot);
+CALL ducklake.set_option('rewrite_delete_threshold', -1);
+CALL ducklake.set_option('rewrite_delete_threshold', 'nan');
 DROP TABLE upstream_last_rewrite;

@@ -15,6 +15,7 @@
 #include "pgddb/vendor/pg_list.hpp"
 
 #include "pgduckdb/pgduckdb_background_worker.hpp"
+#include "pgduckdb/pgduckdb_ca_certificate_fs.hpp"
 #include "pgduckdb/pgduckdb_extensions.hpp"
 #include "pgduckdb/pgduckdb_fdw.hpp"
 #include "pgduckdb/pgduckdb_guc.hpp"
@@ -165,6 +166,7 @@ DuckDBManager::OnInit(duckdb::DBConfig &config) {
 
 	SET_DUCKDB_OPTION(allow_unsigned_extensions);
 	SET_DUCKDB_OPTION(allow_community_extensions);
+	SET_DUCKDB_OPTION(allow_unredacted_secrets);
 	SET_DUCKDB_OPTION(autoinstall_known_extensions);
 	SET_DUCKDB_OPTION(autoload_known_extensions);
 }
@@ -201,6 +203,8 @@ DuckDBManager::ConnectionString() {
 
 void
 DuckDBManager::OnPostInit(duckdb::ClientContext &context) {
+	RegisterCACertificateFileSystem(*database->instance);
+
 	auto &dbconfig = duckdb::DBConfig::GetConfig(*database->instance);
 	// The "pgduckdb" PostgresStorageExtension is registered + attached by the
 	// kernel's DuckDBManager::Initialize. DuckDB v1.5 removed direct push_back /
@@ -208,20 +212,24 @@ DuckDBManager::OnPostInit(duckdb::ClientContext &context) {
 	// duckdb/pg_duckdb#1025).
 	duckdb::OptimizerExtension::Register(dbconfig, UnsupportedTypeOptimizer::GetOptimizerExtension());
 
-	auto &extension_manager = database->instance->GetExtensionManager();
-	auto extension_active_load = extension_manager.BeginLoad("pgduckdb");
-	D_ASSERT(extension_active_load);
-	duckdb::ExtensionInstallInfo extension_install_info;
-	extension_active_load->FinishLoad(extension_install_info);
+	{
+		// The active load holds the extension's lock until destroyed, and duckdb_extensions() takes that lock
+		// while holding the client context lock. So it must be gone before we run any queries.
+		auto &extension_manager = database->instance->GetExtensionManager();
+		auto extension_active_load = extension_manager.BeginLoad(duckdb::ExtensionLoadOptions("pgduckdb"));
+		D_ASSERT(extension_active_load);
+		duckdb::ExtensionInstallInfo extension_install_info;
+		extension_active_load->FinishLoad(extension_install_info);
+	}
 
 	QueryOrThrow(context, "SET default_collation =" +
-	                                duckdb::KeywordHelper::WriteQuoted(duckdb_default_collation));
+	                                duckdb::KeywordHelper::WriteQuotedAndEscaped(duckdb_default_collation, '\''));
 	QueryOrThrow(context, "ATTACH DATABASE ':memory:' AS pg_temp;");
 
 	if (IsMotherDuckEnabled()) {
 		auto timeout = FindMotherDuckBackgroundCatalogRefreshInactivityTimeout();
 		if (timeout != nullptr) {
-			auto quoted_timeout = duckdb::KeywordHelper::WriteQuoted(timeout);
+			auto quoted_timeout = duckdb::KeywordHelper::WriteQuotedAndEscaped(timeout, '\'');
 			QueryOrThrow(context,
 			                   "SET motherduck_background_catalog_refresh_inactivity_timeout=" + quoted_timeout);
 		}
@@ -246,7 +254,7 @@ DuckDBManager::OnPostInit(duckdb::ClientContext &context) {
 		for (auto &dir : duckdb::StringUtil::Split(duckdb_allowed_directories, ',')) {
 			duckdb::StringUtil::Trim(dir);
 			if (!dir.empty()) {
-				dirs.push_back(duckdb::KeywordHelper::WriteQuoted(dir));
+				dirs.push_back(duckdb::KeywordHelper::WriteQuotedAndEscaped(dir, '\''));
 			}
 		}
 		if (!dirs.empty()) {
@@ -265,12 +273,12 @@ DuckDBManager::RefreshConnectionState(duckdb::ClientContext &context) {
 	std::string disabled_filesystems = DisabledFileSystems();
 	if (disabled_filesystems != "") {
 		QueryOrThrow(context,
-		                   "SET disabled_filesystems=" + duckdb::KeywordHelper::WriteQuoted(disabled_filesystems));
+		                   "SET disabled_filesystems=" + duckdb::KeywordHelper::WriteQuotedAndEscaped(disabled_filesystems, '\''));
 	}
 
 	if (strlen(duckdb_azure_transport_option_type) > 0) {
 		QueryOrThrow(context, "SET azure_transport_option_type=" +
-		                                duckdb::KeywordHelper::WriteQuoted(duckdb_azure_transport_option_type));
+		                                duckdb::KeywordHelper::WriteQuotedAndEscaped(duckdb_azure_transport_option_type, '\''));
 	}
 
 	const auto extensions_table_last_seq = GetSeqLastValue("extensions_table_seq");

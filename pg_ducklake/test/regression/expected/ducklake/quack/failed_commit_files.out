@@ -1,0 +1,50 @@
+-- Upstream: test/sql/quack/failed_commit_files.test
+-- A commit that fails before it reaches the metadata removes the files it wrote.
+CALL ducklake.set_option('data_inlining_row_limit', 0);
+CREATE TABLE upstream_failed_commit_files (k integer, v integer) USING ducklake;
+INSERT INTO upstream_failed_commit_files VALUES (1, 1), (2, 2);
+SELECT ducklake.raw_query($$
+    SET VARIABLE upstream_table_glob = (
+        SELECT regexp_replace(data_file, '[^/]*$', '') || '**'
+        FROM ducklake_list_files('pgducklake', 'upstream_failed_commit_files', schema => 'public'))
+$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT r['n']::bigint AS files_before
+FROM ducklake.query($$ SELECT count(*) AS n FROM glob(getvariable('upstream_table_glob')) $$) AS r \gset
+CALL ducklake.set_option('require_commit_message', true);
+INSERT INTO upstream_failed_commit_files SELECT i, i FROM generate_series(0, 999) AS g(i);
+ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+Commit Information for the snapshot is required but has not been provided. 
+ * Provide the information with "CALL ducklake.set_commit_message('author_name', 'commit_message'); 
+ * Set the required commit message to false with "CALL ducklake.set_option('require_commit_message', False)" '"
+UPDATE upstream_failed_commit_files SET v = 5 WHERE k = 1;
+ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+Commit Information for the snapshot is required but has not been provided. 
+ * Provide the information with "CALL ducklake.set_commit_message('author_name', 'commit_message'); 
+ * Set the required commit message to false with "CALL ducklake.set_option('require_commit_message', False)" '"
+CALL ducklake.set_option('require_commit_message', false);
+SELECT r['n']::bigint = :files_before AS failed_commit_files_removed
+FROM ducklake.query($$ SELECT count(*) AS n FROM glob(getvariable('upstream_table_glob')) $$) AS r;
+ failed_commit_files_removed 
+-----------------------------
+ t
+(1 row)
+
+SELECT * FROM upstream_failed_commit_files ORDER BY k;
+ k | v 
+---+---
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+SELECT ducklake.raw_query($$ RESET VARIABLE upstream_table_glob $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+DROP TABLE upstream_failed_commit_files;

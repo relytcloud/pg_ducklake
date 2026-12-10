@@ -1,0 +1,85 @@
+Parsed test spec with 2 sessions
+writer: NOTICE:  identifier "isolation/ducklake/issues/issue_1495_superseded_inlined_table/writer" will be truncated to "isolation/ducklake/issues/issue_1495_superseded_inlined_table/w"
+maintainer: NOTICE:  identifier "isolation/ducklake/issues/issue_1495_superseded_inlined_table/maintainer" will be truncated to "isolation/ducklake/issues/issue_1495_superseded_inlined_table/m"
+
+starting permutation: w_insert w_delete w_partition w_inlined m_read w_insert_many w_flush w_inlined m_delete m_sum m_insert m_flush w_read w_t_insert w_t_snapshot m_travel w_t_alter w_t_flush m_travel
+step w_insert: INSERT INTO upstream_iso_1495_events VALUES (100, 0);
+step w_delete: DELETE FROM upstream_iso_1495_events WHERE id = 100;
+step w_partition: CALL ducklake.set_partition('upstream_iso_1495_events'::regclass, 'part');
+step w_inlined: 
+  SELECT count(*) AS inlined_tables
+  FROM ducklake.ducklake_inlined_data_tables i JOIN ducklake.ducklake_table t USING (table_id)
+  WHERE t.table_name = 'upstream_iso_1495_events';
+
+inlined_tables
+--------------
+             2
+(1 row)
+
+step m_read: SELECT count(*) FROM upstream_iso_1495_events;
+count
+-----
+    0
+(1 row)
+
+step w_insert_many: INSERT INTO upstream_iso_1495_events SELECT i, i % 2 FROM generate_series(0, 9) AS g(i);
+step w_flush: SELECT count(*) >= 0 AS flushed FROM ducklake.flush_inlined_data('upstream_iso_1495_events'::regclass);
+flushed
+-------
+t      
+(1 row)
+
+step w_inlined: 
+  SELECT count(*) AS inlined_tables
+  FROM ducklake.ducklake_inlined_data_tables i JOIN ducklake.ducklake_table t USING (table_id)
+  WHERE t.table_name = 'upstream_iso_1495_events';
+
+inlined_tables
+--------------
+             1
+(1 row)
+
+step m_delete: DELETE FROM upstream_iso_1495_events WHERE id < 4;
+step m_sum: SELECT count(*), sum(id) FROM upstream_iso_1495_events;
+count|sum
+-----+---
+    6| 39
+(1 row)
+
+step m_insert: INSERT INTO upstream_iso_1495_events VALUES (10, 0);
+step m_flush: 
+  SELECT r['rows_flushed']::bigint AS rows_flushed
+  FROM ducklake.flush_inlined_data('upstream_iso_1495_events'::regclass) AS r;
+
+rows_flushed
+------------
+           1
+(1 row)
+
+step w_read: SELECT count(*), sum(id) FROM upstream_iso_1495_events;
+count|sum
+-----+---
+    7| 49
+(1 row)
+
+step w_t_insert: INSERT INTO upstream_iso_1495_t VALUES (1), (2);
+step w_t_snapshot: INSERT INTO upstream_iso_1495_snap SELECT max(snapshot_id) FROM ducklake.ducklake_snapshot;
+step m_travel: SELECT * FROM upstream_iso_1495_at();
+row_count|id_sum
+---------+------
+        2|     3
+(1 row)
+
+step w_t_alter: ALTER TABLE upstream_iso_1495_t ADD COLUMN v integer;
+step w_t_flush: SELECT count(*) >= 0 AS flushed FROM ducklake.flush_inlined_data('upstream_iso_1495_t'::regclass);
+flushed
+-------
+t      
+(1 row)
+
+step m_travel: SELECT * FROM upstream_iso_1495_at();
+row_count|id_sum
+---------+------
+        2|     3
+(1 row)
+

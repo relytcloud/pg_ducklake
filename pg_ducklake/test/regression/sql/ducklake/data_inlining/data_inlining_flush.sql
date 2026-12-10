@@ -16,5 +16,11 @@ SELECT count(*) AS active_files
 FROM ducklake.ducklake_data_file f JOIN ducklake.ducklake_table t USING (table_id)
 WHERE t.table_name = 'upstream_inline_flush' AND t.end_snapshot IS NULL AND f.end_snapshot IS NULL;
 SELECT count(*) FROM ducklake.time_travel('upstream_inline_flush'::regclass, :vinsert);
+-- Flushing adds no changes and earlier change feeds stay readable.
+SELECT max(snapshot_id) AS vflush FROM ducklake.ducklake_snapshot \gset
+SELECT count(*) FROM ducklake.table_changes('upstream_inline_flush'::regclass, :vflush, :vflush);
+SELECT count(*), min(r['i']::integer), max(r['i']::integer)
+FROM ducklake.table_changes('upstream_inline_flush'::regclass, :vinsert, :vinsert) AS r
+WHERE r['change_type']::text = 'insert';
 DROP TABLE upstream_inline_flush;
 CALL ducklake.set_option('data_inlining_row_limit', 0);

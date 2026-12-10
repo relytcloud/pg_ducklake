@@ -1,15 +1,20 @@
 #include "duckdb.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/main/query_result_stream.hpp"
 
+#include "pgddb/logger.hpp"
 #include "pgddb/pgddb_planner.hpp"
 #include "pgddb/pgddb_types.hpp"
+#include "pgddb/pgddb_utils.hpp"
 #include "pgddb/vendor/pg_explain.hpp"
 #include "pgddb/pg/explain.hpp"
+#include "pgddb/pg/interrupts.hpp"
 
 extern "C" {
 #include "postgres.h"
 #include "miscadmin.h"
+#include "storage/ipc.h"
 #include "tcop/pquery.h"
 #include "nodes/params.h"
 #include "utils/ruleutils.h"
@@ -18,14 +23,15 @@ extern "C" {
 #include "pgddb/pgddb_node.hpp"
 #include "pgddb/pgddb_duckdb.hpp"
 #include "pgddb/utility/cpp_wrapper.hpp"
+#include "pgddb/utility/signal_guard.hpp"
 
 namespace pgddb {
 
 bool explain_analyze = false;
 bool explain_ctas = false;
-duckdb::ExplainFormat explain_format = duckdb::ExplainFormat::DEFAULT;
+duckdb::ProfilerPrintFormat explain_format = duckdb::ProfilerPrintFormat::Default();
 
-#define NEED_JSON_PLAN(fmt) ((fmt) == duckdb::ExplainFormat::JSON)
+#define NEED_JSON_PLAN(fmt) ((fmt) == duckdb::ProfilerPrintFormat::JSON())
 
 CustomScanMethods scan_methods;
 
@@ -42,22 +48,45 @@ typedef struct DuckdbScanState {
 	bool is_executed;
 	bool fetch_next;
 	duckdb::unique_ptr<duckdb::QueryResult> query_results;
+	duckdb::unique_ptr<duckdb::QueryResultStream<>> query_stream;
 	duckdb::idx_t column_count;
 	duckdb::unique_ptr<duckdb::DataChunk> current_data_chunk;
 	duckdb::idx_t current_row;
+	MemoryContextCallback release_callback;
 } DuckdbScanState;
 
+// An open DuckDB result blocks the connection for any later query, so this must run even if the scan never ends.
 static void
-CleanupDuckdbScanState(DuckdbScanState *state) {
-	MemoryContextReset(state->css.ss.ps.ps_ExprContext->ecxt_per_tuple_memory);
-	ExecClearTuple(state->css.ss.ss_ScanTupleSlot);
-
+ReleaseDuckdbResources(DuckdbScanState *state) {
 	state->query_results.reset();
+	state->query_stream.reset();
 	state->current_data_chunk.reset();
 
 	if (state->prepared_statement) {
 		delete state->prepared_statement;
 		state->prepared_statement = nullptr;
+	}
+}
+
+static void
+CleanupDuckdbScanState(DuckdbScanState *state) {
+	MemoryContextReset(state->css.ss.ps.ps_ExprContext->ecxt_per_tuple_memory);
+	ExecClearTuple(state->css.ss.ss_ScanTupleSlot);
+	ReleaseDuckdbResources(state);
+}
+
+// On abort Postgres skips EndCustomScan and only deletes the executor's memory, so release from there.
+static void
+ReleaseDuckdbResourcesCallback(void *arg) {
+	if (proc_exit_inprogress) {
+		// A backend terminated mid-task can hold DuckDB locks that destroying its objects needs.
+		return;
+	}
+	try {
+		ReleaseDuckdbResources((DuckdbScanState *)arg);
+	} catch (std::exception &ex) {
+		pd_log(LOG, "(PGDuckDB/ReleaseDuckdbResourcesCallback) Failed to release DuckDB resources: %s",
+		       duckdb::ErrorData(ex).RawMessage().c_str());
 	}
 }
 
@@ -83,6 +112,10 @@ Duckdb_CreateCustomScanState(CustomScan *cscan) {
 static void
 Duckdb_BeginCustomScan_Cpp(CustomScanState *cscanstate, EState *estate, int /*eflags*/) {
 	DuckdbScanState *duckdb_scan_state = (DuckdbScanState *)cscanstate;
+
+	duckdb_scan_state->release_callback.func = ReleaseDuckdbResourcesCallback;
+	duckdb_scan_state->release_callback.arg = duckdb_scan_state;
+	MemoryContextRegisterResetCallback(estate->es_query_cxt, &duckdb_scan_state->release_callback);
 
 	StringInfo explain_prefix = makeStringInfo();
 
@@ -114,8 +147,8 @@ Duckdb_BeginCustomScan_Cpp(CustomScanState *cscanstate, EState *estate, int /*ef
 	    Prepare(duckdb_scan_state->query, explain_prefix->data);
 
 	if (prepared_query->HasError()) {
-		throw duckdb::Exception(duckdb::ExceptionType::EXECUTOR,
-		                        "DuckDB re-planning failed: " + prepared_query->GetError());
+		// Rethrow the error itself, not its message, so a Postgres error keeps its SQLSTATE, detail and hint.
+		prepared_query->GetErrorObject().Throw("DuckDB re-planning failed: ");
 	}
 
 	if (!is_explain_query) {
@@ -150,7 +183,6 @@ Duckdb_BeginCustomScan_Cpp(CustomScanState *cscanstate, EState *estate, int /*ef
 	duckdb_scan_state->is_executed = false;
 	duckdb_scan_state->fetch_next = true;
 	duckdb_scan_state->css.ss.ps.ps_ResultTupleDesc = duckdb_scan_state->css.ss.ss_ScanTupleSlot->tts_tupleDescriptor;
-	HOLD_CANCEL_INTERRUPTS();
 }
 
 void
@@ -158,12 +190,45 @@ Duckdb_BeginCustomScan(CustomScanState *cscanstate, EState *estate, int eflags) 
 	InvokeCPPFunc(Duckdb_BeginCustomScan_Cpp, cscanstate, estate, eflags);
 }
 
+static duckdb::unique_ptr<duckdb::DataChunk>
+FetchChunk(DuckdbScanState *state) {
+	if (!state->query_stream) {
+		return state->query_results->Fetch();
+	}
+	// Like QueryResultStream::Fetch(), but polls for interrupts in between tasks: the next chunk can take
+	// arbitrarily long, and Postgres only checks for interrupts once it gets a row.
+	auto &stream = *state->query_stream;
+	duckdb::unique_ptr<duckdb::DataChunk> chunk;
+	while (true) {
+		auto result_state = stream.TryFetch(chunk);
+		if (chunk) {
+			chunk->Flatten();
+			return chunk;
+		}
+		if (result_state == duckdb::QueryResultState::FINISHED) {
+			return nullptr;
+		}
+		if (result_state == duckdb::QueryResultState::EXECUTION_ERROR) {
+			// A stream reports an execution or commit error as its end.
+			stream.GetErrorObject().Throw();
+		}
+		if (pgddb::pg::QueryInterruptPending(true)) {
+			// Stop the query before raising: a termination exits the process there.
+			ReleaseDuckdbResources(state);
+			ThrowQueryInterrupt("FetchChunk");
+		}
+		if (stream.ExecuteTask() == duckdb::QueryResultState::BLOCKED) {
+			stream.WaitForTask();
+		}
+	}
+}
+
 static void
 ExecuteQuery(DuckdbScanState *state) {
 	auto &prepared = *state->prepared_statement;
 	auto pg_params = state->params;
 	const auto num_params = pg_params ? pg_params->numParams : 0;
-	duckdb::case_insensitive_map_t<duckdb::BoundParameterData> named_values;
+	duckdb::identifier_map_t<duckdb::BoundParameterData> named_values;
 
 	for (int i = 0; i < num_params; i++) {
 		ParamExternData *pg_param;
@@ -177,7 +242,7 @@ ExecuteQuery(DuckdbScanState *state) {
 			pg_param = &pg_params->params[i];
 		}
 
-		if (prepared.named_param_map.count(duckdb::to_string(i + 1)) == 0) {
+		if (prepared.GetNamedParameterMap().count(duckdb::Identifier(duckdb::to_string(i + 1))) == 0) {
 			continue;
 		}
 
@@ -190,24 +255,34 @@ ExecuteQuery(DuckdbScanState *state) {
 			oss << "parameter '" << i << "' has an invalid type (" << pg_param->ptype << ") during query execution";
 			throw duckdb::Exception(duckdb::ExceptionType::EXECUTOR, oss.str().c_str());
 		}
-		named_values[duckdb::to_string(i + 1)] = duckdb::BoundParameterData(duckdb_param);
+		named_values[duckdb::Identifier(duckdb::to_string(i + 1))] = duckdb::BoundParameterData(duckdb_param);
 	}
 
 	// Streaming a result that reads a Postgres table races on PG resources (e.g. CTAS); force full materialization.
 	bool allow_stream_result = !pgddb::ContainsPostgresTable((Node *)state->query, NULL);
-	auto pending = prepared.PendingQuery(named_values, allow_stream_result);
+	auto pending = prepared.Submit(named_values);
 	if (pending->HasError()) {
 		return pending->ThrowError();
 	}
+	if (!allow_stream_result) {
+		pending->Materialize();
+	}
 
-	duckdb::PendingExecutionResult execution_result = duckdb::PendingExecutionResult::RESULT_NOT_READY;
+	auto execution_result = duckdb::QueryResultState::NOT_READY;
 	while (true) {
 		execution_result = pending->ExecuteTask();
-		if (duckdb::PendingQueryResult::IsResultReady(execution_result)) {
+		if (allow_stream_result ? duckdb::IsObservable(execution_result) : duckdb::IsTerminal(execution_result)) {
 			break;
 		}
 
-		if (QueryCancelPending) {
+		if (execution_result == duckdb::QueryResultState::NO_TASKS_AVAILABLE) {
+			// Postgres code that ran on a DuckDB thread can have left all signals blocked on the main thread,
+			// which DuckDB threads wait on (e.g. to learn that parallel workers finished).
+			pgddb::ThreadSignalUnblockGuard::UnblockMainThread();
+		}
+
+		// Postgres does not get to check for interrupts while DuckDB executes the query.
+		if (pgddb::pg::QueryInterruptPending(true)) {
 			auto &connection = state->duckdb_connection;
 			connection->Interrupt();
 			auto &executor = duckdb::Executor::Get(*connection->context);
@@ -219,29 +294,59 @@ ExecuteQuery(DuckdbScanState *state) {
 				// unwind is UB and crashes the process.
 				do {
 					execution_result = pending->ExecuteTask();
-				} while (execution_result != duckdb::PendingExecutionResult::EXECUTION_ERROR &&
-				         execution_result != duckdb::PendingExecutionResult::NO_TASKS_AVAILABLE &&
-				         execution_result != duckdb::PendingExecutionResult::EXECUTION_FINISHED);
+				} while (!duckdb::IsTerminal(execution_result) &&
+				         execution_result != duckdb::QueryResultState::NO_TASKS_AVAILABLE);
 
 				pending->Close();
 			} catch (std::exception &ex) {
 			}
-			ProcessInterrupts();
-			throw duckdb::Exception(duckdb::ExceptionType::EXECUTOR, "Query cancelled");
+			pending.reset();
+			// The query is gone; its interrupt must not hit what runs before the next query.
+			connection->context->ClearInterrupt();
+			// Raises the Postgres error of the interrupt, which tells why the query was cancelled. A
+			// termination exits the process there.
+			ThrowQueryInterrupt("ExecuteQuery");
 		}
 	}
 
-	if (execution_result == duckdb::PendingExecutionResult::EXECUTION_ERROR) {
+	if (execution_result == duckdb::QueryResultState::EXECUTION_ERROR) {
 		return pending->ThrowError();
 	}
 
-	state->query_results = pending->Execute();
-	state->column_count = state->query_results->ColumnCount();
+	state->column_count = pending->ColumnCount();
+	if (allow_stream_result) {
+		state->query_stream = duckdb::make_uniq<duckdb::QueryResultStream<>>(std::move(pending));
+	} else {
+		state->query_results = std::move(pending);
+	}
 	state->is_executed = true;
 }
 
+/*
+ * Holds off query cancel interrupts while DuckDB executes the query or we convert or clean up its results; a
+ * cancel is detected by polling instead (see pg::QueryInterruptPending). Scoped to our own callbacks, not held
+ * from Begin to End: in between Postgres runs our parent nodes (e.g. ModifyTable), which must be able to
+ * process interrupts and sometimes assert that they can.
+ */
+struct CancelInterruptsHoldoffGuard {
+	CancelInterruptsHoldoffGuard() {
+		HOLD_CANCEL_INTERRUPTS();
+	}
+
+	~CancelInterruptsHoldoffGuard() {
+		// A Postgres error caught below us (errfinish) resets the count to 0.
+		if (QueryCancelHoldoffCount > 0) {
+			RESUME_CANCEL_INTERRUPTS();
+		}
+	}
+
+	CancelInterruptsHoldoffGuard(const CancelInterruptsHoldoffGuard &) = delete;
+	CancelInterruptsHoldoffGuard &operator=(const CancelInterruptsHoldoffGuard &) = delete;
+};
+
 static TupleTableSlot *
 Duckdb_ExecCustomScan_Cpp(CustomScanState *node) {
+	CancelInterruptsHoldoffGuard cancel_holdoff_guard;
 	DuckdbScanState *duckdb_scan_state = (DuckdbScanState *)node;
 	ProjectionInfo *proj_info = duckdb_scan_state->css.ss.ps.ps_ProjInfo;
 	ExprContext *econtext = duckdb_scan_state->css.ss.ps.ps_ExprContext;
@@ -262,7 +367,7 @@ Duckdb_ExecCustomScan_Cpp(CustomScanState *node) {
 			// DuckDB's DML result is (Count BIGINT): read it into es_processed and end the
 			// scan, so the empty tuple means "no RETURNING rows".
 			if (duckdb_scan_state->query->commandType != CMD_SELECT && !IsPostgresInsert(duckdb_scan_state->query)) {
-				auto chunk = duckdb_scan_state->query_results->Fetch();
+				auto chunk = FetchChunk(duckdb_scan_state);
 				uint64_t processed = 0;
 				if (chunk && chunk->size() > 0 && chunk->ColumnCount() > 0) {
 					try {
@@ -270,6 +375,10 @@ Duckdb_ExecCustomScan_Cpp(CustomScanState *node) {
 					} catch (...) {
 						// Result wasn't a single Count column; leave 0.
 					}
+				}
+				// Closing an unfinished stream aborts the DuckDB transaction.
+				while (chunk && chunk->size() > 0) {
+					chunk = FetchChunk(duckdb_scan_state);
 				}
 				duckdb_scan_state->css.ss.ps.state->es_processed = processed;
 				MemoryContextReset(duckdb_scan_state->css.ss.ps.ps_ExprContext->ecxt_per_tuple_memory);
@@ -279,7 +388,7 @@ Duckdb_ExecCustomScan_Cpp(CustomScanState *node) {
 		}
 
 		if (duckdb_scan_state->fetch_next) {
-			duckdb_scan_state->current_data_chunk = duckdb_scan_state->query_results->Fetch();
+			duckdb_scan_state->current_data_chunk = FetchChunk(duckdb_scan_state);
 			duckdb_scan_state->current_row = 0;
 			duckdb_scan_state->fetch_next = false;
 			if (!duckdb_scan_state->current_data_chunk || duckdb_scan_state->current_data_chunk->size() == 0) {
@@ -336,14 +445,9 @@ Duckdb_ExecCustomScan(CustomScanState *node) {
 
 static void
 Duckdb_EndCustomScan_Cpp(CustomScanState *node) {
+	CancelInterruptsHoldoffGuard cancel_holdoff_guard;
 	DuckdbScanState *duckdb_scan_state = (DuckdbScanState *)node;
 	CleanupDuckdbScanState(duckdb_scan_state);
-	// Resume only if a hold is actually held: EndCustomScan can run after interrupts
-	// were already resumed, and resuming at count 0 trips Assert(QueryCancelHoldoffCount > 0)
-	// on cassert builds.
-	if (QueryCancelHoldoffCount > 0) {
-		RESUME_CANCEL_INTERRUPTS();
-	}
 }
 
 void
@@ -357,6 +461,7 @@ Duckdb_ReScanCustomScan(CustomScanState * /*node*/) {
 
 static void
 Duckdb_ExplainCustomScan_Cpp(CustomScanState *node, ExplainState *es) {
+	CancelInterruptsHoldoffGuard cancel_holdoff_guard;
 	// XXX: ExplainOneQueryHook does not run for EXPLAIN EXECUTE, so set these here too.
 	// It runs too late to affect the DuckDB query but keeps the code below from crashing
 	// (and a second EXPLAIN EXECUTE then shows the intended output).
@@ -370,7 +475,7 @@ Duckdb_ExplainCustomScan_Cpp(CustomScanState *node, ExplainState *es) {
 	}
 	ExecuteQuery(duckdb_scan_state);
 
-	auto chunk = duckdb_scan_state->query_results->Fetch();
+	auto chunk = FetchChunk(duckdb_scan_state);
 	if (!chunk || chunk->size() == 0) {
 		return;
 	}
@@ -380,7 +485,7 @@ Duckdb_ExplainCustomScan_Cpp(CustomScanState *node, ExplainState *es) {
 
 	/* Fully consume the stream */
 	do {
-		chunk = duckdb_scan_state->query_results->Fetch();
+		chunk = FetchChunk(duckdb_scan_state);
 	} while (chunk && chunk->size() > 0);
 
 	std::ostringstream explain_output;

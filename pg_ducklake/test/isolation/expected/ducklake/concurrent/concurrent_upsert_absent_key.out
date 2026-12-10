@@ -1,0 +1,21 @@
+Parsed test spec with 3 sessions
+checker: NOTICE:  identifier "isolation/ducklake/concurrent/concurrent_upsert_absent_key/checker" will be truncated to "isolation/ducklake/concurrent/concurrent_upsert_absent_key/chec"
+
+starting permutation: s1_begin s2_begin s1_delete s1_insert s2_delete s2_insert s1_commit s2_commit s2_rollback check
+step s1_begin: BEGIN;
+step s2_begin: BEGIN;
+step s1_delete: DELETE FROM upstream_iso_upsert_absent WHERE key = 42;
+step s1_insert: INSERT INTO upstream_iso_upsert_absent VALUES (42, 1);
+step s2_delete: DELETE FROM upstream_iso_upsert_absent WHERE key = 42;
+step s2_insert: INSERT INTO upstream_iso_upsert_absent VALUES (42, 2);
+step s1_commit: COMMIT;
+step s2_commit: COMMIT;
+ERROR:  pg_ducklake commit hook failed to commit DuckDB: TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+Transaction conflict - attempting to delete from table - but another transaction has inserted into it
+step s2_rollback: ROLLBACK;
+step check: SELECT count(*) FROM upstream_iso_upsert_absent WHERE key = 42;
+count
+-----
+    1
+(1 row)
+

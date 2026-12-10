@@ -70,10 +70,12 @@ void Register_pgddb_replace_subquery_with_view(pgddb_replace_subquery_with_view_
 bool pgddb_replace_subquery_with_view(Query *query, StringInfo buf);
 
 // Decide the showtype for a Const cast: -1 suppresses the cast, the passed-in
-// showtype keeps it. Kernel applies generic rules (e.g. drop bare ::numeric) first.
+// showtype keeps it.
 typedef int (*pgddb_show_type_hook_t)(Const *constval, int original_showtype);
 void Register_pgddb_show_type(pgddb_show_type_hook_t fn);
 int pgddb_show_type(Const *constval, int original_showtype);
+// Name of the type get_const_expr casts a constant to; extval is the constant's output-function text.
+const char *pgddb_const_type_name(Const *constval, const char *extval);
 
 // Override for Const literals whose PG text form DuckDB misreads (e.g. bytea);
 // writes to buf and returns true if handled, else deparser uses simple_quote_literal.

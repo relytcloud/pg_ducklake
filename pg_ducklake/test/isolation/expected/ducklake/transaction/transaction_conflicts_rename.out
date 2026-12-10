@@ -1,0 +1,118 @@
+Parsed test spec with 3 sessions
+checker: NOTICE:  identifier "isolation/ducklake/transaction/transaction_conflicts_rename/checker" will be truncated to "isolation/ducklake/transaction/transaction_conflicts_rename/che"
+
+starting permutation: s1_begin s2_begin s1_rename_a s2_drop_col s1_commit s2_rollback check_names check_a
+step s1_begin: BEGIN;
+step s2_begin: BEGIN;
+step s1_rename_a: ALTER TABLE upstream_iso_rename RENAME TO upstream_iso_rename_a;
+step s2_drop_col: ALTER TABLE upstream_iso_rename DROP COLUMN a; <waiting ...>
+step s1_commit: COMMIT;
+step s2_drop_col: <... completed>
+ERROR:  relation "upstream_iso_rename" does not exist
+step s2_rollback: ROLLBACK;
+step check_names: 
+  SELECT c.relname, (SELECT count(*) FROM pg_attribute a
+                     WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS columns
+  FROM pg_class c WHERE c.relname LIKE 'upstream_iso_rename%' ORDER BY 1;
+
+relname              |columns
+---------------------+-------
+upstream_iso_rename_a|      2
+(1 row)
+
+step check_a: SELECT * FROM upstream_iso_rename_a ORDER BY 1;
+a| b
+-+--
+1|10
+2|20
+(2 rows)
+
+checker: NOTICE:  table "upstream_iso_rename" does not exist, skipping
+checker: NOTICE:  table "upstream_iso_rename_b" does not exist, skipping
+
+starting permutation: s1_begin s2_begin s1_rename_a s2_drop s1_commit s2_rollback check_names check_a
+step s1_begin: BEGIN;
+step s2_begin: BEGIN;
+step s1_rename_a: ALTER TABLE upstream_iso_rename RENAME TO upstream_iso_rename_a;
+step s2_drop: DROP TABLE upstream_iso_rename; <waiting ...>
+step s1_commit: COMMIT;
+step s2_drop: <... completed>
+ERROR:  table "upstream_iso_rename" does not exist
+step s2_rollback: ROLLBACK;
+step check_names: 
+  SELECT c.relname, (SELECT count(*) FROM pg_attribute a
+                     WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS columns
+  FROM pg_class c WHERE c.relname LIKE 'upstream_iso_rename%' ORDER BY 1;
+
+relname              |columns
+---------------------+-------
+upstream_iso_rename_a|      2
+(1 row)
+
+step check_a: SELECT * FROM upstream_iso_rename_a ORDER BY 1;
+a| b
+-+--
+1|10
+2|20
+(2 rows)
+
+checker: NOTICE:  table "upstream_iso_rename" does not exist, skipping
+checker: NOTICE:  table "upstream_iso_rename_b" does not exist, skipping
+
+starting permutation: s1_begin s2_begin s1_rename_a s2_rename_b s1_commit s2_rollback check_names check_a
+step s1_begin: BEGIN;
+step s2_begin: BEGIN;
+step s1_rename_a: ALTER TABLE upstream_iso_rename RENAME TO upstream_iso_rename_a;
+step s2_rename_b: ALTER TABLE upstream_iso_rename RENAME TO upstream_iso_rename_b; <waiting ...>
+step s1_commit: COMMIT;
+step s2_rename_b: <... completed>
+ERROR:  relation "upstream_iso_rename" does not exist
+step s2_rollback: ROLLBACK;
+step check_names: 
+  SELECT c.relname, (SELECT count(*) FROM pg_attribute a
+                     WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS columns
+  FROM pg_class c WHERE c.relname LIKE 'upstream_iso_rename%' ORDER BY 1;
+
+relname              |columns
+---------------------+-------
+upstream_iso_rename_a|      2
+(1 row)
+
+step check_a: SELECT * FROM upstream_iso_rename_a ORDER BY 1;
+a| b
+-+--
+1|10
+2|20
+(2 rows)
+
+checker: NOTICE:  table "upstream_iso_rename" does not exist, skipping
+checker: NOTICE:  table "upstream_iso_rename_b" does not exist, skipping
+
+starting permutation: s1_begin s2_begin s1_insert s2_rename_b s1_commit s2_commit check_names check_b
+step s1_begin: BEGIN;
+step s2_begin: BEGIN;
+step s1_insert: INSERT INTO upstream_iso_rename VALUES (3, 30);
+step s2_rename_b: ALTER TABLE upstream_iso_rename RENAME TO upstream_iso_rename_b; <waiting ...>
+step s1_commit: COMMIT;
+step s2_rename_b: <... completed>
+step s2_commit: COMMIT;
+step check_names: 
+  SELECT c.relname, (SELECT count(*) FROM pg_attribute a
+                     WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS columns
+  FROM pg_class c WHERE c.relname LIKE 'upstream_iso_rename%' ORDER BY 1;
+
+relname              |columns
+---------------------+-------
+upstream_iso_rename_b|      2
+(1 row)
+
+step check_b: SELECT * FROM upstream_iso_rename_b ORDER BY 1;
+a| b
+-+--
+1|10
+2|20
+3|30
+(3 rows)
+
+checker: NOTICE:  table "upstream_iso_rename" does not exist, skipping
+checker: NOTICE:  table "upstream_iso_rename_a" does not exist, skipping

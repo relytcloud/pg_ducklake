@@ -110,6 +110,8 @@ struct PublicationState {
 	uint64_t nonnull_change_count;
 	bool has_table_stats;
 	bool table_is_live;
+	/* "_ducklake_" from catalog format 1.1 on, empty for 1.0 */
+	const char *inlined_column_prefix;
 	char *changes_made;
 };
 
@@ -183,13 +185,16 @@ ReadPublicationState(const NativeInlineWriteBatch &batch, uint64_t changes_after
 
 	bool isnull;
 	char *version = SPI_getvalue(tuple, tupdesc, 5);
-	if (!version || strcmp(version, "1.0") != 0) {
+	bool v1_0 = version && strcmp(version, "1.0") == 0;
+	bool v1_1 = version && strcmp(version, "1.1") == 0;
+	state.inlined_column_prefix = v1_1 ? "_ducklake_" : "";
+	if (!v1_0 && !v1_1) {
 		MemoryContextSwitchTo(caller_context);
 		char *found_version = pstrdup(version ? version : "<missing>");
 		SPI_finish();
 		ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 		                errmsg("native inline writer does not support DuckLake metadata version %s", found_version),
-		                errdetail("Only DuckLake metadata version 1.0 is supported.")));
+		                errdetail("Only DuckLake metadata versions 1.0 and 1.1 are supported.")));
 	}
 
 	Datum live_datum = SPI_getbinval(tuple, tupdesc, 6, &isnull);
@@ -218,17 +223,19 @@ ReadPublicationState(const NativeInlineWriteBatch &batch, uint64_t changes_after
 	if (!state.has_table_stats) {
 		resetStringInfo(&query);
 		appendStringInfo(&query,
-		                 "SELECT COALESCE(MAX(row_id) + 1, 0) "
+		                 "SELECT COALESCE(MAX(%srow_id) + 1, 0) "
 		                 "FROM ducklake.ducklake_inlined_data_%llu_%llu",
-		                 (unsigned long long)batch.table_id, (unsigned long long)batch.schema_version);
+		                 state.inlined_column_prefix, (unsigned long long)batch.table_id,
+		                 (unsigned long long)batch.schema_version);
 		/* A child publication attempt sees its parent's prewritten tuples. They
 		 * are not part of the committed allocation base when no stats row exists. */
 		if (batch.rows_inserted > 0) {
 			appendStringInfo(&query,
 			                 " WHERE NOT (xmin = '%u'::xid AND cmin::text::bigint = %u "
-			                 "AND begin_snapshot = %llu AND row_id >= %llu AND row_id < %llu)",
-			                 batch.owner_xid, batch.owner_command_id, (unsigned long long)batch.candidate_snapshot_id,
-			                 (unsigned long long)batch.candidate_row_id,
+			                 "AND %sbegin_snapshot = %llu AND %srow_id >= %llu AND %srow_id < %llu)",
+			                 batch.owner_xid, batch.owner_command_id, state.inlined_column_prefix,
+			                 (unsigned long long)batch.candidate_snapshot_id, state.inlined_column_prefix,
+			                 (unsigned long long)batch.candidate_row_id, state.inlined_column_prefix,
 			                 (unsigned long long)(batch.candidate_row_id + batch.rows_inserted));
 		}
 		ret = SPI_execute(query.data, false, 1);
@@ -379,7 +386,7 @@ MergeColumnStat(const NativeInlineColumnStat &incoming, const char *min_value, c
 	bool seed_bounds = initializing || has_contains_null;
 	result->has_contains_null = initializing || has_contains_null;
 	result->contains_null = contains_null || incoming.observed_null;
-	result->has_contains_nan = has_contains_nan;
+	result->has_contains_nan = has_contains_nan || (initializing && incoming.nan_known);
 	result->contains_nan = contains_nan || (incoming.nan_known && incoming.observed_nan);
 	if (!incoming.bounds_safe) {
 		return ColumnStatMergeResult::OK;
@@ -406,7 +413,7 @@ MergeColumnStat(const NativeInlineColumnStat &incoming, const char *min_value, c
 		}
 
 		auto type = duckdb::DuckLakeTypes::FromString(incoming.column_type);
-		auto current = duckdb::DuckLakeColumnStats::FromGlobalStats(type, persisted);
+		auto current = duckdb::DuckLakeColumnStats::FromGlobalStats(type, persisted, !seed_bounds);
 		duckdb::DuckLakeColumnStats contribution(type);
 		if (incoming.has_min) {
 			contribution.min = duckdb::Value(incoming.min_value).DefaultCastAs(type).ToString();
@@ -710,7 +717,8 @@ RetagPrewrittenRowsInplace(const NativeInlineWriteBatch &batch, Relation relatio
 }
 
 static void
-RetagPrewrittenRows(const NativeInlineWriteBatch &batch, uint64_t final_snapshot_id, uint64_t final_row_id) {
+RetagPrewrittenRows(const NativeInlineWriteBatch &batch, const char *column_prefix, uint64_t final_snapshot_id,
+                    uint64_t final_row_id) {
 	if (!OidIsValid(batch.inline_table_oid)) {
 		ereport(ERROR, (errcode(ERRCODE_DATA_CORRUPTED),
 		                errmsg("native inline writer: prewritten rows are not bound to an inline relation")));
@@ -733,12 +741,13 @@ RetagPrewrittenRows(const NativeInlineWriteBatch &batch, uint64_t final_snapshot
 	StringInfoData retag_query;
 	initStringInfo(&retag_query);
 	appendStringInfo(&retag_query,
-	                 "UPDATE %s SET row_id = row_id + %lld, begin_snapshot = %llu "
-	                 "WHERE xmin = '%u'::xid AND cmin::text::bigint = %u AND begin_snapshot = %llu "
-	                 "AND row_id >= %llu AND row_id < %llu",
-	                 qualified_name, (long long)row_delta, (unsigned long long)final_snapshot_id, batch.owner_xid,
-	                 batch.owner_command_id, (unsigned long long)batch.candidate_snapshot_id,
-	                 (unsigned long long)batch.candidate_row_id,
+	                 "UPDATE %s SET %srow_id = %srow_id + %lld, %sbegin_snapshot = %llu "
+	                 "WHERE xmin = '%u'::xid AND cmin::text::bigint = %u AND %sbegin_snapshot = %llu "
+	                 "AND %srow_id >= %llu AND %srow_id < %llu",
+	                 qualified_name, column_prefix, column_prefix, (long long)row_delta, column_prefix,
+	                 (unsigned long long)final_snapshot_id, batch.owner_xid, batch.owner_command_id, column_prefix,
+	                 (unsigned long long)batch.candidate_snapshot_id, column_prefix,
+	                 (unsigned long long)batch.candidate_row_id, column_prefix,
 	                 (unsigned long long)(batch.candidate_row_id + batch.rows_inserted));
 	int ret = SPI_execute(retag_query.data, false, 0);
 	if (ret != SPI_OK_UPDATE || SPI_processed != batch.rows_inserted) {
@@ -788,7 +797,7 @@ RunPublicationAttempt(const NativeInlineWriteBatch &batch, const PublicationStat
 		}
 
 		if (claimed && (final_snapshot_id != batch.candidate_snapshot_id || final_row_id != batch.candidate_row_id)) {
-			RetagPrewrittenRows(batch, final_snapshot_id, final_row_id);
+			RetagPrewrittenRows(batch, state.inlined_column_prefix, final_snapshot_id, final_row_id);
 			NativeWriterStatsAdd(NW_ROWS_RETAGGED, batch.rows_inserted);
 			InjectNativeWriterFault(NATIVE_WRITER_TEST_FAULT_AFTER_RETAG, "after retag");
 		}

@@ -10,6 +10,13 @@ SELECT * FROM upstream_create_conflict;
 ---+---
 (0 rows)
 
+CREATE TABLE IF NOT EXISTS upstream_create_conflict USING ducklake AS SELECT 1 AS i, 2 AS j;
+NOTICE:  relation "upstream_create_conflict" already exists, skipping
+SELECT * FROM upstream_create_conflict;
+ i | j 
+---+---
+(0 rows)
+
 -- PostgreSQL has no CREATE OR REPLACE TABLE syntax; map it to an atomic drop/create.
 BEGIN;
 DROP TABLE upstream_create_conflict;

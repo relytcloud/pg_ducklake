@@ -25,7 +25,7 @@ setup
     WHERE t.table_name = 'iso_inline_flush_t' AND t.end_snapshot IS NULL
     ORDER BY it.schema_version DESC LIMIT 1;
     EXECUTE format('CREATE VIEW iso_inline_flush_inlined AS '
-                   'SELECT row_id, end_snapshot IS NULL AS live, id, '
+                   'SELECT _ducklake_row_id AS row_id, _ducklake_end_snapshot IS NULL AS live, id, '
                    'convert_from(val, ''UTF8'') AS val FROM ducklake.%I', tname);
   END $$;
 }

@@ -10,7 +10,8 @@
 PGDDB_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 PGDDB_INCLUDE := -I$(PGDDB_DIR)/libpgduckdb/include
 PGDDB_DUCKDB_INCLUDE := -isystem $(PGDDB_DIR)/duckdb/src/include \
-                        -isystem $(PGDDB_DIR)/duckdb/third_party/re2
+                        -isystem $(PGDDB_DIR)/duckdb/third_party/re2 \
+                        -isystem $(PGDDB_DIR)/duckdb/third_party/fmt/include
 PGDDB_CPP_SRCS := $(wildcard $(PGDDB_DIR)/libpgduckdb/*.cpp $(PGDDB_DIR)/libpgduckdb/*/*.cpp)
 PGDDB_C_SRCS := $(wildcard $(PGDDB_DIR)/libpgduckdb/*.c $(PGDDB_DIR)/libpgduckdb/*/*.c)
 PGDDB_SRCS := $(PGDDB_CPP_SRCS) $(PGDDB_C_SRCS)
@@ -21,7 +22,7 @@ PGDDB_OBJS := $(PGDDB_CPP_SRCS:.cpp=.o) $(PGDDB_C_SRCS:.c=.o)
 # tagged build dir, statically linked into the extension's .so.
 
 DUCKDB_GEN ?= ninja
-DUCKDB_VERSION = v1.5.6
+DUCKDB_VERSION = v2.0.1
 
 # Optional Apache Arrow support via the bundled nanoarrow DuckDB extension.
 # Default OFF -- when enabled, the cmake EXTENSION_CONFIGS file selects the
@@ -39,6 +40,15 @@ endif
 
 DUCKDB_CMAKE_VARS = -DCXX_EXTRA=-fvisibility=default -DBUILD_SHELL=0 -DBUILD_PYTHON=0 -DBUILD_UNITTESTS=0 -DOVERRIDE_GIT_DESCRIBE=$(DUCKDB_VERSION) $(EXTRA_DUCKDB_CMAKE_VARS)
 DUCKDB_DISABLE_ASSERTIONS ?= 0
+
+# Optional compilers for the DuckDB build only (e.g. clang where the system
+# GCC is too old for a bundled extension).
+ifneq ($(DUCKDB_CC),)
+	DUCKDB_CMAKE_VARS += -DCMAKE_C_COMPILER=$(DUCKDB_CC)
+endif
+ifneq ($(DUCKDB_CXX),)
+	DUCKDB_CMAKE_VARS += -DCMAKE_CXX_COMPILER=$(DUCKDB_CXX)
+endif
 
 # Optional compiler cache (e.g. sccache) for the DuckDB build.
 COMPILER_LAUNCHER ?=
@@ -93,6 +103,7 @@ $(FULL_DUCKDB_LIB): $(PGDDB_DIR)/.git/modules/duckdb/HEAD $(EXTENSION_CONFIGS)
 		-DLOCAL_EXTENSION_REPO="" \
 		-DOVERRIDE_GIT_DESCRIBE="$(DUCKDB_VERSION)" \
 		-DDUCKDB_EXPLICIT_VERSION="" \
+		-DDUCKDB_CAPABILITIES="httplib;loadable_extensions" \
 		-DCMAKE_BUILD_TYPE=$(DUCKDB_CMAKE_BUILD_TYPE)
 	cmake --build $(DUCKDB_BUILD_DIR) --config $(DUCKDB_CMAKE_BUILD_TYPE)
 	rm -f $(DUCKDB_BUILD_DIR)/libduckdb_bundle.a
@@ -100,12 +111,15 @@ $(FULL_DUCKDB_LIB): $(PGDDB_DIR)/.git/modules/duckdb/HEAD $(EXTENSION_CONFIGS)
 	mkdir -p $(DUCKDB_BUILD_DIR)/bundle
 	cp $(DUCKDB_BUILD_DIR)/src/libduckdb_static.a $(DUCKDB_BUILD_DIR)/bundle/.
 	cp $(DUCKDB_BUILD_DIR)/third_party/*/libduckdb_*.a $(DUCKDB_BUILD_DIR)/bundle/.
+	cp $(DUCKDB_BUILD_DIR)/src/main/http/libduckdb_httplib.a \
+		$(DUCKDB_BUILD_DIR)/src/main/extension/libduckdb_loadable_extensions.a $(DUCKDB_BUILD_DIR)/bundle/.
 	find $(DUCKDB_BUILD_DIR)/extension -maxdepth 2 \
-		\( -name 'lib*_extension.a' -o -name 'lib*_duckdb.a' \
-		   -o -name 'libduckdb_generated_extension_loader.a' \) \
+		\( -name 'lib*_extension.a' -o -name 'lib*_duckdb.a' \) \
 		$(foreach n,$(EXTENSION_BUNDLE_EXCLUDE),-not -name 'lib$(n)_extension.a' -not -name 'lib$(n)_duckdb.a') \
 		-exec cp {} $(DUCKDB_BUILD_DIR)/bundle/. \;
-	find $(DUCKDB_BUILD_DIR)/vcpkg_installed -name '*.a' -exec cp {} $(DUCKDB_BUILD_DIR)/bundle/. \;
+	find $(DUCKDB_BUILD_DIR)/vcpkg_installed -name '*.a' \
+		$(foreach n,$(VCPKG_BUNDLE_EXCLUDE),-not -name '$(n)') \
+		-exec cp {} $(DUCKDB_BUILD_DIR)/bundle/. \;
 	# Extensions vendored via cmake FetchContent (e.g. nanoarrow's libnanoarrow,
 	# libnanoarrow_ipc, libflatccrt) land under _deps/; bundle their archives too.
 	if [ -d $(DUCKDB_BUILD_DIR)/_deps ]; then \
@@ -114,6 +128,11 @@ $(FULL_DUCKDB_LIB): $(PGDDB_DIR)/.git/modules/duckdb/HEAD $(EXTENSION_CONFIGS)
 	cd $(DUCKDB_BUILD_DIR)/bundle && \
 		find . -name '*.a' -exec mkdir -p {}.objects \; -exec mv {} {}.objects \; && \
 		find . -name '*.a' -execdir $(AR) -x {} \;
+	# duckdb_register_static_extensions() for the capabilities and extensions the
+	# config statically links; DuckDBManager::Initialize calls it.
+	mkdir -p $(DUCKDB_BUILD_DIR)/bundle/static_extension_loader.objects
+	cp $(DUCKDB_BUILD_DIR)/src/CMakeFiles/duckdb.dir/duckdb_static_extension_loader.c.o \
+		$(DUCKDB_BUILD_DIR)/bundle/static_extension_loader.objects/.
 	cd $(DUCKDB_BUILD_DIR)/bundle && echo ./*/*.o | xargs $(AR) cr ../libduckdb_bundle.a
 
 clean-duckdb:

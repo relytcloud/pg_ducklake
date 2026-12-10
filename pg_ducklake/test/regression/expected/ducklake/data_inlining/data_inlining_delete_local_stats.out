@@ -1,0 +1,151 @@
+NOTICE:  identifier "pg_regress/ducklake/data_inlining/data_inlining_delete_local_stats" will be truncated to "pg_regress/ducklake/data_inlining/data_inlining_delete_local_st"
+-- Upstream: test/sql/data_inlining/data_inlining_delete_local_stats.test
+-- The STRUCT type-change cases are omitted: STRUCT columns have no PostgreSQL DDL spelling.
+CALL ducklake.set_option('data_inlining_row_limit', 10);
+CREATE FUNCTION upstream_dls_stats(tbl text)
+RETURNS TABLE (column_name text, contains_null boolean, min_value text, max_value text)
+LANGUAGE sql AS $$
+  SELECT c.column_name::text, s.contains_null, s.min_value::text, s.max_value::text
+  FROM ducklake.ducklake_table t
+  JOIN ducklake.ducklake_column c ON c.table_id = t.table_id AND c.end_snapshot IS NULL
+  JOIN ducklake.ducklake_table_column_stats s ON s.table_id = c.table_id AND s.column_id = c.column_id
+  WHERE t.table_name = tbl AND t.end_snapshot IS NULL
+  ORDER BY c.column_order
+$$;
+CREATE TABLE upstream_dls_t (id integer) USING ducklake;
+BEGIN;
+INSERT INTO upstream_dls_t VALUES (1), (6);
+DELETE FROM upstream_dls_t WHERE id = 1;
+COMMIT;
+SELECT min(id), max(id), count(*) FROM upstream_dls_t;
+ min | max | count 
+-----+-----+-------
+   6 |   6 |     1
+(1 row)
+
+SELECT * FROM upstream_dls_stats('upstream_dls_t');
+ column_name | contains_null | min_value | max_value 
+-------------+---------------+-----------+-----------
+ id          | f             | 6         | 6
+(1 row)
+
+-- an update deletes the old row
+CREATE TABLE upstream_dls_u (id integer, s text) USING ducklake;
+BEGIN;
+INSERT INTO upstream_dls_u VALUES (1, 'a'), (6, 'b');
+UPDATE upstream_dls_u SET id = 3, s = 'c' WHERE id = 1;
+COMMIT;
+SELECT min(id), max(id), min(s), max(s) FROM upstream_dls_u;
+ min | max | min | max 
+-----+-----+-----+-----
+   3 |   6 | b   | c
+(1 row)
+
+SELECT * FROM upstream_dls_stats('upstream_dls_u');
+ column_name | contains_null | min_value | max_value 
+-------------+---------------+-----------+-----------
+ id          | f             | 3         | 6
+ s           | f             | b         | c
+(2 rows)
+
+-- a deleted value leaves only NULLs
+CREATE TABLE upstream_dls_n (id integer) USING ducklake;
+BEGIN;
+INSERT INTO upstream_dls_n VALUES (NULL), (5);
+DELETE FROM upstream_dls_n WHERE id = 5;
+COMMIT;
+SELECT min(id), max(id) FROM upstream_dls_n;
+ min | max 
+-----+-----
+     |    
+(1 row)
+
+SELECT * FROM upstream_dls_stats('upstream_dls_n');
+ column_name | contains_null | min_value | max_value 
+-------------+---------------+-----------+-----------
+ id          | t             |           | 
+(1 row)
+
+-- every row deleted, then new rows inserted
+CREATE TABLE upstream_dls_a (id integer) USING ducklake;
+BEGIN;
+INSERT INTO upstream_dls_a VALUES (1), (2);
+DELETE FROM upstream_dls_a;
+INSERT INTO upstream_dls_a VALUES (5), (7);
+COMMIT;
+SELECT min(id), max(id), count(*) FROM upstream_dls_a;
+ min | max | count 
+-----+-----+-------
+   5 |   7 |     2
+(1 row)
+
+SELECT * FROM upstream_dls_stats('upstream_dls_a');
+ column_name | contains_null | min_value | max_value 
+-------------+---------------+-----------+-----------
+ id          | f             | 5         | 7
+(1 row)
+
+-- every local row deleted
+CREATE TABLE upstream_dls_e (id integer) USING ducklake;
+INSERT INTO upstream_dls_e VALUES (4);
+BEGIN;
+INSERT INTO upstream_dls_e VALUES (1), (9);
+DELETE FROM upstream_dls_e WHERE id <> 4;
+COMMIT;
+SELECT min(id), max(id), count(*) FROM upstream_dls_e;
+ min | max | count 
+-----+-----+-------
+   4 |   4 |     1
+(1 row)
+
+SELECT * FROM upstream_dls_stats('upstream_dls_e');
+ column_name | contains_null | min_value | max_value 
+-------------+---------------+-----------+-----------
+ id          | f             | 4         | 4
+(1 row)
+
+-- a column added in the same transaction
+CREATE TABLE upstream_dls_c (id integer) USING ducklake;
+BEGIN;
+INSERT INTO upstream_dls_c VALUES (1), (6);
+ALTER TABLE upstream_dls_c ADD COLUMN v integer DEFAULT 9;
+DELETE FROM upstream_dls_c WHERE id = 1;
+INSERT INTO upstream_dls_c VALUES (7, 3);
+COMMIT;
+SELECT min(id), max(id), min(v), max(v) FROM upstream_dls_c;
+ min | max | min | max 
+-----+-----+-----+-----
+   6 |   7 |   3 |   9
+(1 row)
+
+SELECT * FROM upstream_dls_stats('upstream_dls_c');
+ column_name | contains_null | min_value | max_value 
+-------------+---------------+-----------+-----------
+ id          | f             | 6         | 7
+ v           | f             | 3         | 9
+(2 rows)
+
+-- a column added after the delete
+CREATE TABLE upstream_dls_d (id integer) USING ducklake;
+BEGIN;
+INSERT INTO upstream_dls_d VALUES (1), (6);
+DELETE FROM upstream_dls_d WHERE id = 1;
+ALTER TABLE upstream_dls_d ADD COLUMN v integer DEFAULT 9;
+COMMIT;
+SELECT min(id), max(id), min(v), max(v) FROM upstream_dls_d;
+ min | max | min | max 
+-----+-----+-----+-----
+   6 |   6 |   9 |   9
+(1 row)
+
+SELECT * FROM upstream_dls_stats('upstream_dls_d');
+ column_name | contains_null | min_value | max_value 
+-------------+---------------+-----------+-----------
+ id          | f             | 6         | 6
+ v           | f             | 9         | 9
+(2 rows)
+
+DROP TABLE upstream_dls_t, upstream_dls_u, upstream_dls_n, upstream_dls_a,
+           upstream_dls_e, upstream_dls_c, upstream_dls_d;
+DROP FUNCTION upstream_dls_stats(text);
+CALL ducklake.set_option('data_inlining_row_limit', 0);

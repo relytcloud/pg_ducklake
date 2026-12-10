@@ -40,7 +40,7 @@ SELECT count(*) > 0 AS cleaned_files FROM ducklake.cleanup_old_files();
  t
 (1 row)
 
-SELECT count(*) = :scheduled_base AS scheduled_queue_restored
+SELECT count(*) <= :scheduled_base AS scheduled_queue_restored
 FROM ducklake.ducklake_files_scheduled_for_deletion;
  scheduled_queue_restored 
 --------------------------

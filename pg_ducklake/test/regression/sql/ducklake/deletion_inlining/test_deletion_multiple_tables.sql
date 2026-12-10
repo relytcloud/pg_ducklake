@@ -10,7 +10,7 @@ DELETE FROM upstream_delete_multi_1 WHERE a = 5;
 DELETE FROM upstream_delete_multi_2 WHERE a = 2;
 DELETE FROM upstream_delete_multi_2 WHERE a = 1;
 DELETE FROM upstream_delete_multi_2 WHERE a = 5;
-SELECT * FROM ducklake.flush_inlined_data();
+SELECT * FROM ducklake.flush_inlined_data() r ORDER BY r['table_name'];
 SELECT * FROM upstream_delete_multi_1 ORDER BY a;
 SELECT * FROM upstream_delete_multi_2 ORDER BY a;
 SELECT t.table_name, sum(f.delete_count)

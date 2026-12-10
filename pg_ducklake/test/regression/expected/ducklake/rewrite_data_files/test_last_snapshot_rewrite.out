@@ -58,4 +58,14 @@ FROM ducklake.time_travel('upstream_last_rewrite'::regclass, :second_deleted_sna
  t
 (1 row)
 
+CALL ducklake.set_option('rewrite_delete_threshold', -1);
+ERROR:  Binder Error: The rewrite_delete_threshold must be between 0 and 1
+
+LINE 1: CALL pgducklake.set_option('rewrite_delete_threshold', -1)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+CALL ducklake.set_option('rewrite_delete_threshold', 'nan');
+ERROR:  Binder Error: The rewrite_delete_threshold must be between 0 and 1
+
+LINE 1: CALL pgducklake.set_option('rewrite_delete_threshold', 'nan')
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 DROP TABLE upstream_last_rewrite;

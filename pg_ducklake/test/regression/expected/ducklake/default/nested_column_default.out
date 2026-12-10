@@ -1,0 +1,15 @@
+-- Upstream: test/sql/default/nested_column_default.test
+CREATE TABLE upstream_nested_default (l integer[] DEFAULT ARRAY[1, 2]) USING ducklake;
+ERROR:  (PGDuckDB/ducklake_create_table_trigger_cpp) Not implemented Error: Default value for LIST type not supported
+CREATE TABLE upstream_nested_default (l integer[] DEFAULT '{1,2}') USING ducklake;
+ERROR:  (PGDuckDB/ducklake_create_table_trigger_cpp) Not implemented Error: Default value for LIST type not supported
+CREATE TABLE upstream_nested_default (l integer[]) USING ducklake;
+ALTER TABLE upstream_nested_default ALTER l SET DEFAULT ARRAY[1, 2];
+ERROR:  (PGDuckDB/ducklake_alter_table_trigger_cpp) Not implemented Error: Default value for LIST type not supported
+SELECT count(*) FROM upstream_nested_default;
+ count 
+-------
+     0
+(1 row)
+
+DROP TABLE upstream_nested_default;
