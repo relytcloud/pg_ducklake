@@ -25,6 +25,7 @@ test: toast_scan
 test: insert_select_duckdb_row
 test: ctas
 test: gucs
+test: guc_reserved_prefix
 test: default_table_path
 test: options
 test: data_inlining_row_limit
