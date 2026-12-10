@@ -510,10 +510,7 @@ SELECT count(*) FROM sw_w;
 BEGIN;
 INSERT INTO sw_w VALUES (30, 'thirty');
 INSERT INTO sw_w SELECT 1 / (i - 1), 'zero' FROM sw_w WHERE i = 1;
-ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) Conversion Error: Type DOUBLE with value inf can't be cast because the value is out of range for the destination type INT32
-
-LINE 1: INSERT INTO pgducklake.public.sw_w (i, s) SELECT (1 / (sw_w_1.i - 1)), 'zero' FROM pgducklake.public.sw_w...
-                                                          ^^^^^^^^^^^^^^^^^^
+ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) Invalid Input Error: Division by zero in expression (1 // (i - 1)). Use TRY(...) to return NULL for this expression, or SET error_on_division_by_zero=false to return NULL for all divisions by zero.
 ROLLBACK;
 SELECT count(*) FROM sw_w WHERE i = 30;
  count 
