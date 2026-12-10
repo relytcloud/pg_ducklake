@@ -1,6 +1,10 @@
 ROOT_DIR := $(abspath $(CURDIR)/..)
 EXTENSION_CONFIGS := $(CURDIR)/pg_ducklake_extensions.cmake
 EXTENSION_BUNDLE_EXCLUDE := ducklake postgres_scanner
+# vcpkg's static libpq comes with PostgreSQL's frontend libpgcommon/libpgport,
+# which define palloc/pfree & co. In the bundle they would capture this
+# extension's own calls to the backend functions of the same name.
+VCPKG_BUNDLE_EXCLUDE := libpq.a libpgcommon*.a libpgport*.a libecpg*.a libpgtypes.a
 include $(ROOT_DIR)/Makefile
 
 MODULE_big = pg_ducklake
@@ -43,6 +47,12 @@ endif
 ROARING_LIB_DIR := $(DUCKDB_BUILD_DIR)/vcpkg_installed/$(VCPKG_TARGET_TRIPLET)/lib
 endif
 
+ifneq ($(ROARING_LIB_DIR),)
+POSTGRES_SCANNER_LINK_LIB := $(DUCKDB_BUILD_DIR)/libpostgres_scanner_with_libpq.a
+else
+POSTGRES_SCANNER_LINK_LIB := $(POSTGRES_SCANNER_EXT_LIB)
+endif
+
 # postgres_scanner needs libpq >= 18 (OAuth hooks), whatever the target
 # PostgreSQL version. With vcpkg it is a static archive that lands in the
 # bundle; without one (local macOS) point LIBPQ_ROOT at an install, by default
@@ -59,10 +69,12 @@ ifeq ($(shell uname -s),Darwin)
 	PG_DUCKLAKE_LINK_FLAGS += -Wl,-force_load,$(DUCKLAKE_EXT_LIB)
 	PG_DUCKLAKE_LINK_FLAGS += -Wl,-force_load,$(POSTGRES_SCANNER_EXT_LIB)
 else
-	PG_DUCKLAKE_LINK_FLAGS += -Wl,--whole-archive $(DUCKLAKE_EXT_LIB) $(POSTGRES_SCANNER_EXT_LIB) -Wl,--no-whole-archive
-	# GNU ld resolves archives in one pass: list the bundle again so the extensions'
-	# own dependencies in it (vcpkg's libpq and what that needs) are found.
-	PG_DUCKLAKE_LINK_FLAGS += $(FULL_DUCKDB_LIB)
+	PG_DUCKLAKE_LINK_FLAGS += -Wl,--whole-archive $(DUCKLAKE_EXT_LIB) $(POSTGRES_SCANNER_LINK_LIB) -Wl,--no-whole-archive
+endif
+ifneq ($(ROARING_LIB_DIR),)
+	# The static libpq was built against vcpkg's OpenSSL and zlib; resolve it
+	# against those rather than mixing in the system libraries.
+	PG_DUCKLAKE_LINK_FLAGS += $(ROARING_LIB_DIR)/libssl.a $(ROARING_LIB_DIR)/libcrypto.a $(ROARING_LIB_DIR)/libz.a
 endif
 # -lroaring must come AFTER the whole-archive'd extension archives: GNU ld
 # resolves static archives in a single left-to-right pass.
@@ -110,6 +122,20 @@ $(DUCKLAKE_STAMP): $(DUCKLAKE_PATCHES) $(DUCKLAKE_SUBMODULE_HEAD)
 # Extension .o files and the duckdb build both consume patched ducklake source.
 $(OBJS): $(PGDDB_DIR)/.git/modules/duckdb/HEAD $(DUCKLAKE_STAMP)
 $(FULL_DUCKDB_LIB): $(DUCKLAKE_STAMP)
+
+ifneq ($(ROARING_LIB_DIR),)
+# postgres_scanner pre-linked with the static libpq, so that only the parts of
+# libpgcommon/libpgport that libpq itself needs end up in the extension.
+$(POSTGRES_SCANNER_LINK_LIB): $(POSTGRES_SCANNER_EXT_LIB)
+	$(CC) -r -nostdlib -o $(@:.a=.o) -Wl,--whole-archive $< -Wl,--no-whole-archive \
+		$(ROARING_LIB_DIR)/libpq.a $(ROARING_LIB_DIR)/libpgcommon.a $(ROARING_LIB_DIR)/libpgport.a
+	@if nm -g --defined-only $(@:.a=.o) | grep -qwE 'palloc|pfree'; then \
+		echo "postgres_scanner pulled in PostgreSQL frontend allocators"; exit 1; fi
+	rm -f $@
+	$(AR) cr $@ $(@:.a=.o)
+
+$(shlib): $(POSTGRES_SCANNER_LINK_LIB)
+endif
 
 # Both archives are side effects of the duckdb cmake build; declaring that lets
 # a clean build make duckdb first, and listing them as $(shlib) prereqs relinks

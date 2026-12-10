@@ -108,7 +108,9 @@ $(FULL_DUCKDB_LIB): $(PGDDB_DIR)/.git/modules/duckdb/HEAD $(EXTENSION_CONFIGS)
 		\( -name 'lib*_extension.a' -o -name 'lib*_duckdb.a' \) \
 		$(foreach n,$(EXTENSION_BUNDLE_EXCLUDE),-not -name 'lib$(n)_extension.a' -not -name 'lib$(n)_duckdb.a') \
 		-exec cp {} $(DUCKDB_BUILD_DIR)/bundle/. \;
-	find $(DUCKDB_BUILD_DIR)/vcpkg_installed -name '*.a' -exec cp {} $(DUCKDB_BUILD_DIR)/bundle/. \;
+	find $(DUCKDB_BUILD_DIR)/vcpkg_installed -name '*.a' \
+		$(foreach n,$(VCPKG_BUNDLE_EXCLUDE),-not -name '$(n)') \
+		-exec cp {} $(DUCKDB_BUILD_DIR)/bundle/. \;
 	# Extensions vendored via cmake FetchContent (e.g. nanoarrow's libnanoarrow,
 	# libnanoarrow_ipc, libflatccrt) land under _deps/; bundle their archives too.
 	if [ -d $(DUCKDB_BUILD_DIR)/_deps ]; then \

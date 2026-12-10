@@ -128,7 +128,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: duckdb/build/
-          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('examples/pg_vortex/pg_vortex_extensions.cmake') }}
+          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('Makefile', 'examples/pg_vortex/pg_vortex_extensions.cmake') }}
 
       - name: Build pg_vortex
         run: ERROR_ON_WARNING=1 make examples/pg_vortex/all -j$(nproc)
@@ -174,7 +174,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: duckdb/build/
-          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('pg_duckdb/third_party/pg_duckdb_extensions.cmake') }}
+          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('Makefile', 'pg_duckdb/third_party/pg_duckdb_extensions.cmake') }}
 
       - name: Build pg_duckdb
         run: ERROR_ON_WARNING=1 make pg_duckdb/all -j$(nproc)
@@ -231,7 +231,7 @@ jobs:
         with:
           # same key as coexist-pg_duckdb, so they share the bundle
           path: duckdb/build/
-          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('pg_ducklake/pg_ducklake_extensions.cmake', 'pg_ducklake/vcpkg.json') }}
+          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('Makefile', 'pg_ducklake/pg_ducklake_extensions.cmake', 'pg_ducklake/vcpkg.json') }}
 
       - name: Build pg_ducklake
         run: make pg_ducklake/all -j$(nproc)
@@ -381,7 +381,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: duckdb/build/
-          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('pg_ducklake/pg_ducklake_extensions.cmake', 'pg_ducklake/vcpkg.json') }}
+          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('Makefile', 'pg_ducklake/pg_ducklake_extensions.cmake', 'pg_ducklake/vcpkg.json') }}
 
       - name: Build pg_ducklake
         run: make pg_ducklake/all -j$(nproc)

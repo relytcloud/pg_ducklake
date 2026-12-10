@@ -20,8 +20,7 @@ RUN apt-get update -qq && \
 
 # vcpkg provides CRoaring (DuckLake deletion vectors) and libpq (postgres_scanner),
 # declared in pg_ducklake/vcpkg.json, pinned to the same commit as CI.
-# VCPKG_FORCE_SYSTEM_BINARIES is required on linux/arm64 (harmless on amd64).
-ENV VCPKG_FORCE_SYSTEM_BINARIES=1
+# vcpkg downloads its own cmake and ninja (the image's cmake is too old for it).
 RUN git clone https://github.com/microsoft/vcpkg.git /vcpkg && \
     git -C /vcpkg checkout 9e593bb18ea69cc5095e012465dcd675a822ed0d && \
     /vcpkg/bootstrap-vcpkg.sh -disableMetrics
