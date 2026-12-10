@@ -15,12 +15,15 @@ RUN apt-get update -qq && \
     build-essential libreadline-dev zlib1g-dev flex bison libxml2-dev libxslt-dev \
     libssl-dev libxml2-utils xsltproc pkg-config libc++-dev libc++abi-dev libglib2.0-dev \
     libtinfo6 cmake libstdc++-12-dev liblz4-dev ccache ninja-build git libcurl4-openssl-dev \
-    curl zip unzip && \
+    curl zip unzip clang && \
     rm -rf /var/lib/apt/lists/*
 
 # vcpkg provides CRoaring (DuckLake deletion vectors) and libpq (postgres_scanner),
 # declared in pg_ducklake/vcpkg.json, pinned to the same commit as CI.
 # vcpkg downloads its own cmake and ninja (the image's cmake is too old for it).
+# DuckDB and its extensions build with clang: postgres_scanner does not compile
+# with the image's GCC 12. pg_ducklake itself is still built with GCC, like Postgres.
+ENV DUCKDB_CC=clang DUCKDB_CXX=clang++
 RUN git clone https://github.com/microsoft/vcpkg.git /vcpkg && \
     git -C /vcpkg checkout 9e593bb18ea69cc5095e012465dcd675a822ed0d && \
     /vcpkg/bootstrap-vcpkg.sh -disableMetrics

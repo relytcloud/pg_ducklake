@@ -124,13 +124,15 @@ $(OBJS): $(PGDDB_DIR)/.git/modules/duckdb/HEAD $(DUCKLAKE_STAMP)
 $(FULL_DUCKDB_LIB): $(DUCKLAKE_STAMP)
 
 ifneq ($(ROARING_LIB_DIR),)
-# postgres_scanner pre-linked with the static libpq, so that only the parts of
-# libpgcommon/libpgport that libpq itself needs end up in the extension.
+# postgres_scanner pre-linked with the static libpq, whose symbols (including
+# the frontend palloc/pfree it carries) are then made local to that object.
+LIBPQ_ARCHIVES = $(ROARING_LIB_DIR)/libpq.a $(ROARING_LIB_DIR)/libpgcommon.a $(ROARING_LIB_DIR)/libpgport.a
 $(POSTGRES_SCANNER_LINK_LIB): $(POSTGRES_SCANNER_EXT_LIB)
-	$(CC) -r -nostdlib -o $(@:.a=.o) -Wl,--whole-archive $< -Wl,--no-whole-archive \
-		$(ROARING_LIB_DIR)/libpq.a $(ROARING_LIB_DIR)/libpgcommon.a $(ROARING_LIB_DIR)/libpgport.a
+	$(CC) -r -nostdlib -o $(@:.a=.o) -Wl,--whole-archive $< -Wl,--no-whole-archive $(LIBPQ_ARCHIVES)
+	nm -g --defined-only $(LIBPQ_ARCHIVES) | awk 'NF == 3 {print $$3}' | sort -u > $(@:.a=.syms)
+	objcopy --localize-symbols=$(@:.a=.syms) $(@:.a=.o)
 	@if nm -g --defined-only $(@:.a=.o) | grep -qwE 'palloc|pfree'; then \
-		echo "postgres_scanner pulled in PostgreSQL frontend allocators"; exit 1; fi
+		echo "postgres_scanner exports PostgreSQL frontend allocators"; exit 1; fi
 	rm -f $@
 	$(AR) cr $@ $(@:.a=.o)
 

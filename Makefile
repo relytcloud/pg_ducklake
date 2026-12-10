@@ -41,6 +41,15 @@ endif
 DUCKDB_CMAKE_VARS = -DCXX_EXTRA=-fvisibility=default -DBUILD_SHELL=0 -DBUILD_PYTHON=0 -DBUILD_UNITTESTS=0 -DOVERRIDE_GIT_DESCRIBE=$(DUCKDB_VERSION) $(EXTRA_DUCKDB_CMAKE_VARS)
 DUCKDB_DISABLE_ASSERTIONS ?= 0
 
+# Optional compilers for the DuckDB build only (e.g. clang where the system
+# GCC is too old for a bundled extension).
+ifneq ($(DUCKDB_CC),)
+	DUCKDB_CMAKE_VARS += -DCMAKE_C_COMPILER=$(DUCKDB_CC)
+endif
+ifneq ($(DUCKDB_CXX),)
+	DUCKDB_CMAKE_VARS += -DCMAKE_CXX_COMPILER=$(DUCKDB_CXX)
+endif
+
 # Optional compiler cache (e.g. sccache) for the DuckDB build.
 COMPILER_LAUNCHER ?=
 ifneq ($(COMPILER_LAUNCHER),)
