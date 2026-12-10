@@ -124,7 +124,7 @@ async def test_migrate_1_0_catalog_to_1_1(v10_lake):
         files_before = {t: await active_file_counts(conn, t) for t in TABLES}
 
         # -- migrate ---------------------------------------------------------
-        await conn.execute("ALTER EXTENSION pg_ducklake UPDATE")
+        await conn.execute("ALTER EXTENSION pg_ducklake UPDATE TO '1.1.0'")
 
         assert await extversion(conn) == "1.1.0"
         assert await catalog_version(conn) == "1.1"
@@ -175,7 +175,7 @@ async def test_migrate_1_0_catalog_to_1_1(v10_lake):
 
         # -- a second update is a no-op ---------------------------------------
         v_after = await snapshot_id(conn)
-        await conn.execute("ALTER EXTENSION pg_ducklake UPDATE")
+        await conn.execute("ALTER EXTENSION pg_ducklake UPDATE TO '1.1.0'")
         assert await extversion(conn) == "1.1.0"
         assert await catalog_version(conn) == "1.1"
         assert await snapshot_id(conn) == v_after
