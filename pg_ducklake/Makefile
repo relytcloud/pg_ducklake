@@ -95,6 +95,8 @@ ifneq ($(shell uname -s),Darwin)
 	PG_DUCKLAKE_LINK_FLAGS += -Wl,--exclude-libs,ALL
 # Bind the bundled kernel to this .so, not a copy in another loaded extension.
 	PG_DUCKLAKE_LINK_FLAGS += -Wl,-Bsymbolic
+# Loadable DuckDB extensions export their own classes; another loaded DuckDB must not interpose them.
+	PG_DUCKLAKE_LINK_FLAGS += -Wl,--wrap=dlopen
 endif
 
 SHLIB_LINK += $(PG_DUCKLAKE_LINK_FLAGS)
