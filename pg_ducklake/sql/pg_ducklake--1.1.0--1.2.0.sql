@@ -1,0 +1,1 @@
+-- 1.2.0 has no SQL object changes yet.
