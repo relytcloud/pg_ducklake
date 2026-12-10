@@ -60,6 +60,9 @@ ifeq ($(shell uname -s),Darwin)
 	PG_DUCKLAKE_LINK_FLAGS += -Wl,-force_load,$(POSTGRES_SCANNER_EXT_LIB)
 else
 	PG_DUCKLAKE_LINK_FLAGS += -Wl,--whole-archive $(DUCKLAKE_EXT_LIB) $(POSTGRES_SCANNER_EXT_LIB) -Wl,--no-whole-archive
+	# GNU ld resolves archives in one pass: list the bundle again so the extensions'
+	# own dependencies in it (vcpkg's libpq and what that needs) are found.
+	PG_DUCKLAKE_LINK_FLAGS += $(FULL_DUCKDB_LIB)
 endif
 # -lroaring must come AFTER the whole-archive'd extension archives: GNU ld
 # resolves static archives in a single left-to-right pass.
