@@ -464,10 +464,9 @@ PlanDuckDBQuery(Query *parse, int cursor_options) {
 	foreach_node(TargetEntry, duckdb_tle, duckdb_plan->targetlist) {
 		Expr *expr = (Expr *)list_nth(pg_outputs, i);
 		if (expr == NULL) {
-			Var *var = (Var *)copyObjectImpl(duckdb_tle->expr);
-			var->varno = OUTER_VAR;
-			var->varattno = i + 1;
-			expr = (Expr *)var;
+			Node *duckdb_expr = (Node *)duckdb_tle->expr;
+			expr = (Expr *)makeVar(OUTER_VAR, i + 1, exprType(duckdb_expr), exprTypmod(duckdb_expr),
+			                       exprCollation(duckdb_expr), 0);
 		}
 		tlist = lappend(tlist, makeTargetEntry(expr, i + 1, duckdb_tle->resname, false));
 		i++;
