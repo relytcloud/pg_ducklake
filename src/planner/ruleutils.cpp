@@ -23,6 +23,7 @@ extern "C" {
 #include "catalog/pg_collation.h"
 #include "catalog/pg_type.h"
 #include "commands/tablecmds.h"
+#include "datatype/timestamp.h"
 #include "lib/stringinfo.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
@@ -107,6 +108,9 @@ IsRewrittenLengthCoercion(FuncExpr *expr, int32 typmod) {
 	case BPCHAROID:
 		/* Only an explicit cast truncates; an assignment cast raises an error, which cannot be expressed. */
 		return expr->funcformat == COERCE_EXPLICIT_CAST && typmod >= (int32)VARHDRSZ;
+	case TIMESTAMPOID:
+	case TIMESTAMPTZOID:
+		return typmod >= 0 && typmod <= MAX_TIMESTAMP_PRECISION;
 	default:
 		return false;
 	}
@@ -119,13 +123,21 @@ pgducklake_length_coercion_cast_typmod(FuncExpr *expr, int32 typmod) {
 
 /*
  * DuckDB accepts a cast to varchar(n) or char(n) but ignores the length, where Postgres truncates the string to n
- * characters. So the cast that was just deparsed at cast_start is replaced by an expression that does the same:
+ * characters. It rounds a timestamp(p) to 0, 3 or 6 fractional digits only and accepts no precision for
+ * timestamptz, where Postgres rounds to p digits. So the cast that was just deparsed at cast_start is replaced by
+ * an expression that does the same:
  *
- * s::varchar(2)  ->  left((s)::character varying, 2)
- * s::char(2)     ->  rtrim(left((s)::bpchar, 2), ' ')
+ * s::varchar(2)     ->  left((s)::character varying, 2)
+ * s::char(2)        ->  rtrim(left((s)::bpchar, 2), ' ')
+ * t::timestamp(2)   ->  (CASE WHEN isfinite(T) THEN make_timestamp(round(epoch_us(T) - E, -4) + E) ELSE T END)
+ *                       where T is (t)::timestamp without time zone and E is 946684800000000
+ * t::timestamptz(2) ->  the same with make_timestamptz
  *
  * A char(n) is stripped of its trailing spaces like the char(n) values DuckDB reads from a Postgres table; a result
  * column of that type is padded again when it gets back to Postgres.
+ *
+ * Postgres rounds a timestamp half away from its epoch 2000-01-01 (AdjustTimestampForTypmod), so that epoch (E, in
+ * microseconds since 1970) is subtracted before round() and added back.
  */
 void
 pgducklake_apply_length_coercion(StringInfo buf, int cast_start, FuncExpr *expr, int32 typmod) {
@@ -144,6 +156,23 @@ pgducklake_apply_length_coercion(StringInfo buf, int cast_start, FuncExpr *expr,
 	case BPCHAROID:
 		appendStringInfo(buf, "rtrim(left(%s, %d), ' ')", cast, typmod - (int32)VARHDRSZ);
 		break;
+	case TIMESTAMPOID:
+	case TIMESTAMPTZOID: {
+		/* A timestamp has no more than microseconds. */
+		if (typmod == MAX_TIMESTAMP_PRECISION) {
+			appendStringInfoString(buf, cast);
+			break;
+		}
+
+		const char *make_timestamp = expr->funcresulttype == TIMESTAMPOID ? "make_timestamp" : "make_timestamptz";
+		int64 postgres_epoch = (int64)(POSTGRES_EPOCH_JDATE - UNIX_EPOCH_JDATE) * USECS_PER_DAY;
+		appendStringInfo(buf,
+		                 "(CASE WHEN isfinite(%s) THEN %s(round(epoch_us(%s) - " INT64_FORMAT ", %d) + " INT64_FORMAT
+		                 ") ELSE %s END)",
+		                 cast, make_timestamp, cast, postgres_epoch, typmod - MAX_TIMESTAMP_PRECISION, postgres_epoch,
+		                 cast);
+		break;
+	}
 	default:
 		break;
 	}
