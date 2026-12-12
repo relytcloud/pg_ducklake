@@ -99,6 +99,58 @@ NumericConstTypeName(const char *value) {
 	return psprintf("decimal(%zu,%zu)", width, scale);
 }
 
+/* Whether pgducklake_apply_length_coercion deparses this length coercion as another expression than the cast. */
+static bool
+IsRewrittenLengthCoercion(FuncExpr *expr, int32 typmod) {
+	switch (expr->funcresulttype) {
+	case VARCHAROID:
+	case BPCHAROID:
+		/* Only an explicit cast truncates; an assignment cast raises an error, which cannot be expressed. */
+		return expr->funcformat == COERCE_EXPLICIT_CAST && typmod >= (int32)VARHDRSZ;
+	default:
+		return false;
+	}
+}
+
+int32
+pgducklake_length_coercion_cast_typmod(FuncExpr *expr, int32 typmod) {
+	return IsRewrittenLengthCoercion(expr, typmod) ? -1 : typmod;
+}
+
+/*
+ * DuckDB accepts a cast to varchar(n) or char(n) but ignores the length, where Postgres truncates the string to n
+ * characters. So the cast that was just deparsed at cast_start is replaced by an expression that does the same:
+ *
+ * s::varchar(2)  ->  left((s)::character varying, 2)
+ * s::char(2)     ->  rtrim(left((s)::bpchar, 2), ' ')
+ *
+ * A char(n) is stripped of its trailing spaces like the char(n) values DuckDB reads from a Postgres table; a result
+ * column of that type is padded again when it gets back to Postgres.
+ */
+void
+pgducklake_apply_length_coercion(StringInfo buf, int cast_start, FuncExpr *expr, int32 typmod) {
+	if (!IsRewrittenLengthCoercion(expr, typmod)) {
+		return;
+	}
+
+	char *cast = pstrdup(buf->data + cast_start);
+	buf->len = cast_start;
+	buf->data[buf->len] = '\0';
+
+	switch (expr->funcresulttype) {
+	case VARCHAROID:
+		appendStringInfo(buf, "left(%s, %d)", cast, typmod - (int32)VARHDRSZ);
+		break;
+	case BPCHAROID:
+		appendStringInfo(buf, "rtrim(left(%s, %d), ' ')", cast, typmod - (int32)VARHDRSZ);
+		break;
+	default:
+		break;
+	}
+
+	pfree(cast);
+}
+
 const char *
 pgducklake_const_type_name(Const *constval, const char *extval) {
 	// DuckDB reads plain "numeric" as DECIMAL(18,3), which rounds or overflows the constant.

@@ -12,6 +12,7 @@ extern "C" {
 /* Forward decls only; includers pull the full PG node definitions themselves. */
 struct Var;
 struct Const;
+struct FuncExpr;
 struct Query;
 struct RangeTblFunction;
 struct SubscriptingRef;
@@ -35,6 +36,11 @@ bool pgducklake_func_returns_duckdb_row(RangeTblFunction *rtfunc);
 int pgducklake_show_type(Const *constval, int original_showtype);
 // Name of the type get_const_expr casts a constant to; extval is the constant's output-function text.
 const char *pgducklake_const_type_name(Const *constval, const char *extval);
+
+// A length coercion DuckDB does not do like Postgres is deparsed as a cast without typmod (first function), which
+// the second then replaces, from cast_start in buf, by an expression that applies the typmod.
+int32 pgducklake_length_coercion_cast_typmod(FuncExpr *expr, int32 typmod);
+void pgducklake_apply_length_coercion(StringInfo buf, int cast_start, FuncExpr *expr, int32 typmod);
 
 // Override for Const literals whose PG text form DuckDB misreads (e.g. bytea);
 // writes to buf and returns true if handled, else deparser uses simple_quote_literal.

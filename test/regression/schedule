@@ -80,6 +80,7 @@ test: array_params
 test: prepare
 test: integer_division
 test: result_types
+test: string_length_cast
 
 test: ducklake/add_files/add_file_epoch_partitioned
 test: ducklake/add_files/add_file_repeated_bucket
