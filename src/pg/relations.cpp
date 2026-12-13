@@ -7,6 +7,7 @@ extern "C" {
 #include "postgres.h"
 #include "access/relation.h"   // relation_open and relation_close
 #include "optimizer/plancat.h" // estimate_rel_size
+#include "utils/pg_locale.h"
 #include "utils/rel.h"
 #include "utils/resowner.h"    // CurrentResourceOwner and TopTransactionResourceOwner
 #include "executor/tuptable.h" // TupIsNull
@@ -80,6 +81,30 @@ SetTableInfo(duckdb::CreateTableInfo &info, Relation rel) {
 		pd_log(DEBUG2, "(DuckDB/SetTableInfo) Column name: '%s', Type: %s", col_name.c_str(),
 		       duck_type.ToString().c_str());
 	}
+}
+
+static bool
+CollationIsByteOrdered(Oid collation_id) {
+#if PG_VERSION_NUM >= 180000
+	return pg_newlocale_from_collation(collation_id)->collate_is_c;
+#else
+	return lc_collate_is_c(collation_id);
+#endif
+}
+
+std::string
+ByteOrderedColumns(Relation rel) {
+	std::string result;
+	TupleDesc tupdesc = RelationGetDescr(rel);
+	for (int i = 0; i < tupdesc->natts; ++i) {
+		Form_pg_attribute attr = TupleDescAttr(tupdesc, i);
+		if (attr->attisdropped)
+			continue;
+		bool byte_ordered =
+		    !OidIsValid(attr->attcollation) || PostgresFunctionGuard(CollationIsByteOrdered, attr->attcollation);
+		result += byte_ordered ? '1' : '0';
+	}
+	return result;
 }
 
 } // namespace pgducklake
