@@ -24,6 +24,7 @@ test: insert_postgres_table
 test: toast_scan
 test: insert_select_duckdb_row
 test: ctas
+test: matview_select_into
 test: gucs
 test: guc_reserved_prefix
 test: default_table_path

@@ -903,6 +903,21 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 			Node *ctas_query_copy = NULL;
 			if (is_ctas) {
 				CreateTableAsStmt *cstmt = castNode(CreateTableAsStmt, parsetree);
+				/* Only CREATE TABLE [AS] fires the event trigger that creates and fills the table in DuckDB. */
+				if (cstmt->into->viewQuery != NULL) {
+					ereport(ERROR,
+					        (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					         errmsg("materialized views are not supported with the ducklake access method"),
+					         cstmt->into->accessMethod
+					             ? 0
+					             : errhint("default_table_access_method is set to ducklake, use CREATE MATERIALIZED "
+					                       "VIEW ... USING heap to store the materialized view in Postgres.")));
+				}
+				if (cstmt->is_select_into) {
+					ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					                errmsg("SELECT ... INTO is not supported for DuckLake tables"),
+					                errhint("Use CREATE TABLE ... AS SELECT instead.")));
+				}
 				if (!IsA(cstmt->query, Query))
 					elog(ERROR, "expected analyzed Query in DuckLake CTAS");
 				preserved_ctas_query = castNode(Query, cstmt->query);
