@@ -136,6 +136,23 @@ ORDER BY it.schema_version DESC LIMIT 1 \gset
 SELECT id, values FROM ducklake.:nested_inl WHERE id = 1000;
 DROP TABLE copy_nested;
 
+-- NOT NULL is enforced per row; a violation aborts the whole COPY.
+CREATE TABLE copy_not_null (id bigint NOT NULL, name text) USING ducklake;
+SELECT count(*) FROM ducklake.ensure_inlined_data_table('copy_not_null'::regclass);
+COPY copy_not_null FROM STDIN WITH (FORMAT csv);
+1,alice
+2,
+\.
+COPY copy_not_null FROM STDIN WITH (FORMAT csv);
+3,carol
+,dave
+\.
+COPY copy_not_null (name) FROM STDIN WITH (FORMAT csv);
+erin
+\.
+SELECT * FROM copy_not_null ORDER BY id;
+DROP TABLE copy_not_null;
+
 CALL ducklake.set_option('data_inlining_row_limit', 0);
 
 -- Note: error case (COPY FROM STDIN without inlined data table) is not
