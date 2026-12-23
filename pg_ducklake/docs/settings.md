@@ -19,6 +19,7 @@ Use `SELECT * FROM ducklake.options()` to list all DuckLake catalog options and 
 | [`ducklake.maintenance_enabled`](#ducklakemaintenance_enabled) | `true` | Reload (`SIGHUP`) |
 | [`ducklake.maintenance_expire_snapshots`](#ducklakemaintenance_expire_snapshots) | `true` | Reload (`SIGHUP`) |
 | [`ducklake.maintenance_flush_inlined_data`](#ducklakemaintenance_flush_inlined_data) | `true` | Reload (`SIGHUP`) |
+| [`ducklake.maintenance_flush_volatile_buffer`](#ducklakemaintenance_flush_volatile_buffer) | `true` | Reload (`SIGHUP`) |
 | [`ducklake.maintenance_max_workers`](#ducklakemaintenance_max_workers) | `3` | Requires restart |
 | [`ducklake.maintenance_naptime`](#ducklakemaintenance_naptime) | `60` | Reload (`SIGHUP`) |
 | [`ducklake.native_writer_max_retry_count`](#ducklakenative_writer_retry_settings) | `10` | Per-session |
@@ -103,6 +104,13 @@ Maximum number of concurrent maintenance workers across all databases.
 ### `ducklake.maintenance_flush_inlined_data`
 
 Flush inlined data to Parquet files during background maintenance. Disable to skip this step if inlined data should remain in the metadata catalog.
+
+- **Default**: `true`
+- **Access**: Reload (`SIGHUP`)
+
+### `ducklake.maintenance_flush_volatile_buffer`
+
+Flush the volatile buffer of every table created `WITH (ducklake.volatile_buffer = true)` during background maintenance, before inlined data is flushed. Disable to flush only with `CALL ducklake.flush_volatile_buffer()`.
 
 - **Default**: `true`
 - **Access**: Reload (`SIGHUP`)

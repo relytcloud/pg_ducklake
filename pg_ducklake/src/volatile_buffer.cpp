@@ -17,6 +17,8 @@
 extern "C" {
 #include "postgres.h"
 
+#include "access/genam.h"
+#include "access/htup_details.h"
 #include "access/table.h"
 #include "access/xact.h"
 #include "catalog/dependency.h"
@@ -44,6 +46,8 @@ extern "C" {
 #include "utils/acl.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
+#include "utils/fmgroids.h"
+#include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
@@ -92,41 +96,46 @@ SpiExec(const std::string &query, int expected) {
 		elog(ERROR, "SPI_exec failed: %s: %s", SPI_result_code_string(ret), query.c_str());
 }
 
-/* Snapshot id of the last flush as seen by the active snapshot, or -1. */
-int64
-ReadFlushedSnapshot(Oid relid) {
-	Oid registry = get_relname_relid(kRegistry, DucklakeNamespaceOid());
-	if (!OidIsValid(registry))
-		return -1;
+struct BufferState {
+	int64 generation;
+	int64 flushed_snapshot; /* DuckLake snapshot of the last flush, or -1 */
+};
 
-	bool pushed = !ActiveSnapshotSet();
-	if (pushed)
-		PushActiveSnapshot(GetTransactionSnapshot());
+/*
+ * Reads the latest committed state rather than the transaction snapshot's: a
+ * flush truncates the generation it drained, which older snapshots also see.
+ * Stable while the caller holds any lock on the table.
+ */
+BufferState
+ReadBufferState(Oid relid) {
+	Relation registry = table_open(get_relname_relid(kRegistry, DucklakeNamespaceOid()), AccessShareLock);
+	Snapshot snapshot = RegisterSnapshot(GetLatestSnapshot());
+	ScanKeyData key;
+	ScanKeyInit(&key, 1, BTEqualStrategyNumber, F_OIDEQ, ObjectIdGetDatum(relid));
+	SysScanDesc scan = systable_beginscan(registry, InvalidOid, false, snapshot, 1, &key);
+	HeapTuple tuple = systable_getnext(scan);
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "volatile buffer of relation %u is not registered", relid);
+	bool isnull;
+	TupleDesc desc = RelationGetDescr(registry);
+	BufferState state = {DatumGetInt64(heap_getattr(tuple, 2, desc, &isnull)),
+	                     DatumGetInt64(heap_getattr(tuple, 3, desc, &isnull))};
+	systable_endscan(scan);
+	UnregisterSnapshot(snapshot);
+	table_close(registry, AccessShareLock);
+	return state;
+}
 
-	SPI_connect();
-	Oid argtypes[1] = {OIDOID};
-	Datum args[1] = {ObjectIdGetDatum(relid)};
-	int ret = SPI_execute_with_args("SELECT flushed_snapshot FROM ducklake.volatile_buffer WHERE relid = $1", 1,
-	                                argtypes, args, NULL, true, 1);
-	if (ret != SPI_OK_SELECT)
-		elog(ERROR, "SPI_execute failed: %s", SPI_result_code_string(ret));
-	int64 flushed = -1;
-	if (SPI_processed > 0) {
-		bool isnull;
-		flushed = DatumGetInt64(SPI_getbinval(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1, &isnull));
-	}
-	SPI_finish();
-
-	if (pushed)
-		PopActiveSnapshot();
-	return flushed;
+int
+ActiveSlot(Oid relid) {
+	return ReadBufferState(relid).generation % 2;
 }
 
 /*
- * A flush moves rows from the buffer into data files in one PostgreSQL
- * transaction, so a reader must pair the buffer it sees with a DuckLake snapshot
- * at least as new as the last flush it sees. Inside a transaction block the
- * DuckLake snapshot is pinned by the first statement and can be older.
+ * A flush moves rows from the buffer into DuckLake, so a reader must pair the
+ * buffer with a DuckLake snapshot at least as new as the last flush. Inside a
+ * transaction block the DuckLake snapshot is pinned by the first statement and
+ * can be older.
  */
 void
 CheckSnapshotCoversFlush_Cpp(Oid relid) {
@@ -136,10 +145,7 @@ CheckSnapshotCoversFlush_Cpp(Oid relid) {
 	if (!connection || !connection->context->transaction.HasActiveTransaction())
 		return;
 
-	int64 flushed = ReadFlushedSnapshot(relid);
-	if (flushed < 0)
-		return;
-
+	int64 flushed = ReadBufferState(relid).flushed_snapshot;
 	auto &context = *connection->context;
 	auto &catalog = duckdb::Catalog::GetCatalog(context, PGDUCKLAKE_DUCKDB_CATALOG);
 	auto snapshot = duckdb::DuckLakeTransaction::Get(context, catalog).GetSnapshot();
@@ -164,7 +170,7 @@ IsUserColumnName(Relation rel, const char *name) {
 
 /*
  * pgddb_query_relation_hook: a table with a volatile buffer reads as its data
- * files minus tombstoned rows, plus the buffered rows.
+ * files minus tombstoned rows, plus the buffered rows of both generations.
  */
 char *
 VolatileQueryRelation(Oid relid) {
@@ -201,11 +207,20 @@ VolatileQueryRelation(Oid relid) {
 	initStringInfo(&buf);
 	appendStringInfo(&buf, "(SELECT %srowid AS ctid, NULL::BIGINT AS tableoid%s FROM %s", columns.data, file_extra.data,
 	                 pgddb_relation_name(relid));
-	if (!HasNoBlocks(buffer.delete_relid))
-		appendStringInfo(&buf, " WHERE rowid NOT IN (SELECT row_id FROM %s)", pgddb_relation_name(buffer.delete_relid));
-	if (!HasNoBlocks(buffer.data_relid))
-		appendStringInfo(&buf, " UNION ALL SELECT %sNULL, %s%s FROM %s", columns.data, kVidColumn, buffer_extra.data,
-		                 pgddb_relation_name(buffer.data_relid));
+	const char *separator = " WHERE rowid NOT IN (";
+	for (Oid delete_relid : buffer.delete_relid) {
+		if (HasNoBlocks(delete_relid))
+			continue;
+		appendStringInfo(&buf, "%sSELECT row_id FROM %s", separator, pgddb_relation_name(delete_relid));
+		separator = " UNION ALL ";
+	}
+	if (separator[1] == 'U')
+		appendStringInfoChar(&buf, ')');
+	for (Oid data_relid : buffer.data_relid) {
+		if (!HasNoBlocks(data_relid))
+			appendStringInfo(&buf, " UNION ALL SELECT %sNULL, %s%s FROM %s", columns.data, kVidColumn,
+			                 buffer_extra.data, pgddb_relation_name(data_relid));
+	}
 	appendStringInfoChar(&buf, ')');
 	return buf.data;
 }
@@ -215,8 +230,8 @@ VolatileQueryRelation(Oid relid) {
 struct VolatileDeleteState {
 	CustomScanState css;
 	Oid relid;
-	/* PostgreSQL DELETE on the buffer, or NULL when DuckDB also finds the buffered victims. */
-	PlannedStmt *buffer_delete;
+	/* PostgreSQL DELETEs on both buffer generations, or NIL when DuckDB also finds the buffered victims. */
+	List *buffer_deletes;
 	bool finished;
 };
 
@@ -254,7 +269,7 @@ VolatileDelete_CreateCustomScanState(CustomScan *cscan) {
 	NodeSetTag(state, T_CustomScanState);
 	state->css.methods = &volatile_delete_exec_methods;
 	state->relid = (Oid)intVal((Node *)linitial(cscan->custom_private));
-	state->buffer_delete = (PlannedStmt *)lsecond(cscan->custom_private);
+	state->buffer_deletes = (List *)lsecond(cscan->custom_private);
 	return (Node *)state;
 }
 
@@ -307,13 +322,17 @@ VolatileDelete_ExecCustomScan(CustomScanState *node) {
 	if (!GetVolatileBuffer(state->relid, &buffer))
 		elog(ERROR, "volatile buffer of relation %u disappeared", state->relid);
 
+	/* A cached plan reaches here without the planner's locks. */
+	LockRelationOid(state->relid, RowExclusiveLock);
+	for (Oid data_relid : buffer.data_relid)
+		LockRelationOid(data_relid, RowExclusiveLock);
+
 	uint64 processed = 0;
-	if (state->buffer_delete) {
-		/* A cached plan reaches here without the planner's lock. */
-		LockRelationOid(buffer.data_relid, RowExclusiveLock);
+	ListCell *lc;
+	foreach (lc, state->buffer_deletes) {
 		EState *estate = node->ss.ps.state;
-		QueryDesc *desc = CreateQueryDesc(state->buffer_delete, "", GetActiveSnapshot(), InvalidSnapshot, None_Receiver,
-		                                  estate->es_param_list_info, estate->es_queryEnv, 0);
+		QueryDesc *desc = CreateQueryDesc((PlannedStmt *)lfirst(lc), "", GetActiveSnapshot(), InvalidSnapshot,
+		                                  None_Receiver, estate->es_param_list_info, estate->es_queryEnv, 0);
 		ExecutorStart(desc, 0);
 #if PG_VERSION_NUM >= 180000
 		ExecutorRun(desc, ForwardScanDirection, 0);
@@ -328,13 +347,16 @@ VolatileDelete_ExecCustomScan(CustomScanState *node) {
 
 	SPI_connect();
 	/* A join can return a victim more than once, and a concurrent DELETE may have tombstoned it first. */
-	processed += SpiExecWithIds("INSERT INTO " + QualifiedBufferName(buffer.delete_relid) +
+	processed += SpiExecWithIds("INSERT INTO " + QualifiedBufferName(buffer.delete_relid[ActiveSlot(state->relid)]) +
 	                                " SELECT DISTINCT unnest($1) ON CONFLICT DO NOTHING",
 	                            makeArrayResult(file_rows, CurrentMemoryContext), SPI_OK_INSERT);
-	if (!state->buffer_delete)
-		processed += SpiExecWithIds("DELETE FROM " + QualifiedBufferName(buffer.data_relid) + " WHERE " + kVidColumn +
-		                                " = ANY($1)",
-		                            makeArrayResult(buffer_rows, CurrentMemoryContext), SPI_OK_DELETE);
+	if (state->buffer_deletes == NIL) {
+		Datum vids = makeArrayResult(buffer_rows, CurrentMemoryContext);
+		for (Oid data_relid : buffer.data_relid)
+			processed +=
+			    SpiExecWithIds("DELETE FROM " + QualifiedBufferName(data_relid) + " WHERE " + kVidColumn + " = ANY($1)",
+			                   vids, SPI_OK_DELETE);
+	}
 	SPI_finish();
 
 	node->ss.ps.state->es_processed = processed;
@@ -352,7 +374,7 @@ VolatileDelete_ReScanCustomScan(CustomScanState * /*node*/) {
 
 void
 VolatileDelete_ExplainCustomScan(CustomScanState *node, List * /*ancestors*/, ExplainState *es) {
-	bool split = ((VolatileDeleteState *)node)->buffer_delete != NULL;
+	bool split = ((VolatileDeleteState *)node)->buffer_deletes != NIL;
 	ExplainPropertyText("Buffered Rows", split ? "deleted by PostgreSQL" : "found by DuckDB", es);
 }
 
@@ -375,7 +397,7 @@ PlanBufferDelete(Query *parse, const char *query_string, int cursor_options, Par
 }
 
 PlannedStmt *
-PlanVolatileDelete(Query *parse, int cursor_options, int target_rti, Oid relid, PlannedStmt *buffer_delete) {
+PlanVolatileDelete(Query *parse, int cursor_options, int target_rti, Oid relid, List *buffer_deletes) {
 	if (parse->returningList != NIL)
 		ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 		                errmsg("DELETE ... RETURNING is not supported on a table with a volatile buffer")));
@@ -407,7 +429,7 @@ PlanVolatileDelete(Query *parse, int cursor_options, int target_rti, Oid relid, 
 	                               makeTargetEntry((Expr *)buffer_row, 2, pstrdup("buffer_row"), false));
 
 	/* Buffered rows have no file row id, so this leaves DuckDB only the data files to scan. */
-	if (buffer_delete) {
+	if (buffer_deletes != NIL) {
 		NullTest *in_file = makeNode(NullTest);
 		in_file->arg = (Expr *)copyObjectImpl(file_row);
 		in_file->nulltesttype = IS_NOT_NULL;
@@ -417,7 +439,9 @@ PlanVolatileDelete(Query *parse, int cursor_options, int target_rti, Oid relid, 
 	}
 
 	PlannedStmt *stmt = pgddb::PlanNode(parse, cursor_options, /*throw_error=*/true);
-	if (buffer_delete) {
+	ListCell *delete_cell;
+	foreach (delete_cell, buffer_deletes) {
+		PlannedStmt *buffer_delete = (PlannedStmt *)lfirst(delete_cell);
 		stmt->relationOids = list_concat(stmt->relationOids, buffer_delete->relationOids);
 		stmt->invalItems = list_concat(stmt->invalItems, buffer_delete->invalItems);
 	}
@@ -425,7 +449,7 @@ PlanVolatileDelete(Query *parse, int cursor_options, int target_rti, Oid relid, 
 	CustomScan *cscan = makeNode(CustomScan);
 	cscan->methods = &volatile_delete_scan_methods;
 	cscan->custom_plans = list_make1(stmt->planTree);
-	cscan->custom_private = list_make2(makeInteger((int)relid), buffer_delete);
+	cscan->custom_private = list_make2(makeInteger((int)relid), buffer_deletes);
 
 	stmt->commandType = CMD_DELETE;
 	stmt->planTree = (Plan *)cscan;
@@ -440,26 +464,35 @@ GetVolatileBuffer(Oid relid, VolatileBuffer *buffer) {
 	if (!OidIsValid(nsp))
 		return false;
 
-	char name[NAMEDATALEN];
-	snprintf(name, sizeof(name), "volatile_data_%u", relid);
-	buffer->data_relid = get_relname_relid(name, nsp);
-	if (!OidIsValid(buffer->data_relid))
-		return false;
-	snprintf(name, sizeof(name), "volatile_delete_%u", relid);
-	buffer->delete_relid = get_relname_relid(name, nsp);
-	return OidIsValid(buffer->delete_relid);
+	for (int slot = 0; slot < 2; slot++) {
+		char name[NAMEDATALEN];
+		snprintf(name, sizeof(name), "volatile_data_%u_%d", relid, slot);
+		buffer->data_relid[slot] = get_relname_relid(name, nsp);
+		snprintf(name, sizeof(name), "volatile_delete_%u_%d", relid, slot);
+		buffer->delete_relid[slot] = get_relname_relid(name, nsp);
+		if (!OidIsValid(buffer->data_relid[slot]) || !OidIsValid(buffer->delete_relid[slot]))
+			return false;
+	}
+	return true;
 }
 
 void
 CreateVolatileBuffer(Oid relid) {
 	std::string table_name =
 	    quote_qualified_identifier(get_namespace_name(get_rel_namespace(relid)), get_rel_name(relid));
-	std::string data_name = "ducklake.volatile_data_" + std::to_string(relid);
-	std::string delete_name = "ducklake.volatile_delete_" + std::to_string(relid);
+	std::string suffix = std::to_string(relid);
+	std::string data_names[] = {"ducklake.volatile_data_" + suffix + "_0", "ducklake.volatile_data_" + suffix + "_1"};
+	std::string delete_names[] = {"ducklake.volatile_delete_" + suffix + "_0",
+	                              "ducklake.volatile_delete_" + suffix + "_1"};
 
-	SpiExec("CREATE TABLE " + data_name + " (LIKE " + table_name + ", " + kVidColumn + " bigserial) USING heap",
+	SpiExec("CREATE TABLE " + data_names[0] + " (LIKE " + table_name + ", " + kVidColumn + " bigserial) USING heap",
 	        SPI_OK_UTILITY);
-	SpiExec("CREATE TABLE " + delete_name + " (row_id bigint PRIMARY KEY) USING heap", SPI_OK_UTILITY);
+	/* Both generations draw row ids from one sequence, so an id names a row in either. */
+	SpiExec("CREATE TABLE " + data_names[1] + " (LIKE " + data_names[0] + " INCLUDING DEFAULTS) USING heap",
+	        SPI_OK_UTILITY);
+	for (auto &name : delete_names)
+		SpiExec("CREATE TABLE " + name + " (row_id bigint PRIMARY KEY) USING heap", SPI_OK_UTILITY);
+	SpiExec("INSERT INTO ducklake.volatile_buffer (relid) VALUES (" + suffix + ")", SPI_OK_INSERT);
 
 	std::string roles;
 	for (const char *role : {superuser_role, writer_role, reader_role}) {
@@ -467,15 +500,18 @@ CreateVolatileBuffer(Oid relid) {
 			roles += std::string(roles.empty() ? "" : ", ") + quote_identifier(role);
 	}
 	if (!roles.empty()) {
-		SpiExec("GRANT ALL ON " + data_name + ", " + delete_name + " TO " + roles, SPI_OK_UTILITY);
-		SpiExec("GRANT ALL ON SEQUENCE " + data_name + "_" + kVidColumn + "_seq TO " + roles, SPI_OK_UTILITY);
+		SpiExec("GRANT ALL ON " + data_names[0] + ", " + data_names[1] + ", " + delete_names[0] + ", " +
+		            delete_names[1] + " TO " + roles,
+		        SPI_OK_UTILITY);
+		SpiExec("GRANT ALL ON SEQUENCE " + data_names[0] + "_" + kVidColumn + "_seq TO " + roles, SPI_OK_UTILITY);
 	}
 
 	VolatileBuffer buffer;
 	if (!GetVolatileBuffer(relid, &buffer))
 		elog(ERROR, "could not create volatile buffer for relation %u", relid);
 	ObjectAddress table = {RelationRelationId, relid, 0};
-	for (Oid buffer_relid : {buffer.data_relid, buffer.delete_relid}) {
+	for (Oid buffer_relid :
+	     {buffer.data_relid[0], buffer.data_relid[1], buffer.delete_relid[0], buffer.delete_relid[1]}) {
 		ObjectAddress buffer_table = {RelationRelationId, buffer_relid, 0};
 		recordDependencyOn(&buffer_table, &table, DEPENDENCY_INTERNAL);
 	}
@@ -488,7 +524,8 @@ TruncateVolatileBuffer(Oid relid) {
 	if (!GetVolatileBuffer(relid, &buffer))
 		return;
 	SPI_connect();
-	SpiExec("TRUNCATE " + QualifiedBufferName(buffer.data_relid) + ", " + QualifiedBufferName(buffer.delete_relid),
+	SpiExec("TRUNCATE " + QualifiedBufferName(buffer.data_relid[0]) + ", " + QualifiedBufferName(buffer.data_relid[1]) +
+	            ", " + QualifiedBufferName(buffer.delete_relid[0]) + ", " + QualifiedBufferName(buffer.delete_relid[1]),
 	        SPI_OK_UTILITY);
 	SPI_finish();
 }
@@ -528,11 +565,12 @@ RewriteVolatileInsert(Query *parse) {
 		                errmsg("ON CONFLICT is not supported on a table with a volatile buffer")));
 
 	/* The buffer has the table's columns in the same positions, so only the relation changes. */
-	Relation buffer_rel = table_open(buffer.data_relid, RowExclusiveLock);
+	Oid data_relid = buffer.data_relid[ActiveSlot(relid)];
+	Relation buffer_rel = table_open(data_relid, RowExclusiveLock);
 #if PG_VERSION_NUM >= 160000
-	getRTEPermissionInfo(parse->rteperminfos, rte)->relid = buffer.data_relid;
+	getRTEPermissionInfo(parse->rteperminfos, rte)->relid = data_relid;
 #endif
-	rte->relid = buffer.data_relid;
+	rte->relid = data_relid;
 
 	AttrNumber vid_attno = RelationGetNumberOfAttributes(buffer_rel);
 	Node *vid_default = build_column_default(buffer_rel, vid_attno);
@@ -562,12 +600,15 @@ PlanVolatileDml(Query *parse, const char *query_string, int cursor_options, Para
 		                errmsg("UPDATE and MERGE are not supported on a table with a volatile buffer")));
 
 	/* A DELETE that reads only its target is split: PostgreSQL deletes buffered rows, DuckDB scans the files. */
-	PlannedStmt *buffer_delete = NULL;
+	List *buffer_deletes = NIL;
 	if (postgres_can_evaluate && list_length(parse->rtable) == 1 && !parse->hasSubLinks && parse->cteList == NIL &&
-	    parse->returningList == NIL)
-		buffer_delete = PlanBufferDelete(parse, query_string, cursor_options, bound_params, buffer.data_relid);
+	    parse->returningList == NIL) {
+		for (Oid data_relid : buffer.data_relid)
+			buffer_deletes = lappend(buffer_deletes,
+			                         PlanBufferDelete(parse, query_string, cursor_options, bound_params, data_relid));
+	}
 
-	return PlanVolatileDelete(parse, cursor_options, parse->resultRelation, rte->relid, buffer_delete);
+	return PlanVolatileDelete(parse, cursor_options, parse->resultRelation, rte->relid, buffer_deletes);
 }
 
 bool
@@ -598,7 +639,8 @@ RewriteVolatileCopyFrom(CopyStmt *stmt) {
 	}
 	table_close(rel, NoLock);
 
-	stmt->relation = makeRangeVar(pstrdup(PGDUCKLAKE_PG_SCHEMA), get_rel_name(buffer.data_relid), -1);
+	stmt->relation =
+	    makeRangeVar(pstrdup(PGDUCKLAKE_PG_SCHEMA), get_rel_name(buffer.data_relid[ActiveSlot(relid)]), -1);
 	return true;
 }
 
@@ -608,53 +650,165 @@ InitVolatileBuffer() {
 	Register_pgddb_query_relation(VolatileQueryRelation);
 }
 
-} // namespace pgducklake
-
 namespace {
 
-/* Whether the table already overrides data_inlining_row_limit to 0. */
-bool
-InliningIsDisabled(const char *schema_name, const char *table_name) {
-	Oid argtypes[2] = {TEXTOID, TEXTOID};
-	Datum args[2] = {CStringGetTextDatum(schema_name), CStringGetTextDatum(table_name)};
-	int ret = SPI_execute_with_args(R"(
-		SELECT 1
-		FROM ducklake.ducklake_metadata m
-		JOIN ducklake.ducklake_table t ON m.scope_id = t.table_id
-		JOIN ducklake.ducklake_schema s ON t.schema_id = s.schema_id
-		WHERE m.key = 'data_inlining_row_limit' AND m.scope = 'table' AND m.value = '0'
-		  AND s.schema_name = $1 AND t.table_name = $2
-		  AND t.end_snapshot IS NULL AND s.end_snapshot IS NULL
-		)",
-	                                2, argtypes, args, NULL, false, 1);
+/* Count under the active snapshot, the one DuckDB's heap scans also use. */
+int64
+CountRows(Oid relid) {
+	std::string query = "SELECT count(*) FROM " + QualifiedBufferName(relid);
+	int ret = SPI_execute(query.c_str(), true, 1);
 	if (ret != SPI_OK_SELECT)
-		elog(ERROR, "SPI_execute failed: %s", SPI_result_code_string(ret));
+		elog(ERROR, "SPI_execute failed: %s: %s", SPI_result_code_string(ret), query.c_str());
+	bool isnull;
+	return DatumGetInt64(SPI_getbinval(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1, &isnull));
+}
+
+bool
+HasRows(Oid relid) {
+	std::string query = "SELECT 1 FROM " + QualifiedBufferName(relid) + " LIMIT 1";
+	int ret = SPI_execute(query.c_str(), true, 1);
+	if (ret != SPI_OK_SELECT)
+		elog(ERROR, "SPI_execute failed: %s: %s", SPI_result_code_string(ret), query.c_str());
 	return SPI_processed > 0;
 }
 
 bool
-SpiExists(const std::string &query) {
-	int ret = SPI_exec(query.c_str(), 1);
-	if (ret != SPI_OK_SELECT)
-		elog(ERROR, "SPI_exec failed: %s: %s", SPI_result_code_string(ret), query.c_str());
-	return SPI_processed > 0;
+RotateVolatileBuffer_Cpp(Oid relid) {
+	/* Wait out a running drain first: a queued exclusive lock request would block writers meanwhile. */
+	LockRelationOid(relid, ShareUpdateExclusiveLock);
+	LockRelationOid(relid, AccessExclusiveLock);
+	VolatileBuffer buffer;
+	if (!GetVolatileBuffer(relid, &buffer))
+		return false;
+	/* Cached INSERT plans lock only the buffer table they write. */
+	for (Oid buffer_relid :
+	     {buffer.data_relid[0], buffer.data_relid[1], buffer.delete_relid[0], buffer.delete_relid[1]})
+		LockRelationOid(buffer_relid, AccessExclusiveLock);
+
+	int active = ActiveSlot(relid);
+	PushActiveSnapshot(GetTransactionSnapshot());
+	SPI_connect();
+	bool frozen_pending = HasRows(buffer.data_relid[1 - active]) || HasRows(buffer.delete_relid[1 - active]);
+	bool has_work = HasRows(buffer.data_relid[active]) || HasRows(buffer.delete_relid[active]);
+	bool rotate = !frozen_pending && has_work;
+	if (rotate) {
+		SpiExec("UPDATE ducklake.volatile_buffer SET generation = generation + 1 WHERE relid = " +
+		            std::to_string(relid),
+		        SPI_OK_UPDATE);
+		/* Cached INSERT plans target the generation that was active when they were built. */
+		CacheInvalidateRelcacheByRelid(relid);
+	}
+	SPI_finish();
+	PopActiveSnapshot();
+	return rotate;
 }
 
 void
 CommitDuckDB() {
-	auto *connection = pgducklake::DuckDBManager::Get().GetConnection();
+	auto *connection = DuckDBManager::Get().GetConnection();
 	if (connection->context->transaction.HasActiveTransaction())
-		pgducklake::DuckDBQueryOrThrow(*connection, "COMMIT");
+		DuckDBQueryOrThrow(*connection, "COMMIT");
+}
+
+/* Stage the frozen tombstones and rows in a new DuckDB transaction; data files are written here. */
+void
+WriteFrozenBuffer(Oid relid, Oid frozen_data, Oid frozen_delete, bool has_deletes, bool has_rows) {
+	auto *connection = DuckDBManager::Get().GetConnection(/*force_transaction=*/true);
+	std::string lake_table = pgddb_relation_name(relid);
+
+	std::string columns;
+	Relation rel = table_open(relid, NoLock);
+	TupleDesc desc = RelationGetDescr(rel);
+	for (int i = 0; i < desc->natts; i++) {
+		Form_pg_attribute attr = TupleDescAttr(desc, i);
+		if (!attr->attisdropped)
+			columns += std::string(columns.empty() ? "" : ", ") + quote_identifier(NameStr(attr->attname));
+	}
+	table_close(rel, NoLock);
+
+	if (has_deletes)
+		DuckDBQueryOrThrow(*connection, "DELETE FROM " + lake_table + " WHERE rowid IN (SELECT row_id FROM " +
+		                                    pgddb_relation_name(frozen_delete) + ")");
+	if (has_rows)
+		DuckDBQueryOrThrow(*connection, "INSERT INTO " + lake_table + " (" + columns + ") SELECT " + columns +
+		                                    " FROM " + pgddb_relation_name(frozen_data));
+}
+
+void
+DrainVolatileBuffer_Cpp(Oid relid) {
+	/* Serializes drains and keeps the generations from rotating underneath. */
+	LockRelationOid(relid, ShareUpdateExclusiveLock);
+	VolatileBuffer buffer;
+	if (!GetVolatileBuffer(relid, &buffer))
+		return;
+
+	int frozen = 1 - ActiveSlot(relid);
+	Oid frozen_data = buffer.data_relid[frozen];
+	Oid frozen_delete = buffer.delete_relid[frozen];
+
+	PushActiveSnapshot(GetTransactionSnapshot());
+	SPI_connect();
+	int64 rows = CountRows(frozen_data);
+	int64 deletes = CountRows(frozen_delete);
+	if (rows == 0 && deletes == 0) {
+		SPI_finish();
+		PopActiveSnapshot();
+		return;
+	}
+
+	/* Readers and writers keep running while the data files are written. */
+	CommitDuckDB();
+	WriteFrozenBuffer(relid, frozen_data, frozen_delete, deletes > 0, rows > 0);
+	SPI_finish();
+	PopActiveSnapshot();
+
+	/* No reader may pair the frozen generation with the snapshot that already contains it. */
+	LockRelationOid(relid, AccessExclusiveLock);
+	LockRelationOid(frozen_data, AccessExclusiveLock);
+	LockRelationOid(frozen_delete, AccessExclusiveLock);
+
+	PushActiveSnapshot(GetTransactionSnapshot());
+	SPI_connect();
+	int64 final_rows = CountRows(frozen_data);
+	int64 final_deletes = CountRows(frozen_delete);
+	if (final_rows != rows || final_deletes != deletes) {
+		/* The frozen generation changed while it was written, e.g. a DELETE removed a frozen row. */
+		DuckDBQueryOrThrow("ROLLBACK");
+		WriteFrozenBuffer(relid, frozen_data, frozen_delete, final_deletes > 0, final_rows > 0);
+	}
+	/* Commit now: the snapshot id is assigned at commit and readers compare against it. */
+	CommitDuckDB();
+
+	SpiExec(R"(
+		UPDATE ducklake.volatile_buffer
+		SET flushed_snapshot = (SELECT max(snapshot_id) FROM ducklake.ducklake_snapshot)
+		WHERE relid = )" +
+	            std::to_string(relid),
+	        SPI_OK_UPDATE);
+	SpiExec("TRUNCATE " + QualifiedBufferName(frozen_data) + ", " + QualifiedBufferName(frozen_delete), SPI_OK_UTILITY);
+	SPI_finish();
+	PopActiveSnapshot();
 }
 
 } // namespace
 
+bool
+RotateVolatileBuffer(Oid relid) {
+	return InvokeCPPFunc(RotateVolatileBuffer_Cpp, relid);
+}
+
+void
+DrainVolatileBuffer(Oid relid) {
+	InvokeCPPFunc(DrainVolatileBuffer_Cpp, relid);
+}
+
+} // namespace pgducklake
+
 extern "C" {
 
 /*
- * ducklake.flush_volatile_buffer(regclass): move buffered rows into data files
- * and tombstones into delete files, as one DuckLake snapshot. Holds an ACCESS
- * EXCLUSIVE lock so no reader can pair the old buffer with the new snapshot.
+ * ducklake.flush_volatile_buffer(regclass): commits between its steps, so it
+ * is a procedure and cannot run inside a transaction block.
  */
 DECLARE_PG_FUNCTION(ducklake_flush_volatile_buffer) {
 	Oid relid = PG_GETARG_OID(0);
@@ -671,76 +825,19 @@ DECLARE_PG_FUNCTION(ducklake_flush_volatile_buffer) {
 	if (!is_owner)
 		aclcheck_error(ACLCHECK_NOT_OWNER, OBJECT_TABLE, get_rel_name(relid));
 
-	LockRelationOid(relid, AccessExclusiveLock);
-	LockRelationOid(buffer.data_relid, AccessExclusiveLock);
-	LockRelationOid(buffer.delete_relid, AccessExclusiveLock);
+	if (!fcinfo->context || !IsA(fcinfo->context, CallContext) || ((CallContext *)fcinfo->context)->atomic)
+		ereport(ERROR, (errcode(ERRCODE_ACTIVE_SQL_TRANSACTION),
+		                errmsg("ducklake.flush_volatile_buffer cannot run inside a transaction block")));
 
-	const char *schema_name = get_namespace_name(get_rel_namespace(relid));
-	const char *table_name = get_rel_name(relid);
-	std::string lake_table = pgddb_relation_name(relid);
-	std::string data_table = pgducklake::QualifiedBufferName(buffer.data_relid);
-	std::string delete_table = pgducklake::QualifiedBufferName(buffer.delete_relid);
-
-	/* Rows committed while waiting for the locks are newer than the statement's snapshot. */
-	PushActiveSnapshot(GetTransactionSnapshot());
-	SPI_connect();
-
-	bool has_rows = SpiExists("SELECT 1 FROM " + data_table + " LIMIT 1");
-	bool has_deletes = SpiExists("SELECT 1 FROM " + delete_table + " LIMIT 1");
-	if (has_rows || has_deletes) {
-		/* Each step below must see the previous one committed in DuckLake. */
-		CommitDuckDB();
-		auto *connection = pgducklake::DuckDBManager::Get().GetConnection(/*force_transaction=*/true);
-		if (!InliningIsDisabled(schema_name, table_name)) {
-			pgducklake::DuckDBQueryOrThrow(
-			    *connection,
-			    duckdb::StringUtil::Format("CALL ducklake_set_option(" PGDUCKLAKE_DUCKDB_CATALOG_QUOTED
-			                               ", 'data_inlining_row_limit', 0, schema => %s, table_name => %s)",
-			                               duckdb::KeywordHelper::WriteQuoted(schema_name),
-			                               duckdb::KeywordHelper::WriteQuoted(table_name)));
-			CommitDuckDB();
-			connection = pgducklake::DuckDBManager::Get().GetConnection(/*force_transaction=*/true);
-		}
-
-		std::string columns;
-		Relation rel = table_open(relid, NoLock);
-		TupleDesc desc = RelationGetDescr(rel);
-		for (int i = 0; i < desc->natts; i++) {
-			Form_pg_attribute attr = TupleDescAttr(desc, i);
-			if (!attr->attisdropped)
-				columns += std::string(columns.empty() ? "" : ", ") + quote_identifier(NameStr(attr->attname));
-		}
-		table_close(rel, NoLock);
-
-		if (has_deletes)
-			pgducklake::DuckDBQueryOrThrow(*connection, "DELETE FROM " + lake_table +
-			                                                " WHERE rowid IN (SELECT row_id FROM " +
-			                                                pgddb_relation_name(buffer.delete_relid) + ")");
-		if (has_rows)
-			pgducklake::DuckDBQueryOrThrow(*connection, "INSERT INTO " + lake_table + " (" + columns + ") SELECT " +
-			                                                columns + " FROM " +
-			                                                pgddb_relation_name(buffer.data_relid));
-		/* Commit now: the snapshot id is assigned at commit and readers compare against it. */
-		CommitDuckDB();
-
-		Oid argtypes[1] = {OIDOID};
-		Datum args[1] = {ObjectIdGetDatum(relid)};
-		int ret = SPI_execute_with_args(R"(
-			INSERT INTO ducklake.volatile_buffer (relid, flushed_snapshot)
-			SELECT $1, max(snapshot_id) FROM ducklake.ducklake_snapshot
-			ON CONFLICT (relid) DO UPDATE SET flushed_snapshot = EXCLUDED.flushed_snapshot
-			)",
-		                                1, argtypes, args, NULL, false, 0);
-		if (ret != SPI_OK_INSERT)
-			elog(ERROR, "SPI_execute failed: %s", SPI_result_code_string(ret));
-
-		/* DELETE, not TRUNCATE: older snapshots must keep seeing the rows they pair with an older DuckLake snapshot. */
-		pgducklake::SpiExec("DELETE FROM " + data_table, SPI_OK_DELETE);
-		pgducklake::SpiExec("DELETE FROM " + delete_table, SPI_OK_DELETE);
+	SPI_connect_ext(SPI_OPT_NONATOMIC);
+	/* A generation left frozen by a failed flush goes first. */
+	pgducklake::DrainVolatileBuffer(relid);
+	SPI_commit();
+	if (pgducklake::RotateVolatileBuffer(relid)) {
+		SPI_commit();
+		pgducklake::DrainVolatileBuffer(relid);
 	}
-
 	SPI_finish();
-	PopActiveSnapshot();
 	PG_RETURN_VOID();
 }
 
