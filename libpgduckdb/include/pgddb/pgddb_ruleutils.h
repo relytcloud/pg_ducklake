@@ -42,6 +42,11 @@ char *pgddb_function_name(Oid funcid, bool *use_variadic_p);
 typedef char *(*pgddb_relation_name_hook_t)(Oid relid);
 void Register_pgddb_relation_name(pgddb_relation_name_hook_t fn);
 
+// Replace a relation referenced by a deparsed query with other FROM-item text
+// (e.g. a parenthesized subquery); palloc'd text, or NULL to decline.
+typedef char *(*pgddb_query_relation_hook_t)(Oid relid);
+void Register_pgddb_query_relation(pgddb_query_relation_hook_t fn);
+
 // CREATE TABLE column-type-name override is a DdlUtils virtual; see pgddb/pgddb_ddl.hpp.
 
 // Is this a parser-only "fake" PG type that must not be cast-emitted to DuckDB?
@@ -113,6 +118,7 @@ bool is_bernoulli_sampling(const char *tsm_name, int num_args);
 void pgddb_add_tablesample_percent(const char *tsm_name, StringInfo buf, int num_args);
 
 char *pgddb_relation_name(Oid relid);
+char *pgddb_query_relation_name(Oid relid);
 char *pgddb_get_querydef(Query *);
 const char *pgddb_db_and_schema_string(const char *postgres_schema_name, const char *table_am_name);
 

@@ -31,6 +31,7 @@ void InitDuckDBManager();
 void RegisterDirectInsertNode();
 void InitTableAmHook();
 void InitHooks();
+void InitVolatileBuffer();
 void InitRuleutilsHooks();
 void InitTypeHooks();
 void RegisterXactCallback();
@@ -71,6 +72,7 @@ _PG_init(void) {
 	pgducklake::RegisterXactCallback();
 	pgducklake::InitFDW();
 	pgducklake::InitSecrets();
+	pgducklake::InitVolatileBuffer();
 }
 
 /*

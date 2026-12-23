@@ -23,6 +23,7 @@ extern "C" {
 #include "catalog/pg_type.h"
 #include "commands/tablecmds.h"
 #include "lib/stringinfo.h"
+#include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "nodes/parsenodes.h"
 #include "parser/parse_coerce.h"
@@ -51,6 +52,7 @@ bool outermost_query = true;
  */
 static std::vector<pgddb_function_name_hook_t> g_function_name_hooks;
 static std::vector<pgddb_relation_name_hook_t> g_relation_name_hooks;
+static std::vector<pgddb_query_relation_hook_t> g_query_relation_hooks;
 static std::vector<pgddb_is_fake_type_hook_t> g_is_fake_type_hooks;
 static std::vector<pgddb_var_is_duckdb_row_hook_t> g_var_is_duckdb_row_hooks;
 static std::vector<pgddb_duckdb_subscript_var_hook_t> g_duckdb_subscript_var_hooks;
@@ -69,6 +71,10 @@ Register_pgddb_function_name(pgddb_function_name_hook_t fn) {
 void
 Register_pgddb_relation_name(pgddb_relation_name_hook_t fn) {
 	g_relation_name_hooks.push_back(fn);
+}
+void
+Register_pgddb_query_relation(pgddb_query_relation_hook_t fn) {
+	g_query_relation_hooks.push_back(fn);
 }
 void
 Register_pgddb_is_fake_type(pgddb_is_fake_type_hook_t fn) {
@@ -356,12 +362,56 @@ pgddb_relation_name(Oid relation_oid) {
 	return result;
 }
 
+char *
+pgddb_query_relation_name(Oid relation_oid) {
+	for (auto fn : g_query_relation_hooks) {
+		char *replaced = fn(relation_oid);
+		if (replaced)
+			return replaced;
+	}
+	return pgddb_relation_name(relation_oid);
+}
+
+/* A replaced relation is no longer addressable by its own name, so it needs an alias. */
+static bool
+AliasReplacedRelations(Node *node, void *context) {
+	if (node == NULL)
+		return false;
+
+	if (IsA(node, Query)) {
+		Query *query = (Query *)node;
+		foreach_node(RangeTblEntry, rte, query->rtable) {
+			if (rte->rtekind != RTE_RELATION || rte->alias != NULL)
+				continue;
+			for (auto fn : g_query_relation_hooks) {
+				if (fn(rte->relid)) {
+					rte->alias = makeAlias(rte->eref->aliasname, NIL);
+					break;
+				}
+			}
+		}
+#if PG_VERSION_NUM >= 160000
+		return query_tree_walker(query, AliasReplacedRelations, context, 0);
+#else
+		return query_tree_walker(query, (bool (*)())((void *)AliasReplacedRelations), context, 0);
+#endif
+	}
+
+#if PG_VERSION_NUM >= 160000
+	return expression_tree_walker(node, AliasReplacedRelations, context);
+#else
+	return expression_tree_walker(node, (bool (*)())((void *)AliasReplacedRelations), context);
+#endif
+}
+
 /*
  * Forces ISO date format (the only one DuckDB understands) and flags
  * outermost_query for the deparser's target-list logic.
  */
 char *
 pgddb_get_querydef(Query *query) {
+	if (!g_query_relation_hooks.empty())
+		AliasReplacedRelations((Node *)query, NULL);
 	outermost_query = true;
 	auto save_nestlevel = NewGUCNestLevel();
 	SetConfigOption("DateStyle", "ISO, YMD", PGC_USERSET, PGC_S_SESSION);

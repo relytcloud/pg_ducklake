@@ -9,6 +9,7 @@
 #include "pgducklake/functions.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/sorted_by.hpp"
+#include "pgducklake/volatile_buffer.hpp"
 
 #include <string>
 
@@ -404,6 +405,15 @@ FindSystemColumn(Node *node, void *context) {
 #endif
 }
 
+static void
+RejectSystemColumns(Query *parse) {
+	Var *sys_var = NULL;
+	if (FindSystemColumn((Node *)parse, &sys_var))
+		ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+		                errmsg("system column \"%s\" is not supported in queries on DuckLake tables",
+		                       NameStr(SystemAttributeDefinition(sys_var->varattno)->attname))));
+}
+
 /* DuckDB has no system columns: plain SELECT outputs of DuckLake tables' system
  * columns are computed by a Result node above the DuckDB scan (NULL, or the
  * relation OID for tableoid); any other use is rejected. */
@@ -434,11 +444,7 @@ PlanDuckDBQuery(Query *parse, int cursor_options) {
 		}
 	}
 
-	Var *sys_var = NULL;
-	if (FindSystemColumn((Node *)parse, &sys_var))
-		ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-		                errmsg("system column \"%s\" is not supported in queries on DuckLake tables",
-		                       NameStr(SystemAttributeDefinition(sys_var->varattno)->attname))));
+	RejectSystemColumns(parse);
 
 	PlannedStmt *stmt = pgddb::PlanNode(parse, cursor_options, /*throw_error=*/true);
 	if (!has_pg_outputs)
@@ -478,6 +484,18 @@ DucklakePlannerHook(Query *parse, const char *query_string, int cursor_options, 
 	 * triggers, rules, or RLS policies. */
 	bool is_ducklake_insert = pgducklake::CheckDucklakeInsertSafety(parse);
 
+	/* An INSERT into a table with a volatile buffer becomes an INSERT into a heap table. */
+	Oid volatile_relid = is_ducklake_insert ? pgducklake::RewriteVolatileInsert(parse) : InvalidOid;
+	if (OidIsValid(volatile_relid)) {
+#if PG_VERSION_NUM >= 190000
+		PlannedStmt *stmt = DucklakePlannerHook(parse, query_string, cursor_options, bound_params, es);
+#else
+		PlannedStmt *stmt = DucklakePlannerHook(parse, query_string, cursor_options, bound_params);
+#endif
+		stmt->relationOids = lappend_oid(stmt->relationOids, volatile_relid);
+		return stmt;
+	}
+
 	if (pgducklake::enable_direct_insert) {
 		PlannedStmt *direct_insert_plan = pgducklake::TryCreateDirectInsertPlan(parse);
 		if (direct_insert_plan)
@@ -505,6 +523,13 @@ DucklakePlannerHook(Query *parse, const char *query_string, int cursor_options, 
 		if (parse->commandType != CMD_SELECT &&
 		    pgddb::IsPostgresTable(rt_fetch(parse->resultRelation, parse->rtable)->relid))
 			pgddb::IsAllowedPostgresInsert(parse, /*throw_error=*/true);
+		if (parse->commandType != CMD_SELECT) {
+			RejectSystemColumns(parse);
+			PlannedStmt *volatile_plan = pgducklake::PlanVolatileDml(parse, query_string, cursor_options, bound_params,
+			                                                         !refs_ducklake_only_func);
+			if (volatile_plan)
+				return volatile_plan;
+		}
 		return PlanDuckDBQuery(parse, cursor_options);
 	}
 
@@ -731,6 +756,14 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 			PopActiveSnapshot();
 			if (qc)
 				SetQueryCompletion(qc, CMDTAG_CALL, 0);
+			return;
+		}
+	}
+
+	if (IsA(parsetree, CopyStmt) && castNode(CopyStmt, parsetree)->is_from) {
+		PlannedStmt *copy_pstmt = read_only_tree ? (PlannedStmt *)copyObjectImpl(pstmt) : pstmt;
+		if (pgducklake::RewriteVolatileCopyFrom(castNode(CopyStmt, copy_pstmt->utilityStmt))) {
+			prev_process_utility_hook(copy_pstmt, query_string, false, context, params, query_env, dest, qc);
 			return;
 		}
 	}

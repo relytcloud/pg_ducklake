@@ -22,9 +22,9 @@
 #define pg_get_statisticsobjdef_string   pgddb_pg_get_statisticsobjdef_string
 #define get_list_partvalue_string        pgddb_get_list_partvalue_string
 
-/* Route generate_qualified_relation_name / generate_relation_name to pgddb_relation_name. */
+/* Relations inside a deparsed query may be replaced by a query-relation hook. */
 #define generate_qualified_relation_name          pgddb_relation_name
-#define generate_relation_name(relid, namespaces) pgddb_relation_name(relid)
+#define generate_relation_name(relid, namespaces) pgddb_query_relation_name(relid)
 
 #define declare_pgddb_ruleutils_function(original_name) extern Datum pgddb_##original_name(PG_FUNCTION_ARGS);
 

@@ -56,7 +56,7 @@ $$);
 -- 4. Error: unknown ducklake.* option.
 CREATE TABLE cwo_bad_opt (id int) USING ducklake WITH (ducklake.bogus = 'x');
 ERROR:  unrecognized ducklake create option "ducklake.bogus"
-HINT:  Supported options: ducklake.table_path
+HINT:  Supported options: ducklake.table_path, ducklake.volatile_buffer
 -- 5. Error: empty table_path.
 CREATE TABLE cwo_empty (id int) USING ducklake WITH (ducklake.table_path = '');
 ERROR:  ducklake.table_path cannot be empty

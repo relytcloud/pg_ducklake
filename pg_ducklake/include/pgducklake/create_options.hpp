@@ -11,6 +11,8 @@
  * v1 options:
  *   ducklake.table_path -- per-table data path, pushed via the
  *                          ducklake_default_table_path session option.
+ *   ducklake.volatile_buffer -- give the table a volatile buffer (see
+ *                          volatile_buffer.hpp).
  *
  * Options routed through ducklake.set_option (e.g. data_inlining_row_limit) are
  * NOT supported here: set_option refuses transaction-local table_ids, and the
@@ -28,6 +30,7 @@ struct PendingCreateOptions {
 	bool present = false;
 	bool has_table_path = false;
 	std::string table_path;
+	bool volatile_buffer = false;
 };
 
 /*
