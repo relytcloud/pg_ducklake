@@ -369,11 +369,37 @@ IsMissingCatalogTableFunctionError(Query *query, duckdb::ErrorData &error) {
 	return CallsCatalogTableFunction((Node *)query, (void *)name->second.c_str());
 }
 
+/* Wrap every external parameter in an explicit cast to the type Postgres resolved for it. */
+static Node *
+CastExternParams(Node *node, void *context) {
+	if (node == NULL)
+		return NULL;
+
+	if (IsA(node, Param)) {
+		Param *param = (Param *)node;
+		if (param->paramkind != PARAM_EXTERN)
+			return node;
+		return (Node *)makeRelabelType((Expr *)param, param->paramtype, param->paramtypmod, param->paramcollid,
+		                               COERCE_EXPLICIT_CAST);
+	}
+
+	if (IsA(node, Query))
+		return (Node *)query_tree_mutator((Query *)node, CastExternParams, context, 0);
+
+	return expression_tree_mutator(node, CastExternParams, context);
+}
+
 static Plan *
 CreatePlan(Query *query, bool throw_error) {
 	int elevel = throw_error ? ERROR : WARNING;
 	/* Prepare so we can get the returned types and column names. */
 	duckdb::unique_ptr<duckdb::PreparedStatement> prepared_query = Prepare(query);
+
+	/* DuckDB reports no result types until it can infer the type of every parameter. */
+	if (!prepared_query->HasError() && !prepared_query->GetStatementProperties().bound_all_parameters) {
+		query = (Query *)CastExternParams((Node *)query, NULL);
+		prepared_query = Prepare(query);
+	}
 
 	if (prepared_query->HasError()) {
 		auto &error = prepared_query->GetErrorObject();
