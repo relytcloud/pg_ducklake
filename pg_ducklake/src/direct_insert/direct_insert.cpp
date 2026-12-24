@@ -244,7 +244,7 @@ DuckDBTypeToInlinedOid(const char *duckdb_type, Oid element_type) {
 		return InvalidOid;
 	}
 
-	// VARIANT and GEOMETRY do not support inlining at all
+	// VARIANT is inlined as a Parquet Variant blob that only DuckDB encodes; GEOMETRY is never inlined
 	if (pg_strcasecmp(duckdb_type, "VARIANT") == 0 || pg_strcasecmp(duckdb_type, "GEOMETRY") == 0) {
 		return InvalidOid;
 	}
