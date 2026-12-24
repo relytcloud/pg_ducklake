@@ -7,6 +7,7 @@
 #include "pgddb/pgddb_planner.hpp"
 #include "pgddb/pgddb_types.hpp"
 #include "pgddb/pgddb_utils.hpp"
+#include "pgddb/worker/duckdb_worker.hpp"
 #include "pgddb/vendor/pg_explain.hpp"
 #include "pgddb/pg/explain.hpp"
 #include "pgddb/pg/interrupts.hpp"
@@ -49,6 +50,8 @@ typedef struct DuckdbScanState {
 	bool fetch_next;
 	duckdb::unique_ptr<duckdb::QueryResult> query_results;
 	duckdb::unique_ptr<duckdb::QueryResultStream<>> query_stream;
+	// Set when the query runs in the duckdb worker instead of in-process.
+	duckdb::unique_ptr<RemoteResult> remote_result;
 	duckdb::idx_t column_count;
 	duckdb::unique_ptr<duckdb::DataChunk> current_data_chunk;
 	duckdb::idx_t current_row;
@@ -60,7 +63,9 @@ static void
 ReleaseDuckdbResources(DuckdbScanState *state) {
 	state->query_results.reset();
 	state->query_stream.reset();
+	// The chunk can reference the remote result's memory.
 	state->current_data_chunk.reset();
+	state->remote_result.reset();
 
 	if (state->prepared_statement) {
 		delete state->prepared_statement;
@@ -109,6 +114,30 @@ Duckdb_CreateCustomScanState(CustomScan *cscan) {
 	return (Node *)custom_scan_state;
 }
 
+// The plan was built from a plan-time prepare; the executed query must agree.
+static void
+CheckResultTypes(DuckdbScanState *state, const duckdb::vector<duckdb::LogicalType> &result_types) {
+	size_t target_list_length = static_cast<size_t>(list_length(state->custom_scan->custom_scan_tlist));
+
+	if (result_types.size() != target_list_length) {
+		elog(ERROR,
+		     "(PGDuckDB/CreatePlan) Number of columns returned by DuckDB query changed between planning and "
+		     "execution, expected %zu got %zu",
+		     target_list_length, result_types.size());
+	}
+
+	for (size_t i = 0; i < result_types.size(); i++) {
+		Oid postgres_column_oid = pgddb::GetPostgresDuckDBType(result_types[i], true);
+
+		TargetEntry *target_entry = list_nth_node(TargetEntry, state->custom_scan->custom_scan_tlist, i);
+		Var *var = castNode(Var, target_entry->expr);
+		if (var->vartype != postgres_column_oid) {
+			elog(ERROR, "Types returned by duckdb query changed between planning and execution, expected %d got %d",
+			     var->vartype, postgres_column_oid);
+		}
+	}
+}
+
 static void
 Duckdb_BeginCustomScan_Cpp(CustomScanState *cscanstate, EState *estate, int /*eflags*/) {
 	DuckdbScanState *duckdb_scan_state = (DuckdbScanState *)cscanstate;
@@ -143,6 +172,21 @@ Duckdb_BeginCustomScan_Cpp(CustomScanState *cscanstate, EState *estate, int /*ef
 		}
 	}
 
+	duckdb_scan_state->params = estate->es_param_list_info;
+	duckdb_scan_state->is_explain_query = is_explain_query;
+	duckdb_scan_state->is_executed = false;
+	duckdb_scan_state->fetch_next = true;
+	duckdb_scan_state->css.ss.ps.ps_ResultTupleDesc = duckdb_scan_state->css.ss.ss_ScanTupleSlot->tts_tupleDescriptor;
+
+	// The worker prepares and runs the query; its result schema is checked on the first fetch.
+	if (pgddb_dispatch_hook) {
+		duckdb_scan_state->remote_result =
+		    pgddb_dispatch_hook(duckdb_scan_state->query, duckdb_scan_state->params, explain_prefix->data, false);
+		if (duckdb_scan_state->remote_result) {
+			return;
+		}
+	}
+
 	duckdb::unique_ptr<duckdb::PreparedStatement> prepared_query =
 	    Prepare(duckdb_scan_state->query, explain_prefix->data);
 
@@ -152,37 +196,11 @@ Duckdb_BeginCustomScan_Cpp(CustomScanState *cscanstate, EState *estate, int /*ef
 	}
 
 	if (!is_explain_query) {
-		auto &prepared_result_types = prepared_query->GetTypes();
-
-		size_t target_list_length = static_cast<size_t>(list_length(duckdb_scan_state->custom_scan->custom_scan_tlist));
-
-		if (prepared_result_types.size() != target_list_length) {
-			elog(ERROR,
-			     "(PGDuckDB/CreatePlan) Number of columns returned by DuckDB query changed between planning and "
-			     "execution, expected %zu got %zu",
-			     target_list_length, prepared_result_types.size());
-		}
-
-		for (size_t i = 0; i < prepared_result_types.size(); i++) {
-			Oid postgres_column_oid = pgddb::GetPostgresDuckDBType(prepared_result_types[i], true);
-
-			TargetEntry *target_entry =
-			    list_nth_node(TargetEntry, duckdb_scan_state->custom_scan->custom_scan_tlist, i);
-			Var *var = castNode(Var, target_entry->expr);
-			if (var->vartype != postgres_column_oid) {
-				elog(ERROR, "Types returned by duckdb query changed between planning and execution, expected %d got %d",
-				     var->vartype, postgres_column_oid);
-			}
-		}
+		CheckResultTypes(duckdb_scan_state, prepared_query->GetTypes());
 	}
 
 	duckdb_scan_state->duckdb_connection = pgddb::GetConnection();
 	duckdb_scan_state->prepared_statement = prepared_query.release();
-	duckdb_scan_state->params = estate->es_param_list_info;
-	duckdb_scan_state->is_explain_query = is_explain_query;
-	duckdb_scan_state->is_executed = false;
-	duckdb_scan_state->fetch_next = true;
-	duckdb_scan_state->css.ss.ps.ps_ResultTupleDesc = duckdb_scan_state->css.ss.ss_ScanTupleSlot->tts_tupleDescriptor;
 }
 
 void
@@ -192,6 +210,9 @@ Duckdb_BeginCustomScan(CustomScanState *cscanstate, EState *estate, int eflags) 
 
 static duckdb::unique_ptr<duckdb::DataChunk>
 FetchChunk(DuckdbScanState *state) {
+	if (state->remote_result) {
+		return state->remote_result->Fetch();
+	}
 	if (!state->query_stream) {
 		return state->query_results->Fetch();
 	}
@@ -360,7 +381,12 @@ Duckdb_ExecCustomScan_Cpp(CustomScanState *node) {
 		}
 
 		bool already_executed = duckdb_scan_state->is_executed;
-		if (!already_executed) {
+		if (!already_executed && duckdb_scan_state->remote_result) {
+			auto &types = duckdb_scan_state->remote_result->Schema().types;
+			CheckResultTypes(duckdb_scan_state, types);
+			duckdb_scan_state->column_count = types.size();
+			duckdb_scan_state->is_executed = true;
+		} else if (!already_executed) {
 			ExecuteQuery(duckdb_scan_state);
 
 			// PG only sets es_processed via ModifyTable, which our CustomScan replaced.
@@ -473,7 +499,9 @@ Duckdb_ExplainCustomScan_Cpp(CustomScanState *node, ExplainState *es) {
 	if (!duckdb_scan_state->is_explain_query) {
 		return;
 	}
-	ExecuteQuery(duckdb_scan_state);
+	if (!duckdb_scan_state->remote_result) {
+		ExecuteQuery(duckdb_scan_state);
+	}
 
 	auto chunk = FetchChunk(duckdb_scan_state);
 	if (!chunk || chunk->size() == 0) {

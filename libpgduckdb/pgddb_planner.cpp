@@ -5,6 +5,7 @@
 #include "pgddb/catalog/pgddb_transaction.hpp"
 #include "pgddb/scan/postgres_scan.hpp"
 #include "pgddb/pgddb_types.hpp"
+#include "pgddb/worker/duckdb_worker.hpp"
 
 extern "C" {
 #include "postgres.h"
@@ -44,6 +45,7 @@ extern "C" {
 #include "pgddb/vendor/pg_list.hpp"
 #include "pgddb/utility/cpp_wrapper.hpp"
 #include "pgddb/pgddb_types.hpp"
+#include "pgddb/worker/duckdb_worker.hpp"
 
 namespace pgddb {
 
@@ -197,8 +199,8 @@ IsAllowedPostgresInsert(Query *query, bool throw_error) {
 	return true;
 }
 
-duckdb::unique_ptr<duckdb::PreparedStatement>
-Prepare(const Query *query, const char *explain_prefix) {
+std::string
+DeparseQuery(const Query *query) {
 	Query *copied_query = (Query *)copyObjectImpl(query);
 	if (IsPostgresInsert(copied_query)) {
 		int select_rti = FindInsertSelectRTI(copied_query);
@@ -217,16 +219,52 @@ Prepare(const Query *query, const char *explain_prefix) {
 		}
 		copied_query = select_query;
 	}
-	const char *query_string = pgddb_get_querydef(copied_query);
+	return pgddb_get_querydef(copied_query);
+}
+
+duckdb::unique_ptr<duckdb::PreparedStatement>
+Prepare(const Query *query, const char *explain_prefix) {
+	std::string query_string = DeparseQuery(query);
 
 	if (explain_prefix && explain_prefix[0] != '\0') {
-		query_string = psprintf("%s %s", explain_prefix, query_string);
+		query_string = std::string(explain_prefix) + " " + query_string;
 	}
 
-	elog(DEBUG2, "(PGDuckDB/DuckdbPrepare) Preparing: %s", query_string);
+	elog(DEBUG2, "(PGDuckDB/DuckdbPrepare) Preparing: %s", query_string.c_str());
 
 	auto con = pgddb::GetConnection();
 	return con->context->Prepare(query_string);
+}
+
+/* Prepares the query where it will run: in the worker the extension dispatches it to, else in-process. */
+static bool
+DescribeQuery(const Query *query, ResultSchema &schema, duckdb::ErrorData &error) {
+	auto remote = pgddb_dispatch_hook ? pgddb_dispatch_hook(query, NULL, NULL, true) : nullptr;
+	if (remote) {
+		try {
+			schema = remote->Schema();
+			return true;
+		} catch (std::exception &ex) {
+			if (!remote->QueryFailed()) {
+				throw;
+			}
+			error = duckdb::ErrorData(ex);
+			return false;
+		}
+	}
+
+	auto prepared_query = Prepare(query);
+	if (prepared_query->HasError()) {
+		error = prepared_query->GetErrorObject();
+		return false;
+	}
+	schema.bound_all_parameters = prepared_query->GetStatementProperties().bound_all_parameters;
+	schema.types = prepared_query->GetTypes();
+	schema.names.clear();
+	for (auto &name : prepared_query->GetNames()) {
+		schema.names.push_back(name.GetIdentifierName());
+	}
+	return true;
 }
 
 /*
@@ -394,20 +432,21 @@ static Plan *
 CreatePlan(Query *query, bool throw_error) {
 	int elevel = throw_error ? ERROR : WARNING;
 	/* Prepare so we can get the returned types and column names. */
-	duckdb::unique_ptr<duckdb::PreparedStatement> prepared_query = Prepare(query);
+	ResultSchema schema;
+	duckdb::ErrorData error;
+	bool described = DescribeQuery(query, schema, error);
 
 	/* DuckDB reports no result types until it can infer the type of every parameter. */
-	if (!prepared_query->HasError() && !prepared_query->GetStatementProperties().bound_all_parameters) {
+	if (described && !schema.bound_all_parameters) {
 		query = (Query *)CastExternParams((Node *)query, NULL);
-		prepared_query = Prepare(query);
+		described = DescribeQuery(query, schema, error);
 	}
 
-	if (prepared_query->HasError()) {
-		auto &error = prepared_query->GetErrorObject();
+	if (!described) {
 		if (!throw_error && IsMissingCatalogTableFunctionError(query, error)) {
 			elevel = DEBUG1;
 		}
-		const char *error_message = prepared_query->GetError().c_str();
+		const char *error_message = error.Message().c_str();
 		if (throw_error) {
 			// Keeps the SQLSTATE, detail and hint of an error that Postgres raised.
 			auto error_fields = pgddb::pg::GetErrorFields(error);
@@ -421,7 +460,7 @@ CreatePlan(Query *query, bool throw_error) {
 
 	CustomScan *duckdb_node = makeNode(CustomScan);
 
-	auto &prepared_result_types = prepared_query->GetTypes();
+	auto &prepared_result_types = schema.types;
 
 	for (size_t i = 0; i < prepared_result_types.size(); i++) {
 		Oid postgresColumnOid = pgddb::GetPostgresDuckDBType(prepared_result_types[i], throw_error);
@@ -446,7 +485,7 @@ CreatePlan(Query *query, bool throw_error) {
 		Var *var = makeVar(0, i + 1, postgresColumnOid, typtup->typtypmod, typtup->typcollation, 0);
 
 		TargetEntry *target_entry =
-		    makeTargetEntry((Expr *)var, i + 1, (char *)pstrdup(prepared_query->GetNames()[i].c_str()), false);
+		    makeTargetEntry((Expr *)var, i + 1, (char *)pstrdup(schema.names[i].c_str()), false);
 
 		duckdb_node->custom_scan_tlist = lappend(duckdb_node->custom_scan_tlist, copyObjectImpl(target_entry));
 
