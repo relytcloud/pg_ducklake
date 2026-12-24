@@ -14,6 +14,8 @@ public:
 protected:
 	duckdb::DuckDB &Prime() override;
 	void BeforeSession() override;
+	void ConfigureSession(duckdb::Connection &con, const pgddb::QueryFrame &frame) override;
+	void RewriteErrorMessage(const pgddb::QueryFrame &frame, std::string &message) override;
 	std::string ServeRequest(const std::string &request) override;
 
 private:

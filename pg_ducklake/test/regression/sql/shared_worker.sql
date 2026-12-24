@@ -72,6 +72,16 @@ SELECT sw_total() > :before AS dispatched;
 ROLLBACK;
 SELECT count(*) FROM sw_small;
 
+-- Writing PostgreSQL tables does not stop dispatch; the abort makes the worker
+-- re-attach this backend's catalog.
+BEGIN;
+INSERT INTO sw_heap VALUES (99);
+SELECT sw_total() AS before \gset
+SELECT count(*) FROM sw_small;
+SELECT sw_total() > :before AS dispatched;
+ROLLBACK;
+SELECT count(*) FROM sw_small;
+
 SELECT sw_total() AS before \gset
 INSERT INTO sw_small VALUES (4, 'd');
 SELECT sw_total() > :before AS dispatched;
@@ -156,6 +166,21 @@ FETCH 2 FROM sw_c;
 SELECT count(*) FROM sw_small;
 FETCH 2 FROM sw_c;
 CLOSE sw_c;
+COMMIT;
+
+-- A cursor that stopped reading mid-result does not hold up other sessions,
+-- and a subtransaction abort re-attaches the catalog underneath it.
+BEGIN;
+DECLARE sw_c CURSOR FOR SELECT i, s FROM sw_wide;
+MOVE 2 FROM sw_c;
+SAVEPOINT sp;
+INSERT INTO sw_heap VALUES (99);
+SELECT count(*) FROM sw_small;
+ROLLBACK TO sp;
+SELECT sw_total() AS before \gset
+SELECT count(*) FROM sw_small;
+SELECT sw_total() > :before AS dispatched;
+MOVE ALL FROM sw_c;
 COMMIT;
 
 -- Inlined VARIANT rows are shipped by the backend and decoded in the worker.

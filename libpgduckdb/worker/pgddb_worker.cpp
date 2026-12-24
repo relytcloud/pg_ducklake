@@ -74,6 +74,10 @@ struct WorkerInternals {
 	ConfigureSession(DuckdbWorker &w, duckdb::Connection &con, const QueryFrame &frame) {
 		w.ConfigureSession(con, frame);
 	}
+	static void
+	RewriteErrorMessage(DuckdbWorker &w, const QueryFrame &frame, std::string &message) {
+		w.RewriteErrorMessage(frame, message);
+	}
 	static std::string
 	ServeRequest(DuckdbWorker &w, const std::string &request) {
 		return w.ServeRequest(request);
@@ -959,7 +963,10 @@ SessionThreadMain(WorkerSession *s) {
 	try {
 		RunSessionQuery(*s);
 	} catch (std::exception &ex) {
-		PushFrame(*s, EncodeErrorFrame(duckdb::ErrorData(ex)));
+		duckdb::ErrorData error(ex);
+		std::string message = error.RawMessage().empty() ? error.Message() : error.RawMessage();
+		WorkerInternals::RewriteErrorMessage(*g_worker, s->frame, message);
+		PushFrame(*s, EncodeErrorFrame(ErrorWithMessage(error, message)));
 	}
 	if (duckdb::ValidChecker::IsInvalidated(*g_db->instance)) {
 		g_engine_invalidated = true;

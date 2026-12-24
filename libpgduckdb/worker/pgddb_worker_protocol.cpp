@@ -116,6 +116,7 @@ EncodeQueryFrame(const QueryFrame &frame) {
 		WriteNamedValues(s, 101, "params", frame.params);
 		WriteNamedValues(s, 102, "settings", frame.settings);
 		s.WriteProperty(103, "describe_only", frame.describe_only);
+		s.WriteProperty(104, "backend_tag", frame.backend_tag);
 	});
 }
 
@@ -146,6 +147,11 @@ EncodeDoneFrame() {
 std::string
 EncodeErrorFrame(const duckdb::ErrorData &error) {
 	return EncodeFrame(FrameTag::QUERY_ERROR, [&](duckdb::Serializer &s) { WriteError(s, error); });
+}
+
+duckdb::ErrorData
+ErrorWithMessage(const duckdb::ErrorData &error, const std::string &message) {
+	return duckdb::ErrorData(duckdb::Exception(error.ExtraInfo(), error.Type(), message));
 }
 
 std::string
@@ -182,6 +188,7 @@ DecodeQueryFrame(const char *data, size_t len) {
 		frame.params = ReadNamedValues(d, 101, "params");
 		frame.settings = ReadNamedValues(d, 102, "settings");
 		frame.describe_only = d.ReadProperty<bool>(103, "describe_only");
+		frame.backend_tag = d.ReadProperty<std::string>(104, "backend_tag");
 	});
 	return frame;
 }

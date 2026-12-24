@@ -3,8 +3,15 @@
  * PostgreSQL relation are planned and run there, so their backend needs no
  * DuckDB instance; the DuckLake metadata SQL they need comes back as RPCs that
  * the dispatching backend answers over SPI.
+ *
+ * The worker attaches the DuckLake once per backend, under a name only that
+ * backend's queries use. DuckLake keys its caches by attach, so backends share
+ * the engine but never a cached snapshot: what one backend sees inside its
+ * transaction cannot reach another, and a backend that aborts such a
+ * transaction gets a fresh attach.
  */
 
+#include "pgducklake/constants.hpp"
 #include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/functions.hpp"
@@ -24,6 +31,7 @@
 #include <duckdb/common/error_data.hpp>
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/common/exception.hpp>
+#include <duckdb/common/string_util.hpp>
 #include <duckdb/common/types/column/column_data_collection.hpp>
 #include <duckdb/function/table_function.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -41,6 +49,7 @@ extern "C" {
 #include "nodes/parsenodes.h"
 #include "postmaster/bgworker.h"
 #include "postmaster/interrupt.h"
+#include "storage/procarray.h"
 #include "tcop/tcopprot.h"
 #include "utils/elog.h"
 #include "utils/inval.h"
@@ -112,6 +121,105 @@ RegisterBackendRowsFunction(duckdb::DatabaseInstance &db) {
 
 } // namespace
 
+namespace {
+
+/* Worker: the attach serving one backend. */
+struct BackendCatalog {
+	int pid;
+	std::string generation;
+};
+
+std::mutex g_backend_catalogs_mutex;
+std::unordered_map<std::string, BackendCatalog> g_backend_catalogs;
+
+/* A backend tag is "<catalog>:<pid>:<generation>"; the backend changes the generation to ask for a fresh attach. */
+struct BackendTag {
+	std::string catalog;
+	int pid;
+	std::string generation;
+};
+
+BackendTag
+ParseBackendTag(const std::string &tag) {
+	auto parts = duckdb::StringUtil::Split(tag, ':');
+	if (parts.size() != 3) {
+		throw duckdb::IOException("malformed duckdb worker backend tag");
+	}
+	return {parts[0], std::stoi(parts[1]), parts[2]};
+}
+
+void
+RunOrThrow(duckdb::Connection &con, const std::string &sql) {
+	auto result = con.Query(sql);
+	if (result->HasError()) {
+		result->ThrowError();
+	}
+}
+
+/*
+ * Session thread. The attach reads DuckLake metadata through the session's
+ * backend, so the mutex is not held across it; a backend starts one query at
+ * a time, so nothing else touches its entry meanwhile.
+ */
+void
+EnsureBackendCatalog(duckdb::Connection &con, const BackendTag &tag) {
+	{
+		std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
+		auto entry = g_backend_catalogs.find(tag.catalog);
+		if (entry != g_backend_catalogs.end() && entry->second.generation == tag.generation) {
+			return;
+		}
+		// Kept with its pid so a failed attach is still cleaned up.
+		g_backend_catalogs[tag.catalog] = {tag.pid, ""};
+	}
+	auto name = duckdb::SQLIdentifier::ToString(tag.catalog);
+	RunOrThrow(con, "DETACH DATABASE IF EXISTS " + name);
+	RunOrThrow(con, "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " + name +
+	                    " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG
+	                    ")");
+	std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
+	g_backend_catalogs[tag.catalog] = {tag.pid, tag.generation};
+}
+
+/* Main thread, inside a transaction: drop the attaches of backends that exited. */
+void
+DetachDeadBackendCatalogs() {
+	std::vector<std::string> dead;
+	{
+		std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
+		for (auto entry = g_backend_catalogs.begin(); entry != g_backend_catalogs.end();) {
+			if (BackendPidGetProc(entry->second.pid) != NULL) {
+				++entry;
+				continue;
+			}
+			dead.push_back(entry->first);
+			entry = g_backend_catalogs.erase(entry);
+		}
+	}
+	if (dead.empty()) {
+		return;
+	}
+	duckdb::Connection con(DuckDBManager::Get().GetDatabase());
+	for (auto &catalog : dead) {
+		RunOrThrow(con, "DETACH DATABASE IF EXISTS " + duckdb::SQLIdentifier::ToString(catalog));
+	}
+}
+
+} // namespace
+
+void
+DuckLakeWorker::ConfigureSession(duckdb::Connection &con, const pgddb::QueryFrame &frame) {
+	EnsureBackendCatalog(con, ParseBackendTag(frame.backend_tag));
+	pgddb::DuckdbWorker::ConfigureSession(con, frame);
+}
+
+/* Messages name the DuckLake like in-process ones; both names have the same length, so error carets stay put. */
+void
+DuckLakeWorker::RewriteErrorMessage(const pgddb::QueryFrame &frame, std::string &message) {
+	message =
+	    duckdb::StringUtil::Replace(message, ParseBackendTag(frame.backend_tag).catalog, PGDUCKLAKE_DUCKDB_CATALOG);
+}
+
 BackendRows::BackendRows(duckdb::QueryResult &result) {
 	RegisteredRows registered;
 	registered.rows = result.TakeCollection();
@@ -155,6 +263,7 @@ DuckLakeWorker::Prime() {
 static void
 RefreshWorkerConnection() {
 	DuckDBManager::Get().GetConnection();
+	DetachDeadBackendCatalogs();
 }
 
 /* Re-applies SERVER / USER MAPPING changes (the syscache callbacks mark the
@@ -229,11 +338,6 @@ ShouldDispatch(const Query *query) {
 	if (IsInParallelMode() || RecoveryInProgress()) {
 		return false;
 	}
-	// The worker's caches assume every DuckLake snapshot id names one committed
-	// state, so it must never read metadata this transaction wrote.
-	if (TransactionIdIsValid(GetTopTransactionIdIfAny())) {
-		return false;
-	}
 	// A transaction this backend's engine has open pins its own DuckLake snapshot.
 	if (DuckDBManager::IsInitialized()) {
 		auto *connection = DuckDBManager::Get().GetConnectionUnsafe();
@@ -245,6 +349,61 @@ ShouldDispatch(const Query *query) {
 	return !pgddb::ContainsPostgresTable((Node *)query, NULL) && !QueryReferencesDucklakeOnlyFunc(query);
 }
 
+/* This backend's attach in the worker. Same length as the in-process catalog name (see RewriteErrorMessage). */
+static const char *
+BackendCatalogName() {
+	static char name[sizeof(PGDUCKLAKE_DUCKDB_CATALOG)];
+	if (name[0] == '\0') {
+		static const char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+		size_t length = sizeof(name) - 1;
+		memcpy(name, "pgdl", 4);
+		uint32 pid = (uint32)MyProcPid;
+		for (size_t i = length; i > 4; i--) {
+			name[i - 1] = digits[pid % 36];
+			pid /= 36;
+		}
+		name[length] = '\0';
+	}
+	return name;
+}
+
+/* The attach may have cached metadata this transaction wrote; bumped when such a transaction aborts. */
+static uint64 backend_catalog_generation = 0;
+static bool dispatched_after_write = false;
+
+static void
+BackendCatalogXactCallback(XactEvent event, void *) {
+	if (event == XACT_EVENT_ABORT && dispatched_after_write) {
+		backend_catalog_generation++;
+	}
+	if (event == XACT_EVENT_ABORT || event == XACT_EVENT_COMMIT) {
+		dispatched_after_write = false;
+	}
+}
+
+static void
+BackendCatalogSubXactCallback(SubXactEvent event, SubTransactionId, SubTransactionId, void *) {
+	if (event == SUBXACT_EVENT_ABORT_SUB && dispatched_after_write) {
+		backend_catalog_generation++;
+	}
+}
+
+static std::string
+DeparseForWorker(const Query *query) {
+	std::string sql;
+	SetDeparseCatalog(BackendCatalogName());
+	PG_TRY();
+	{
+		sql = pgddb::DeparseQuery(query);
+	}
+	PG_FINALLY();
+	{
+		SetDeparseCatalog(nullptr);
+	}
+	PG_END_TRY();
+	return sql;
+}
+
 /* pgddb_dispatch_hook; nullptr = in-process. */
 static duckdb::unique_ptr<pgddb::RemoteResult>
 DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefix, bool describe_only) {
@@ -253,7 +412,13 @@ DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefi
 	}
 
 	pgddb::QueryFrame frame;
-	frame.sql = pgddb::DeparseQuery(query);
+	frame.sql = DeparseForWorker(query);
+	if (TransactionIdIsValid(GetTopTransactionIdIfAny())) {
+		dispatched_after_write = true;
+	}
+	frame.backend_tag =
+	    duckdb::StringUtil::Format("%s:%d:%lld.%llu", BackendCatalogName(), (int)MyProcPid, (long long)MyStartTimestamp,
+	                               (unsigned long long)backend_catalog_generation);
 	if (sql_prefix && sql_prefix[0] != '\0') {
 		frame.sql = std::string(sql_prefix) + " " + frame.sql;
 	}
@@ -270,6 +435,8 @@ void
 InitDuckdbWorker() {
 	DuckLakeWorker::Get().Init();
 	pgddb::pgddb_dispatch_hook = DispatchToWorker;
+	RegisterXactCallback(BackendCatalogXactCallback, nullptr);
+	RegisterSubXactCallback(BackendCatalogSubXactCallback, nullptr);
 }
 
 } // namespace pgducklake

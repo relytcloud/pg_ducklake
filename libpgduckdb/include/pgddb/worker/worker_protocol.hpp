@@ -35,6 +35,8 @@ struct QueryFrame {
 	std::vector<std::pair<std::string, duckdb::Value>> settings;
 	// Prepare only: the worker replies SCHEMA then DONE without running the query.
 	bool describe_only = false;
+	// Extension-defined: names the state the worker keeps for the dispatching backend.
+	std::string backend_tag;
 };
 
 // What preparing a query reports. DuckDB reports no reliable result types
@@ -52,6 +54,8 @@ std::string EncodeSchemaFrame(const ResultSchema &schema);
 std::string EncodeChunkFrame(duckdb::DataChunk &chunk);
 std::string EncodeDoneFrame();
 std::string EncodeErrorFrame(const duckdb::ErrorData &error);
+// `error` with its raw message replaced.
+duckdb::ErrorData ErrorWithMessage(const duckdb::ErrorData &error, const std::string &message);
 std::string EncodeRpcFrame(const std::string &payload);
 
 // Decoders take a complete frame; the tag must match the decoder.

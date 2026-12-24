@@ -313,11 +313,18 @@ namespace pgducklake {
  * routing them to the DuckLake catalog; returns nullptr otherwise so the kernel
  * falls back to its "pgduckdb" storage catalog for heap/foreign tables and views.
  */
+static const char *deparse_catalog = PGDUCKLAKE_DUCKDB_CATALOG;
+
+void
+SetDeparseCatalog(const char *catalog) {
+	deparse_catalog = catalog ? catalog : PGDUCKLAKE_DUCKDB_CATALOG;
+}
+
 static List *
 DbAndSchemaForDucklake(const char *postgres_schema_name, const char *table_am_name) {
 	if (table_am_name == nullptr || strcmp(PGDUCKLAKE_TABLE_AM, table_am_name) != 0)
 		return nullptr;
-	return list_make2((void *)PGDUCKLAKE_DUCKDB_CATALOG, (void *)postgres_schema_name);
+	return list_make2((void *)deparse_catalog, (void *)postgres_schema_name);
 }
 
 /*

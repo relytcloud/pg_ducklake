@@ -638,6 +638,10 @@ PgDuckLakeMetadataManager::EnsureSnapshotTrigger() {
 
 bool
 PgDuckLakeMetadataManager::MetadataExists() {
+	// A worker session attaches a backend's catalog: the worker's own attach has checked already.
+	if (WorkerSessionContext()) {
+		return true;
+	}
 	// Base MetadataExists probes ducklake_metadata, aborting the PG txn when absent; scan pg_class instead.
 	bool initialized = IsInitialized();
 	if (initialized)

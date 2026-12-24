@@ -34,8 +34,8 @@ A query runs in the worker only when all of the following hold:
   over them and DuckLake foreign tables keep the whole query in-process;
 - it calls no ducklake-only function (`ducklake.query()`, snapshot or
   maintenance functions, ...);
-- its transaction has written nothing so far (it has no transaction ID), and
-  the backend's own DuckDB instance has no open transaction.
+- the backend's own DuckDB instance has no open transaction, that is, the
+  transaction has not written to a DuckLake table.
 
 `EXPLAIN` and `EXPLAIN ANALYZE` of such a query show the worker's plan.
 
@@ -51,6 +51,16 @@ PostgreSQL snapshot, so it follows the isolation level: under `READ COMMITTED`
 every statement sees the latest commit, under `REPEATABLE READ` the whole
 transaction keeps its first snapshot. In-process, a transaction block pins the
 DuckLake snapshot of its first DuckDB statement at every isolation level.
+
+### One catalog per backend
+
+The worker attaches the DuckLake once for every backend that dispatches to it,
+and a backend's queries only use its own attach. DuckLake caches schemas, table
+statistics and file lists per attach, so the backends share the engine, its
+threads and its memory, but never a cached view of the catalog. A backend's
+first dispatch pays for the attach, the worker drops it once the backend has
+exited, and a backend that rolls back a transaction which had written before
+dispatching gets a fresh one. Secrets are still shared by the whole engine.
 
 ## Settings
 
@@ -76,7 +86,8 @@ times `worker_page_size` bounds the memory results in flight can take, and a
 query whose backend consumes slowly waits for pages instead of buffering.
 Each query is admitted only once `worker_reserved_pages` pages are free for
 it and always makes progress on them, so a stalled client never blocks the
-others; the remaining pages are a shared overflow. Nested result types and
+others; the pages beyond `max_worker_sessions` times `worker_reserved_pages`
+are a shared overflow. Nested result types and
 rows larger than a page are sent through the message queue instead.
 
 ## Observing dispatch

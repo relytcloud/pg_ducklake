@@ -91,6 +91,9 @@ void SetAllowSubtransaction(bool allow);
  * Called by the maintenance worker; must run before the instance initializes. */
 void ForceSingleThreadedDuckDB();
 
+/* DuckDB catalog that deparsed queries name for DuckLake tables; nullptr restores the default. */
+void SetDeparseCatalog(const char *catalog);
+
 /* Set per-statement in the planner hook: force a DuckDB transaction for queries
  * that call a ducklake-only function, so bind and execute share one. */
 void SetForceScanTransaction(bool force);
