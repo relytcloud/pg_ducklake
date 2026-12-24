@@ -25,4 +25,13 @@ INSERT INTO tx_first_t VALUES (2);
 ROLLBACK;
 SELECT count(*) FROM tx_first_t;
 
+-- COMMIT inside a savepoint when the transaction did not use DuckDB
+CREATE TABLE tx_heap (id int);
+BEGIN;
+SAVEPOINT s;
+INSERT INTO tx_heap VALUES (1);
+COMMIT;
+SELECT count(*) FROM tx_heap;
+DROP TABLE tx_heap;
+
 DROP TABLE tx_first_t;

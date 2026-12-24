@@ -608,6 +608,9 @@ IsCommitUtilityStmt(PlannedStmt *pstmt) {
 
 void
 ForceDuckDBCommitOnExplicitCommit() {
+	auto *connection = pgducklake::DuckDBManager::Get().GetConnectionUnsafe();
+	if (!connection || !connection->context->transaction.HasActiveTransaction())
+		return;
 	try {
 		pgducklake::DuckDBQueryOrThrow("COMMIT");
 	} catch (const std::exception &e) {
