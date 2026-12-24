@@ -15,7 +15,7 @@ protected:
 	duckdb::DuckDB &Prime() override;
 	void BeforeSession() override;
 	void ConfigureSession(duckdb::Connection &con, const pgddb::QueryFrame &frame) override;
-	void RewriteErrorMessage(const pgddb::QueryFrame &frame, std::string &message) override;
+	void RewriteText(const pgddb::QueryFrame &frame, std::string &message) override;
 	std::string ServeRequest(const std::string &request) override;
 
 private:
@@ -37,6 +37,13 @@ public:
 private:
 	uint64_t token_;
 };
+
+// Backend: the worker holds a DuckDB transaction with this transaction's DuckLake writes.
+bool WorkerTransactionOpen();
+void CommitWorkerTransaction();
+
+// Backend: its own engine ran, so the worker's attach for this backend may hold stale catalog options.
+void InvalidateWorkerCatalog();
 
 // _PG_init: construct the singleton, register its hooks and install the dispatch gate.
 void InitDuckdbWorker();

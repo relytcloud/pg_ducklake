@@ -41,6 +41,7 @@ extern "C" {
 #include "storage/latch.h"
 #include "storage/lwlock.h"
 #include "storage/proc.h"
+#include "storage/procarray.h"
 #include "storage/shm_mq.h"
 #include "storage/shmem.h"
 #include "storage/spin.h"
@@ -75,8 +76,8 @@ struct WorkerInternals {
 		w.ConfigureSession(con, frame);
 	}
 	static void
-	RewriteErrorMessage(DuckdbWorker &w, const QueryFrame &frame, std::string &message) {
-		w.RewriteErrorMessage(frame, message);
+	RewriteText(DuckdbWorker &w, const QueryFrame &frame, std::string &message) {
+		w.RewriteText(frame, message);
 	}
 	static std::string
 	ServeRequest(DuckdbWorker &w, const std::string &request) {
@@ -722,7 +723,9 @@ struct WorkerSession {
 	shm_mq *resp_mq = nullptr;
 	shm_mq_handle *req = nullptr;
 	shm_mq_handle *resp = nullptr;
-	duckdb::unique_ptr<duckdb::Connection> con;
+	int backend_pid = 0;
+	duckdb::shared_ptr<duckdb::Connection> con; // guarded by g_transactions_mu once started
+	bool in_transaction = false;                // con is the backend transaction's; same guard
 	QueryFrame frame;
 	std::thread thread;
 	bool started = false;  // main thread only
@@ -761,9 +764,23 @@ struct Arena {
 	uint32 unadmitted = 0; // reservations of the sessions that can still be admitted
 } g_arena;
 
+// The DuckDB transaction kept open for a backend's transaction, on one
+// connection shared by that transaction's sessions.
+struct BackendTransaction {
+	int64_t backend_start;
+	uint32_t local_transaction_id;
+	duckdb::shared_ptr<duckdb::Connection> con;
+	int users = 0;                   // sessions whose thread is running
+	WorkerSession *runner = nullptr; // the session whose query the connection runs
+};
+
 std::vector<std::unique_ptr<WorkerSession>> g_sessions;
+std::mutex g_transactions_mu;
+std::condition_variable g_transactions_cv;
+std::unordered_map<int, BackendTransaction> g_transactions; // by backend pid
 std::mutex g_ctx_mutex;
-std::unordered_map<duckdb::ClientContext *, WorkerSession *> g_ctx_sessions;
+// The last entry answers: sessions of one transaction share a connection.
+std::unordered_map<duckdb::ClientContext *, std::vector<WorkerSession *>> g_ctx_sessions;
 duckdb::DuckDB *g_db = nullptr;
 Oid g_worker_dboid = InvalidOid;
 std::atomic<bool> g_engine_invalidated {false};
@@ -772,7 +789,97 @@ WorkerSession *
 SessionFor(duckdb::ClientContext &context) {
 	std::lock_guard<std::mutex> lock(g_ctx_mutex);
 	auto it = g_ctx_sessions.find(&context);
-	return it == g_ctx_sessions.end() ? nullptr : it->second;
+	return it == g_ctx_sessions.end() ? nullptr : it->second.back();
+}
+
+LocalTransactionId
+LocalTransactionIdOf(PGPROC *proc) {
+#if PG_VERSION_NUM >= 170000
+	return proc->vxid.lxid;
+#else
+	return proc->lxid;
+#endif
+}
+
+void
+RollbackTransaction(BackendTransaction &transaction) {
+	try {
+		transaction.con->Rollback();
+	} catch (std::exception &) {
+	}
+}
+
+// Session thread: picks the session's connection. A transaction of the same
+// backend that the frame does not continue has ended without a commit.
+void
+AcquireConnection(WorkerSession &s) {
+	auto &frame = s.frame;
+	std::unique_lock<std::mutex> lock(g_transactions_mu);
+	for (;;) {
+		auto it = g_transactions.find(s.backend_pid);
+		if (it == g_transactions.end()) {
+			break;
+		}
+		auto &transaction = it->second;
+		if (frame.in_transaction && !frame.begins_transaction && transaction.backend_start == frame.backend_start &&
+		    transaction.local_transaction_id == frame.local_transaction_id) {
+			transaction.users++;
+			s.con = transaction.con;
+			s.in_transaction = true;
+			return;
+		}
+		if (transaction.users == 0) {
+			RollbackTransaction(transaction);
+			g_transactions.erase(it);
+			break;
+		}
+		g_transactions_cv.wait(lock);
+		if (s.cancelled) {
+			throw duckdb::InterruptException();
+		}
+	}
+	if (!frame.in_transaction) {
+		return;
+	}
+	if (!frame.begins_transaction) {
+		throw duckdb::IOException("the duckdb worker no longer holds this transaction");
+	}
+	s.con->BeginTransaction();
+	g_transactions[s.backend_pid] = {frame.backend_start, frame.local_transaction_id, s.con, 1, nullptr};
+	s.in_transaction = true;
+}
+
+// Session thread: a transaction that is no longer open (committed) goes away with its last session.
+void
+ReleaseConnection(WorkerSession &s) {
+	std::lock_guard<std::mutex> lock(g_transactions_mu);
+	if (s.in_transaction) {
+		auto it = g_transactions.find(s.backend_pid);
+		auto &transaction = it->second;
+		if (transaction.runner == &s) {
+			transaction.runner = nullptr;
+		}
+		if (--transaction.users == 0 && !transaction.con->context->transaction.HasActiveTransaction()) {
+			g_transactions.erase(it);
+		}
+	}
+	g_transactions_cv.notify_all();
+}
+
+// Main thread: roll back the transactions whose backend transaction is gone.
+void
+RollbackEndedTransactions() {
+	std::lock_guard<std::mutex> lock(g_transactions_mu);
+	for (auto it = g_transactions.begin(); it != g_transactions.end();) {
+		auto &transaction = it->second;
+		PGPROC *proc = transaction.users == 0 ? BackendPidGetProc(it->first) : nullptr;
+		if (transaction.users > 0 || (proc && LocalTransactionIdOf(proc) == transaction.local_transaction_id)) {
+			++it;
+			continue;
+		}
+		RollbackTransaction(transaction);
+		it = g_transactions.erase(it);
+	}
 }
 
 // Session thread: a reserved page if the session has credit left, else an
@@ -886,9 +993,31 @@ PushFrame(WorkerSession &s, std::string frame) {
 }
 
 void
+RewriteChunkText(WorkerSession &s, duckdb::DataChunk &chunk) {
+	for (idx_t col = 0; col < chunk.ColumnCount(); col++) {
+		if (chunk.data[col].GetType().id() != duckdb::LogicalTypeId::VARCHAR) {
+			continue;
+		}
+		for (idx_t row = 0; row < chunk.size(); row++) {
+			auto value = chunk.GetValue(col, row);
+			if (value.IsNull()) {
+				continue;
+			}
+			std::string text = duckdb::StringValue::Get(value);
+			WorkerInternals::RewriteText(*g_worker, s.frame, text);
+			chunk.SetValue(col, row, duckdb::Value(text));
+		}
+	}
+}
+
+void
 RunSessionQuery(WorkerSession &s) {
 	auto &con = *s.con;
 	WorkerInternals::ConfigureSession(*g_worker, con, s.frame);
+	if (s.in_transaction) {
+		std::lock_guard<std::mutex> lock(g_transactions_mu);
+		g_transactions.find(s.backend_pid)->second.runner = &s;
+	}
 
 	auto prepared = con.Prepare(s.frame.sql);
 	if (prepared->HasError()) {
@@ -923,6 +1052,9 @@ RunSessionQuery(WorkerSession &s) {
 		if (chunk->size() == 0) {
 			break;
 		}
+		if (s.frame.rewrite_output) {
+			RewriteChunkText(s, *chunk);
+		}
 		if (!by_reference) {
 			PushFrame(s, EncodeChunkFrame(*chunk));
 			continue;
@@ -955,26 +1087,33 @@ RunSessionQuery(WorkerSession &s) {
 
 void
 SessionThreadMain(WorkerSession *s) {
-	auto *context = s->con->context.get();
-	{
-		std::lock_guard<std::mutex> lock(g_ctx_mutex);
-		g_ctx_sessions[context] = s;
-	}
+	duckdb::ClientContext *context = nullptr;
 	try {
+		AcquireConnection(*s);
+		context = s->con->context.get();
+		{
+			std::lock_guard<std::mutex> lock(g_ctx_mutex);
+			g_ctx_sessions[context].push_back(s);
+		}
 		RunSessionQuery(*s);
 	} catch (std::exception &ex) {
 		duckdb::ErrorData error(ex);
 		std::string message = error.RawMessage().empty() ? error.Message() : error.RawMessage();
-		WorkerInternals::RewriteErrorMessage(*g_worker, s->frame, message);
+		WorkerInternals::RewriteText(*g_worker, s->frame, message);
 		PushFrame(*s, EncodeErrorFrame(ErrorWithMessage(error, message)));
 	}
 	if (duckdb::ValidChecker::IsInvalidated(*g_db->instance)) {
 		g_engine_invalidated = true;
 	}
-	{
+	if (context) {
 		std::lock_guard<std::mutex> lock(g_ctx_mutex);
-		g_ctx_sessions.erase(context);
+		auto &sessions = g_ctx_sessions[context];
+		sessions.erase(std::find(sessions.begin(), sessions.end(), s));
+		if (sessions.empty()) {
+			g_ctx_sessions.erase(context);
+		}
 	}
+	ReleaseConnection(*s);
 	s->done = true;
 	SetLatch(MyLatch);
 }
@@ -1010,7 +1149,13 @@ DetachSession(WorkerSession &s) {
 	}
 	g_arena.cv.notify_all();
 	if (s.started) {
-		s.con->Interrupt();
+		// A transaction's connection may be running another session's query by now.
+		std::lock_guard<std::mutex> lock(g_transactions_mu);
+		auto it = g_transactions.find(s.backend_pid);
+		if (!s.in_transaction || (it != g_transactions.end() && it->second.runner == &s)) {
+			s.con->Interrupt();
+		}
+		g_transactions_cv.notify_all();
 	}
 }
 
@@ -1196,6 +1341,7 @@ AdmitSessions() {
 			continue;
 		}
 		auto session = std::make_unique<WorkerSession>();
+		session->backend_pid = hdr->backend_pid;
 		session->credit = reserved;
 		session->seg = seg;
 		session->req_mq = (shm_mq *)(base + REQUEST_OFFSET);
@@ -1207,7 +1353,7 @@ AdmitSessions() {
 		session->resp = shm_mq_attach(session->resp_mq, seg, nullptr);
 		MemoryContextSwitchTo(old_context);
 		try {
-			session->con = duckdb::make_uniq<duckdb::Connection>(*g_db);
+			session->con = duckdb::make_shared_ptr<duckdb::Connection>(*g_db);
 		} catch (std::exception &) {
 			shm_mq_detach(session->req);
 			shm_mq_detach(session->resp);
@@ -1237,6 +1383,7 @@ DrainSessions() {
 void
 WorkerExitCallback(int, Datum) {
 	DrainSessions();
+	g_transactions.clear();
 	SpinLockAcquire(&g_shmem->lock);
 	WorkerEntry *entry = FindEntry(g_worker_dboid);
 	if (entry && entry->pid == MyProcPid) {
@@ -1320,6 +1467,7 @@ WorkerMainLoop(DuckdbWorker &worker, Oid dboid) {
 			}
 		}
 		ReapSessions();
+		RollbackEndedTransactions();
 		AdmitSessions();
 	}
 }
@@ -1352,6 +1500,14 @@ duckdb::unique_ptr<RemoteResult>
 DuckdbWorker::Dispatch(QueryFrame frame) {
 	if (!g_shmem) {
 		throw duckdb::IOException("the duckdb worker needs the extension in shared_preload_libraries");
+	}
+	if (frame.in_transaction) {
+		frame.backend_start = MyStartTimestamp;
+#if PG_VERSION_NUM >= 170000
+		frame.local_transaction_id = MyProc->vxid.lxid;
+#else
+		frame.local_transaction_id = MyProc->lxid;
+#endif
 	}
 	auto session = duckdb::make_uniq<BackendSession>(*this);
 	session->Open(frame);
@@ -1439,7 +1595,7 @@ WorkerSessionAlias::WorkerSessionAlias(duckdb::ClientContext &session, duckdb::C
 	if (it == g_ctx_sessions.end()) {
 		throw duckdb::IOException("no duckdb worker session for this connection");
 	}
-	g_ctx_sessions[alias_] = it->second;
+	g_ctx_sessions[alias_] = {it->second.back()};
 }
 
 WorkerSessionAlias::~WorkerSessionAlias() {

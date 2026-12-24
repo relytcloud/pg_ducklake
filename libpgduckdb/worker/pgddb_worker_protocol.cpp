@@ -117,6 +117,11 @@ EncodeQueryFrame(const QueryFrame &frame) {
 		WriteNamedValues(s, 102, "settings", frame.settings);
 		s.WriteProperty(103, "describe_only", frame.describe_only);
 		s.WriteProperty(104, "backend_tag", frame.backend_tag);
+		s.WriteProperty(105, "in_transaction", frame.in_transaction);
+		s.WriteProperty(106, "begins_transaction", frame.begins_transaction);
+		s.WriteProperty(107, "backend_start", frame.backend_start);
+		s.WriteProperty(108, "local_transaction_id", frame.local_transaction_id);
+		s.WriteProperty(109, "rewrite_output", frame.rewrite_output);
 	});
 }
 
@@ -189,6 +194,11 @@ DecodeQueryFrame(const char *data, size_t len) {
 		frame.settings = ReadNamedValues(d, 102, "settings");
 		frame.describe_only = d.ReadProperty<bool>(103, "describe_only");
 		frame.backend_tag = d.ReadProperty<std::string>(104, "backend_tag");
+		frame.in_transaction = d.ReadProperty<bool>(105, "in_transaction");
+		frame.begins_transaction = d.ReadProperty<bool>(106, "begins_transaction");
+		frame.backend_start = d.ReadProperty<int64_t>(107, "backend_start");
+		frame.local_transaction_id = d.ReadProperty<uint32_t>(108, "local_transaction_id");
+		frame.rewrite_output = d.ReadProperty<bool>(109, "rewrite_output");
 	});
 	return frame;
 }

@@ -263,7 +263,7 @@ See [access_control.md](access_control.md) for role usage details.
 
 ### `ducklake.use_shared_worker`
 
-Plan and run eligible read-only queries in the shared per-database DuckDB worker instead of this backend's own DuckDB instance. A backend whose queries are all dispatched never creates an instance. See [shared_worker.md](shared_worker.md) for what is dispatched and what stays in-process.
+Plan and run eligible queries and writes in the shared per-database DuckDB worker instead of this backend's own DuckDB instance. A backend whose queries are all dispatched never creates an instance. See [shared_worker.md](shared_worker.md) for what is dispatched and what stays in-process.
 
 - **Default**: `false`
 - **Access**: Per-session

@@ -3,6 +3,7 @@
 #include "pgducklake/create_options.hpp"
 #include "pgducklake/direct_insert/direct_insert.hpp"
 #include "pgducklake/duckdb_manager.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/ducklake_fdw.hpp"
 #include "pgducklake/ducklake_table.hpp"
 #include "pgducklake/ducklake_types.hpp"
@@ -733,6 +734,14 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 	if (IsCommitUtilityStmt(pstmt) && pgducklake::DuckDBManager::IsInitialized()) {
 		elog(DEBUG1, "pg_ducklake utility hook caught COMMIT");
 		ForceDuckDBCommitOnExplicitCommit();
+	}
+	if (IsCommitUtilityStmt(pstmt) && pgducklake::WorkerTransactionOpen()) {
+		try {
+			pgducklake::CommitWorkerTransaction();
+		} catch (const std::exception &e) {
+			ereport(ERROR, (errmsg("pg_ducklake commit hook failed to commit DuckDB: %s",
+			                       pgducklake::DuckDBErrorMessage(e).c_str())));
+		}
 	}
 
 	Node *parsetree = pstmt->utilityStmt;

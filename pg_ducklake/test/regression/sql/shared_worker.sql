@@ -1,4 +1,4 @@
--- Read-only SELECTs planned and run by the shared per-database duckdb worker.
+-- Queries and writes planned and run by the shared per-database duckdb worker.
 CREATE TABLE sw_t (i int, d double precision, s text, b boolean, ts timestamp, dt date, n numeric(10, 2)) USING ducklake;
 INSERT INTO sw_t
 SELECT g, g * 1.5, 'row' || g, g % 2 = 0, '2024-01-01'::timestamp + g * interval '1 hour', ('2024-01-01'::date + g * interval '1 day')::date, g * 0.25
@@ -44,8 +44,7 @@ SELECT num_nulls(i, d) FROM sw_t;
 SELECT backend_has_engine FROM ducklake.worker_stats();
 SET ducklake.use_shared_worker = on;
 
--- Dispatch gate: only read-only SELECTs over DuckLake tables leave this
--- backend, and only while its transaction has written nothing.
+-- Dispatch gate: only statements over DuckLake tables alone leave this backend.
 SELECT sw_total() AS before \gset
 SELECT count(*) FROM sw_t;
 SELECT sw_total() > :before AS dispatched;
@@ -60,7 +59,7 @@ SELECT sw_total() AS before \gset
 SELECT t.i FROM sw_t t JOIN sw_tmp x ON x.i = t.i;
 SELECT sw_total() > :before AS dispatched;
 
--- A transaction block dispatches until it writes; then it reads its own writes in-process.
+-- A transaction block keeps dispatching after it writes, and reads its own writes.
 BEGIN;
 SELECT sw_total() AS before \gset
 SELECT count(*) FROM sw_small;
@@ -190,6 +189,93 @@ SELECT id, v FROM sw_variant ORDER BY id;
 SET ducklake.use_shared_worker = off;
 SELECT id, v FROM sw_variant ORDER BY id;
 DROP TABLE sw_variant;
+
+-- Writes run in the worker too: a statement outside a transaction block
+-- commits there with its statement, and the backend still has no DuckDB.
+CREATE TABLE sw_w (i int, s text) USING ducklake;
+\c -
+SET ducklake.use_shared_worker = on;
+INSERT INTO sw_w SELECT g, 'r' || g FROM generate_series(1, 5) g;
+INSERT INTO sw_w VALUES (10, 'ten');
+UPDATE sw_w SET s = 'upd' WHERE i <= 2;
+\echo :ROW_COUNT
+DELETE FROM sw_w WHERE i = 3;
+MERGE INTO sw_w t USING sw_small sm ON t.i = sm.i
+WHEN MATCHED THEN UPDATE SET s = sm.s
+WHEN NOT MATCHED THEN INSERT VALUES (sm.i + 100, sm.s);
+PREPARE sw_ins(int, text) AS INSERT INTO sw_w VALUES ($1, $2);
+EXECUTE sw_ins(11, 'eleven');
+EXECUTE sw_ins(12, NULL);
+DEALLOCATE sw_ins;
+SELECT * FROM sw_w ORDER BY i;
+
+-- A transaction block's writes stay in one DuckDB transaction of the worker,
+-- which commits or rolls back with the PostgreSQL transaction.
+BEGIN;
+INSERT INTO sw_w VALUES (20, 'twenty');
+UPDATE sw_w SET s = 'x' WHERE i = 20;
+INSERT INTO sw_heap VALUES (20, 'twenty');
+SELECT i, s FROM sw_w WHERE i >= 12 ORDER BY i;
+COMMIT;
+SELECT i, s FROM sw_w WHERE i >= 12 ORDER BY i;
+BEGIN;
+DELETE FROM sw_w;
+SELECT count(*) FROM sw_w;
+ROLLBACK;
+SELECT count(*) FROM sw_w;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT count(*) FROM sw_w;
+DELETE FROM sw_w WHERE i = 20;
+SELECT count(*) FROM sw_w;
+COMMIT;
+SELECT count(*) FROM sw_w;
+SELECT backend_has_engine FROM ducklake.worker_stats();
+-- A failed statement aborts both transactions.
+BEGIN;
+INSERT INTO sw_w VALUES (30, 'thirty');
+INSERT INTO sw_w SELECT 1 / (i - 1), 'zero' FROM sw_w WHERE i = 1;
+ROLLBACK;
+SELECT count(*) FROM sw_w WHERE i = 30;
+-- Like in-process, no savepoints once DuckDB holds a transaction.
+BEGIN;
+INSERT INTO sw_w VALUES (31, 'x');
+SAVEPOINT sp;
+ROLLBACK;
+BEGIN;
+SAVEPOINT sp;
+INSERT INTO sw_w VALUES (31, 'x');
+ROLLBACK;
+-- A transaction that wrote in the worker cannot move to this backend's DuckDB.
+BEGIN;
+INSERT INTO sw_w VALUES (32, 'x');
+INSERT INTO sw_w SELECT i, label FROM sw_heap;
+ROLLBACK;
+BEGIN;
+INSERT INTO sw_w VALUES (33, 'x');
+ALTER TABLE sw_w ADD COLUMN extra int;
+ROLLBACK;
+-- The other way around works: the transaction stays in this backend.
+BEGIN;
+INSERT INTO sw_w SELECT i + 200, label FROM sw_heap WHERE i = 1;
+INSERT INTO sw_w VALUES (34, 'x');
+SELECT i, s FROM sw_w WHERE i IN (34, 201) ORDER BY i;
+COMMIT;
+SELECT i, s FROM sw_w WHERE i IN (34, 201) ORDER BY i;
+-- Loops over a query of the writing transaction.
+BEGIN;
+INSERT INTO sw_w VALUES (40, 'forty');
+DO $$
+DECLARE
+	r record;
+BEGIN
+	FOR r IN SELECT i FROM sw_w WHERE i >= 34 ORDER BY i LOOP
+		UPDATE sw_w SET s = 'loop' WHERE i = r.i;
+	END LOOP;
+END $$;
+SELECT i, s FROM sw_w WHERE i >= 34 ORDER BY i;
+COMMIT;
+SELECT i, s FROM sw_w WHERE i >= 34 ORDER BY i;
+DROP TABLE sw_w;
 
 RESET ducklake.use_shared_worker;
 DROP FUNCTION sw_total();

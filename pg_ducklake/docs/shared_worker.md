@@ -2,15 +2,16 @@
 
 By default every PostgreSQL backend embeds its own DuckDB instance, so each
 connection pays for its own DuckDB startup, threads, memory and caches. With
-`ducklake.use_shared_worker = on`, eligible read-only queries are instead
+`ducklake.use_shared_worker = on`, eligible queries and writes are instead
 dispatched to one background worker per database (`pg_ducklake duckdb worker`
 in `pg_stat_activity`) that hosts a single DuckDB engine shared by all
 backends. The worker starts on the first dispatch and keeps running. Dispatch
 needs `pg_ducklake` in `shared_preload_libraries` (it registers shared memory
 at startup).
 
-A dispatched query is planned, explained and run by the worker, so a backend
-whose queries are all dispatched never creates a DuckDB instance of its own.
+A dispatched statement is planned, explained and run by the worker, so a
+backend whose statements are all dispatched never creates a DuckDB instance of
+its own.
 The first statement that is not eligible (see below) creates one, and the
 backend keeps it until it exits.
 
@@ -22,35 +23,53 @@ visibility are unchanged.
 ```sql
 SET ducklake.use_shared_worker = on;
 SELECT count(*) FROM my_ducklake_table;   -- planned and run in the worker
+DELETE FROM my_ducklake_table WHERE id < 10;   -- so is this
 ```
 
 ## What is dispatched
 
-A query runs in the worker only when all of the following hold:
+A statement runs in the worker only when all of the following hold:
 
-- it is a plain `SELECT` (no `INSERT`/`UPDATE`/`DELETE`, DDL, `COPY`, or
-  data-modifying CTE);
+- it is a `SELECT`, `INSERT`, `UPDATE`, `DELETE` or `MERGE` (no DDL, `COPY`,
+  or data-modifying CTE);
 - it references no PostgreSQL relation: heap tables, temporary tables, views
   over them and DuckLake foreign tables keep the whole query in-process;
 - it calls no ducklake-only function (`ducklake.query()`, snapshot or
   maintenance functions, ...);
 - the backend's own DuckDB instance has no open transaction, that is, the
-  transaction has not written to a DuckLake table.
+  transaction has not already written to a DuckLake table in-process.
 
-`EXPLAIN` and `EXPLAIN ANALYZE` of such a query show the worker's plan.
+`EXPLAIN` and `EXPLAIN ANALYZE` of such a statement show the worker's plan.
+
+Inserts that the backend writes natively, without any DuckDB (see
+`ducklake.enable_direct_insert`), are unaffected.
 
 Everything else runs in-process, exactly as with
 `ducklake.use_shared_worker = off`.
 
 ### Transaction blocks
 
-Statements of a transaction block are dispatched one by one until the
-transaction writes; from then on it reads its own writes in-process. Each
-dispatched statement reads the DuckLake snapshot visible to the backend's
-PostgreSQL snapshot, so it follows the isolation level: under `READ COMMITTED`
-every statement sees the latest commit, under `REPEATABLE READ` the whole
-transaction keeps its first snapshot. In-process, a transaction block pins the
-DuckLake snapshot of its first DuckDB statement at every isolation level.
+Until a transaction block writes, its statements are dispatched one by one.
+Each reads the DuckLake snapshot visible to the backend's PostgreSQL snapshot,
+so it follows the isolation level: under `READ COMMITTED` every statement sees
+the latest commit, under `REPEATABLE READ` the whole transaction keeps its
+first snapshot. In-process, a transaction block pins the DuckLake snapshot of
+its first DuckDB statement at every isolation level.
+
+The first dispatched write opens a DuckDB transaction in the worker that
+belongs to this PostgreSQL transaction. Every later statement of the block
+runs in it, so the block reads its own writes and, as in-process, keeps the
+DuckLake snapshot of that first write. `COMMIT` commits it: the worker writes
+the data files and the backend writes the DuckLake metadata inside its own
+transaction. A rollback, an error or a lost connection rolls it back in the
+worker. As in-process, `SAVEPOINT` is not available while it is open.
+
+The two engines cannot share a transaction. Once a block has written in the
+worker, a statement that needs the backend's DuckDB (DDL on a DuckLake table,
+a join with a PostgreSQL table, a ducklake-only function) fails; a block that
+needs both must run with `ducklake.use_shared_worker = off`, or use the
+backend's DuckDB before its first DuckLake write, which keeps the whole block
+in-process. A write outside a transaction block commits with its statement.
 
 ### One catalog per backend
 
@@ -59,8 +78,9 @@ and a backend's queries only use its own attach. DuckLake caches schemas, table
 statistics and file lists per attach, so the backends share the engine, its
 threads and its memory, but never a cached view of the catalog. A backend's
 first dispatch pays for the attach, the worker drops it once the backend has
-exited, and a backend that rolls back a transaction which had written before
-dispatching gets a fresh one. Secrets are still shared by the whole engine.
+exited, and replaces it after the backend rolled back a transaction that had
+written, or used its own DuckDB instance (which may have changed catalog
+options). Secrets are still shared by the whole engine.
 
 ## Settings
 
@@ -109,9 +129,14 @@ A query that did not change `total_sessions` ran in-process.
 
 ## Limitations
 
-- Only read-only `SELECT` statements are dispatched (see above); a backend
-  that writes, runs DDL or joins PostgreSQL tables creates its own DuckDB
-  instance.
+- DDL, `COPY`, ducklake-only functions and statements that also read
+  PostgreSQL tables are not dispatched (see above); a backend that runs one
+  creates its own DuckDB instance, and a transaction block cannot run one after
+  it wrote in the worker.
+- DuckDB session state set through `ducklake.raw_query()` lives in the
+  backend's instance and does not reach the worker.
+  `ducklake.last_committed_snapshot()` does not report commits made in the
+  worker.
 - Planning costs one extra round trip to the worker per plan.
 - Inlined rows of a table are shipped whole from the backend to the worker
   for each query that reads them.

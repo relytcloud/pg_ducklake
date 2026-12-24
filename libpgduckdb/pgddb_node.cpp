@@ -381,13 +381,15 @@ Duckdb_ExecCustomScan_Cpp(CustomScanState *node) {
 		}
 
 		bool already_executed = duckdb_scan_state->is_executed;
-		if (!already_executed && duckdb_scan_state->remote_result) {
-			auto &types = duckdb_scan_state->remote_result->Schema().types;
-			CheckResultTypes(duckdb_scan_state, types);
-			duckdb_scan_state->column_count = types.size();
-			duckdb_scan_state->is_executed = true;
-		} else if (!already_executed) {
-			ExecuteQuery(duckdb_scan_state);
+		if (!already_executed) {
+			if (duckdb_scan_state->remote_result) {
+				auto &types = duckdb_scan_state->remote_result->Schema().types;
+				CheckResultTypes(duckdb_scan_state, types);
+				duckdb_scan_state->column_count = types.size();
+				duckdb_scan_state->is_executed = true;
+			} else {
+				ExecuteQuery(duckdb_scan_state);
+			}
 
 			// PG only sets es_processed via ModifyTable, which our CustomScan replaced.
 			// DuckDB's DML result is (Count BIGINT): read it into es_processed and end the

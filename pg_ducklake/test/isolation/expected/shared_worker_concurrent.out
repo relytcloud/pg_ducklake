@@ -97,3 +97,29 @@ count
   101
 (1 row)
 
+
+starting permutation: s1_begin s1_insert s2_begin s2_insert s2_count s1_commit s2_count s2_commit s1_count
+step s1_begin: BEGIN;
+step s1_insert: INSERT INTO swc VALUES (101);
+step s2_begin: BEGIN;
+step s2_insert: INSERT INTO swc VALUES (103);
+step s2_count: SELECT count(*) FROM swc;
+count
+-----
+  101
+(1 row)
+
+step s1_commit: COMMIT;
+step s2_count: SELECT count(*) FROM swc;
+count
+-----
+  101
+(1 row)
+
+step s2_commit: COMMIT;
+step s1_count: SELECT count(*) FROM swc;
+count
+-----
+  102
+(1 row)
+

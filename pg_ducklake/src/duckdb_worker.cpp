@@ -12,6 +12,7 @@
  */
 
 #include "pgducklake/constants.hpp"
+#include "pgducklake/direct_insert/direct_insert.hpp"
 #include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/functions.hpp"
@@ -172,11 +173,14 @@ EnsureBackendCatalog(duckdb::Connection &con, const BackendTag &tag) {
 		// Kept with its pid so a failed attach is still cleaned up.
 		g_backend_catalogs[tag.catalog] = {tag.pid, ""};
 	}
+	// Not on the session's connection: its transaction could roll the attach back.
+	duckdb::Connection attach(*con.context->db);
+	pgddb::WorkerSessionAlias alias(*con.context, *attach.context);
 	auto name = duckdb::SQLIdentifier::ToString(tag.catalog);
-	RunOrThrow(con, "DETACH DATABASE IF EXISTS " + name);
-	RunOrThrow(con, "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " + name +
-	                    " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG
-	                    ")");
+	RunOrThrow(attach, "DETACH DATABASE IF EXISTS " + name);
+	RunOrThrow(attach, "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " + name +
+	                       " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED
+	                       ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG ")");
 	std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
 	g_backend_catalogs[tag.catalog] = {tag.pid, tag.generation};
 }
@@ -215,7 +219,7 @@ DuckLakeWorker::ConfigureSession(duckdb::Connection &con, const pgddb::QueryFram
 
 /* Messages name the DuckLake like in-process ones; both names have the same length, so error carets stay put. */
 void
-DuckLakeWorker::RewriteErrorMessage(const pgddb::QueryFrame &frame, std::string &message) {
+DuckLakeWorker::RewriteText(const pgddb::QueryFrame &frame, std::string &message) {
 	message =
 	    duckdb::StringUtil::Replace(message, ParseBackendTag(frame.backend_tag).catalog, PGDUCKLAKE_DUCKDB_CATALOG);
 }
@@ -326,13 +330,21 @@ DuckLakeWorker::ServeRequest(const std::string &request) {
 	return pgddb::EncodeQueryResult(*result);
 }
 
-/* Only read-only SELECTs that need nothing from this backend except DuckLake metadata go to the worker. */
+/* Set by the transaction's first dispatched write; from then on all its DuckDB statements run in the worker. */
+static bool worker_transaction_open = false;
+
+bool
+WorkerTransactionOpen() {
+	return worker_transaction_open;
+}
+
+/* Only statements that need nothing from this backend except DuckLake metadata go to the worker. */
 static bool
 ShouldDispatch(const Query *query) {
 	if (!use_shared_worker || pgddb::InDuckdbWorker()) {
 		return false;
 	}
-	if (query->commandType != CMD_SELECT || query->hasModifyingCTE) {
+	if (query->hasModifyingCTE) {
 		return false;
 	}
 	if (IsInParallelMode() || RecoveryInProgress()) {
@@ -349,7 +361,7 @@ ShouldDispatch(const Query *query) {
 	return !pgddb::ContainsPostgresTable((Node *)query, NULL) && !QueryReferencesDucklakeOnlyFunc(query);
 }
 
-/* This backend's attach in the worker. Same length as the in-process catalog name (see RewriteErrorMessage). */
+/* This backend's attach in the worker. Same length as the in-process catalog name (see RewriteText). */
 static const char *
 BackendCatalogName() {
 	static char name[sizeof(PGDUCKLAKE_DUCKDB_CATALOG)];
@@ -370,14 +382,54 @@ BackendCatalogName() {
 /* The attach may have cached metadata this transaction wrote; bumped when such a transaction aborts. */
 static uint64 backend_catalog_generation = 0;
 static bool dispatched_after_write = false;
+static bool worker_catalog_stale = false;
+
+void
+InvalidateWorkerCatalog() {
+	worker_catalog_stale = true;
+}
+
+static pgddb::QueryFrame
+WorkerFrame(std::string sql) {
+	if (worker_catalog_stale) {
+		worker_catalog_stale = false;
+		backend_catalog_generation++;
+	}
+	pgddb::QueryFrame frame;
+	frame.sql = std::move(sql);
+	frame.backend_tag =
+	    duckdb::StringUtil::Format("%s:%d:%lld.%llu", BackendCatalogName(), (int)MyProcPid, (long long)MyStartTimestamp,
+	                               (unsigned long long)backend_catalog_generation);
+	frame.in_transaction = worker_transaction_open;
+	frame.settings.emplace_back("TimeZone", duckdb::Value(pgddb::pg::GetConfigOption("TimeZone")));
+	if (default_table_path && default_table_path[0] != '\0') {
+		frame.settings.emplace_back("ducklake_default_table_path", duckdb::Value(default_table_path));
+	}
+	return frame;
+}
+
+/* The worker commits; DuckLake's metadata writes come back and join this transaction. */
+void
+CommitWorkerTransaction() {
+	auto result = DuckLakeWorker::Get().Dispatch(WorkerFrame("COMMIT"));
+	worker_transaction_open = false;
+	result->Schema();
+	while (result->Fetch()) {
+	}
+	ResetDirectInsertCaches();
+}
 
 static void
 BackendCatalogXactCallback(XactEvent event, void *) {
+	if (event == XACT_EVENT_PRE_COMMIT && worker_transaction_open) {
+		InvokeCPPFunc(CommitWorkerTransaction);
+	}
 	if (event == XACT_EVENT_ABORT && dispatched_after_write) {
 		backend_catalog_generation++;
 	}
 	if (event == XACT_EVENT_ABORT || event == XACT_EVENT_COMMIT) {
 		dispatched_after_write = false;
+		worker_transaction_open = false;
 	}
 }
 
@@ -408,26 +460,36 @@ DeparseForWorker(const Query *query) {
 static duckdb::unique_ptr<pgddb::RemoteResult>
 DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefix, bool describe_only) {
 	if (!ShouldDispatch(query)) {
+		if (worker_transaction_open) {
+			throw duckdb::NotImplementedException(
+			    "this transaction already wrote DuckLake tables in the shared worker, and this statement needs "
+			    "DuckDB in the backend; set ducklake.use_shared_worker = off before the transaction's first "
+			    "DuckLake write");
+		}
 		return nullptr;
 	}
+	bool explains = sql_prefix && sql_prefix[0] != '\0';
+	bool writes = query->commandType != CMD_SELECT && !describe_only && (!explains || strstr(sql_prefix, "ANALYZE"));
+	if (writes && IsSubTransaction()) {
+		throw duckdb::NotImplementedException("SAVEPOINT and subtransactions are not supported in DuckDB");
+	}
 
-	pgddb::QueryFrame frame;
-	frame.sql = DeparseForWorker(query);
+	std::string sql = DeparseForWorker(query);
+	if (explains) {
+		sql = std::string(sql_prefix) + " " + sql;
+	}
 	if (TransactionIdIsValid(GetTopTransactionIdIfAny())) {
 		dispatched_after_write = true;
 	}
-	frame.backend_tag =
-	    duckdb::StringUtil::Format("%s:%d:%lld.%llu", BackendCatalogName(), (int)MyProcPid, (long long)MyStartTimestamp,
-	                               (unsigned long long)backend_catalog_generation);
-	if (sql_prefix && sql_prefix[0] != '\0') {
-		frame.sql = std::string(sql_prefix) + " " + frame.sql;
-	}
+	/* Like in-process: a write outside a transaction block commits with its statement. */
+	bool begins = writes && !worker_transaction_open && IsInTransactionBlock(true);
+	worker_transaction_open |= begins;
+
+	pgddb::QueryFrame frame = WorkerFrame(std::move(sql));
+	frame.begins_transaction = begins;
+	frame.rewrite_output = explains;
 	frame.describe_only = describe_only;
 	frame.params = pgddb::DispatchParameters(params);
-	frame.settings.emplace_back("TimeZone", duckdb::Value(pgddb::pg::GetConfigOption("TimeZone")));
-	if (default_table_path && default_table_path[0] != '\0') {
-		frame.settings.emplace_back("ducklake_default_table_path", duckdb::Value(default_table_path));
-	}
 	return DuckLakeWorker::Get().Dispatch(std::move(frame));
 }
 

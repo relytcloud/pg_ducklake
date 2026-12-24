@@ -1,6 +1,7 @@
 #include "pgducklake/constants.hpp"
 #include "pgducklake/ducklake_secret.hpp"
 #include "pgducklake/duckdb_manager.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/functions.hpp"
 #include "pgducklake/guc.hpp"
 
@@ -132,6 +133,7 @@ DuckDBManager::OnPostInit(duckdb::ClientContext &context) {
 
 void
 DuckDBManager::RefreshConnectionState(duckdb::ClientContext &context) {
+	InvalidateWorkerCatalog();
 	// Reconcile ducklake_default_table_path on every GetConnection: a per-table
 	// WITH override wins over the ducklake.default_table_path session GUC. Only
 	// issue SET/RESET when the desired value changes, so the common (no path)
@@ -433,6 +435,10 @@ SetForceScanTransaction(bool force) {
 
 bool
 DuckDBManager::ShouldBeginTransaction() {
+	if (WorkerTransactionOpen()) {
+		throw duckdb::NotImplementedException(
+		    "this transaction already wrote DuckLake tables in the shared worker and cannot use DuckDB in the backend");
+	}
 	return ::pgddb::DuckDBManager::ShouldBeginTransaction() || force_scan_transaction;
 }
 
@@ -444,6 +450,9 @@ DuckDBManager::ShouldBeginTransaction() {
  */
 static void
 DuckLakeSubXactCallback_Cpp(SubXactEvent event) {
+	if (event == SUBXACT_EVENT_START_SUB && !allow_subtransaction && WorkerTransactionOpen()) {
+		throw duckdb::NotImplementedException("SAVEPOINT is not supported in DuckDB");
+	}
 	if (!pgducklake::DuckDBManager::IsInitialized()) {
 		return;
 	}

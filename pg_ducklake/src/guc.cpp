@@ -186,7 +186,7 @@ InitGUCs() {
 	                         &maintenance_cleanup_old_files, false, PGC_SIGHUP, 0, NULL, NULL, NULL);
 
 	DefineCustomBoolVariable("ducklake.use_shared_worker",
-	                         "Plan and run eligible read-only queries in the shared per-database DuckDB worker "
+	                         "Plan and run eligible queries and writes in the shared per-database DuckDB worker "
 	                         "instead of this backend's own DuckDB instance.",
 	                         NULL, &use_shared_worker, false, PGC_USERSET, 0, NULL, NULL, NULL);
 

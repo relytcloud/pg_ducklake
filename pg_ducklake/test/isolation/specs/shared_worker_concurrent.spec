@@ -1,4 +1,4 @@
-# Dispatched reads see committed DuckLake data while writers run in-process.
+# Backends reading and writing DuckLake tables through the shared worker.
 # Separate blocks: a new schema, its table and its data committed in one
 # transaction get a mis-stored schema path on main (unrelated to the worker).
 setup { CREATE TABLE swc (i int) USING ducklake; }
@@ -21,6 +21,9 @@ session s2
 setup { SET ducklake.use_shared_worker = on; }
 step s2_count { SELECT count(*) FROM swc; }
 step s2_sum { SELECT sum(i) FROM swc; }
+step s2_begin { BEGIN; }
+step s2_insert { INSERT INTO swc VALUES (103); }
+step s2_commit { COMMIT; }
 
 session s3
 setup { SET ducklake.use_shared_worker = off; }
@@ -36,3 +39,5 @@ permutation s3_insert s1_count s2_sum
 # READ COMMITTED sees each commit, REPEATABLE READ keeps its first snapshot.
 permutation s1_begin s1_count s3_insert s1_count s1_commit
 permutation s1_begin_rr s1_count s3_insert s1_count s1_commit s1_count
+# Each writing transaction has its own DuckDB transaction in the worker.
+permutation s1_begin s1_insert s2_begin s2_insert s2_count s1_commit s2_count s2_commit s1_count

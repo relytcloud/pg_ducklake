@@ -95,9 +95,9 @@ protected:
 	}
 	// Worker session thread: apply the shipped settings to the session's connection.
 	virtual void ConfigureSession(duckdb::Connection &con, const QueryFrame &frame);
-	// Worker session thread: the message of a failed query, before it is sent to the backend.
+	// Worker session thread: an error message, or result text of a frame with rewrite_output, before it is sent.
 	virtual void
-	RewriteErrorMessage(const QueryFrame &, std::string &) {
+	RewriteText(const QueryFrame &, std::string &) {
 	}
 	// Backend, inside the dispatching statement: answer an RPC from the worker.
 	virtual std::string ServeRequest(const std::string &request) = 0;

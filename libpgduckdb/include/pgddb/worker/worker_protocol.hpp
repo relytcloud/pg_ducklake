@@ -37,6 +37,16 @@ struct QueryFrame {
 	bool describe_only = false;
 	// Extension-defined: names the state the worker keeps for the dispatching backend.
 	std::string backend_tag;
+	// Pass the result's text through DuckdbWorker::RewriteText (EXPLAIN output).
+	bool rewrite_output = false;
+	// Run on the DuckDB transaction the worker keeps open for the backend's
+	// transaction; `begins_transaction` opens it. A COMMIT sent this way ends
+	// it, and the worker rolls it back once the backend's transaction is gone.
+	bool in_transaction = false;
+	bool begins_transaction = false;
+	// Filled in by Dispatch: identify the backend's transaction.
+	int64_t backend_start = 0;
+	uint32_t local_transaction_id = 0;
 };
 
 // What preparing a query reports. DuckDB reports no reliable result types
