@@ -5,12 +5,7 @@
 -- ============================================================
 CREATE TABLE variant_test (id int, v ducklake.variant) USING ducklake;
 
--- Verify no inlined data table is created for variant columns
--- (variant disables data inlining)
-SELECT count(*) AS inlined_tables
-FROM ducklake.ducklake_inlined_data_tables idt
-JOIN ducklake.ducklake_table t ON idt.table_id = t.table_id
-WHERE t.table_name = 'variant_test' AND t.end_snapshot IS NULL;
+CALL ducklake.set_option('data_inlining_row_limit', 100, 'variant_test'::regclass);
 
 -- ============================================================
 -- 2. INSERT and SELECT variant data
@@ -26,6 +21,15 @@ INSERT INTO variant_test VALUES
   (8, NULL);
 
 SELECT * FROM variant_test ORDER BY id;
+
+-- Variant rows are inlined as Parquet Variant blobs in a bytea column
+SELECT a.attname, format_type(a.atttypid, a.atttypmod)
+FROM ducklake.ducklake_inlined_data_tables idt
+JOIN ducklake.ducklake_table t ON idt.table_id = t.table_id
+JOIN pg_attribute a ON a.attrelid = ('ducklake.' || idt.table_name)::regclass
+WHERE t.table_name = 'variant_test' AND t.end_snapshot IS NULL AND a.attname IN ('id', 'v')
+ORDER BY a.attnum;
+SELECT count(*) AS data_files FROM ducklake.list_files('variant_test'::regclass);
 
 -- ============================================================
 -- 3. Variant field extraction with -> and ->> operators
@@ -85,6 +89,21 @@ SELECT v -> 'tags' ->> 1 FROM variant_test WHERE id = 7;
 -- Key then index on counts array: v -> 'counts' ->> 0
 SELECT v -> 'counts' ->> 0 FROM variant_test WHERE id = 7;
 SELECT v -> 'counts' ->> 1 FROM variant_test WHERE id = 7;
+
+-- ============================================================
+-- 3d. Inlined variant rows: UPDATE, DELETE, COPY and flush
+-- ============================================================
+UPDATE variant_test SET v = '{"name": "bob"}' WHERE id = 4;
+DELETE FROM variant_test WHERE id = 1;
+SELECT id, v FROM variant_test WHERE id IN (1, 4) ORDER BY id;
+
+-- The native COPY writer cannot encode variant values
+COPY variant_test FROM STDIN;
+\.
+
+SELECT * FROM ducklake.flush_inlined_data('variant_test'::regclass);
+SELECT count(*) AS data_files FROM ducklake.list_files('variant_test'::regclass);
+SELECT * FROM variant_test ORDER BY id;
 
 -- ============================================================
 -- 4. Variant column on non-ducklake table must fail

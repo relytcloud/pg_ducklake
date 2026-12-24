@@ -227,6 +227,8 @@ test: ducklake/data_inlining/data_inlining_txn_delete_visibility
 test: ducklake/data_inlining/data_inlining_types
 test: ducklake/data_inlining/data_inlining_update
 test: ducklake/data_inlining/data_inlining_update_inline_verification
+test: ducklake/data_inlining/data_inlining_variant_sql_rollback
+test: ducklake/data_inlining/data_inlining_variant_types
 test: ducklake/data_inlining/empty_inlined_tables_alter_cleanup
 test: ducklake/data_inlining/flush_renamed_in_transaction
 test: ducklake/data_inlining/flush_renamed_table_name

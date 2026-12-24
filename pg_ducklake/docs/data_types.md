@@ -37,7 +37,7 @@ in inlined data tables (the in-catalog row store controlled by
 | Nested | `list` | LIST | Not native | VARCHAR |
 | | `struct` | STRUCT | Not native | VARCHAR |
 | | `map` | MAP | Not native | VARCHAR |
-| Semi-structured | `variant` | VARIANT | No inline | -- |
+| Semi-structured | `variant` | VARIANT | Not native | BYTEA |
 | Geometry | `point` | GEOMETRY | No inline | -- |
 | | `linestring` | GEOMETRY | No inline | -- |
 | | `polygon` | GEOMETRY | No inline | -- |
@@ -59,6 +59,10 @@ in inlined data tables (the in-catalog row store controlled by
 
 ## Known Limitations
 
+- **`variant`**: Inlined values are stored as Parquet Variant bytes (metadata
+  followed by value), which only DuckDB encodes.  Inserts into a table with a
+  `variant` column therefore never take the native writer
+  (`enable_direct_insert`) path.
 - **`varchar` with embedded null bytes**: DuckDB VARCHAR can contain null bytes
   (e.g. `'ABC' || chr(0) || '123'`), but PostgreSQL TEXT/VARCHAR cannot.
   Querying such values through pg_ducklake fails with

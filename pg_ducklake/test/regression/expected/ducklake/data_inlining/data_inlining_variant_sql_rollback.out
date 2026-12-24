@@ -1,0 +1,104 @@
+NOTICE:  identifier "pg_regress/ducklake/data_inlining/data_inlining_variant_sql_rollback" will be truncated to "pg_regress/ducklake/data_inlining/data_inlining_variant_sql_rol"
+-- Upstream: test/sql/data_inlining/data_inlining_variant_sql_rollback.test
+CALL ducklake.set_option('data_inlining_row_limit', 100);
+CREATE TABLE upstream_variant_rollback (id integer, v ducklake.variant, s text, j json) USING ducklake;
+SELECT ducklake.raw_query($$
+  INSERT INTO pgducklake.public.upstream_variant_rollback VALUES (0, 42::TINYINT, 'a' || chr(0) || '\x41', '{"a": 1}')
+$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT max(snapshot_id) AS before_failure FROM ducklake.ducklake_snapshot \gset
+BEGIN;
+CREATE TABLE upstream_variant_failed (v ducklake.variant) USING ducklake;
+SELECT ducklake.raw_query($$INSERT INTO pgducklake.public.upstream_variant_failed VALUES (INTERVAL '1 day')$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+UPDATE upstream_variant_rollback SET v = 'discarded';
+COMMIT;
+ERROR:  pg_ducklake commit hook failed to commit DuckDB: TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.
+Can't convert VARIANT of type 'INTERVAL' to Parquet VARIANT
+ROLLBACK;
+SELECT max(snapshot_id) = :before_failure AS snapshot_unchanged FROM ducklake.ducklake_snapshot;
+ snapshot_unchanged 
+--------------------
+ t
+(1 row)
+
+SELECT count(*) AS failed_tables FROM ducklake.ducklake_table WHERE table_name = 'upstream_variant_failed';
+ failed_tables 
+---------------
+             0
+(1 row)
+
+SELECT to_regclass('upstream_variant_failed') IS NULL AS failed_table_absent;
+ failed_table_absent 
+---------------------
+ t
+(1 row)
+
+SELECT * FROM ducklake.query($$
+  SELECT rowid, v::VARCHAR AS v, variant_typeof(v) AS variant_type FROM pgducklake.public.upstream_variant_rollback
+$$);
+ rowid | v  | variant_type 
+-------+----+--------------
+     0 | 42 | INT8
+(1 row)
+
+-- Mix preserved and newly allocated row IDs in one commit after the failed INSERT.
+BEGIN;
+SELECT ducklake.raw_query($$UPDATE pgducklake.public.upstream_variant_rollback SET v = 1.5::FLOAT$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT ducklake.raw_query($$INSERT INTO pgducklake.public.upstream_variant_rollback VALUES (1, 7::SMALLINT, NULL, NULL)$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+COMMIT;
+SELECT * FROM ducklake.query($$
+  SELECT rowid, id, v::VARCHAR AS v, variant_typeof(v) AS variant_type, hex(s) AS s, j
+  FROM pgducklake.public.upstream_variant_rollback ORDER BY id
+$$);
+ rowid | id |  v  | variant_type |      s       |    j     
+-------+----+-----+--------------+--------------+----------
+     0 |  0 | 1.5 | FLOAT        | 61005C783431 | {"a": 1}
+     1 |  1 | 7   | INT16        |              | 
+(2 rows)
+
+-- Rolled-back metadata table names can be reused with a different schema.
+CREATE TABLE upstream_variant_failed (id integer, v ducklake.variant, s text) USING ducklake;
+SELECT ducklake.raw_query($$
+  INSERT INTO pgducklake.public.upstream_variant_failed VALUES (99, 3.5::FLOAT, 'new schema')
+$$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT * FROM ducklake.query($$
+  SELECT rowid, id, v::VARCHAR AS v, s FROM pgducklake.public.upstream_variant_failed
+$$);
+ rowid | id |  v  |     s      
+-------+----+-----+------------
+     0 | 99 | 3.5 | new schema
+(1 row)
+
+SELECT count(*) AS data_files FROM ducklake.list_files('upstream_variant_failed'::regclass);
+ data_files 
+------------
+          0
+(1 row)
+
+DROP TABLE upstream_variant_failed;
+DROP TABLE upstream_variant_rollback;
+CALL ducklake.set_option('data_inlining_row_limit', 0);
