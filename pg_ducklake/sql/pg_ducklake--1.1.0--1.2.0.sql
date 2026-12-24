@@ -3,12 +3,18 @@
 -- ============================================================
 -- A pg_ducklake-only write tier, enabled per table with
 --   CREATE TABLE ... USING ducklake WITH (ducklake.volatile_buffer = true)
+-- or, on an existing table, switched with
+--   ALTER TABLE ... SET (ducklake.volatile_buffer = true | false)
+-- where switching it off flushes the buffer first.
 -- INSERT and COPY FROM land in a PostgreSQL heap table, and DELETE of rows that
--- are already in DuckLake records their row ids in a second heap table.
+-- are already in DuckLake records their row ids in a second heap table. UPDATE
+-- and MERGE remove the old row versions the same way and buffer the new ones.
 -- Buffered changes have no DuckLake row id or snapshot id: queries through
 -- pg_ducklake see them, other DuckLake readers and time travel do not, until a
--- flush writes them to DuckLake. UPDATE, MERGE, DELETE ... RETURNING, INSERT ...
--- ON CONFLICT and ALTER TABLE are not supported on these tables.
+-- flush writes them to DuckLake. ALTER TABLE flushes the buffer before it
+-- changes the columns. RETURNING on DELETE, UPDATE and MERGE, INSERT ... ON
+-- CONFLICT and MERGE ... WHEN NOT MATCHED BY SOURCE are not supported on these
+-- tables.
 
 -- One row per table with a volatile buffer. The buffer keeps two generations
 -- in the heap tables ducklake.volatile_data_<relid>_<slot> and

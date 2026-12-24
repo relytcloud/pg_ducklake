@@ -67,6 +67,8 @@ test: parallel_mode_metadata
 test: scan_error_unwind
 test: same_txn_create_drop
 test: volatile_buffer
+test: volatile_buffer_dml
+test: volatile_buffer_merge
 test: array_params
 
 test: ducklake/add_files/add_file_epoch_partitioned

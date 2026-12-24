@@ -763,6 +763,12 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 		}
 	}
 
+	if (IsA(parsetree, AlterTableStmt) && pgducklake::AlterVolatileBufferOption(castNode(AlterTableStmt, parsetree))) {
+		if (qc)
+			SetQueryCompletion(qc, CMDTAG_ALTER_TABLE, 0);
+		return;
+	}
+
 	if (IsA(parsetree, CopyStmt) && castNode(CopyStmt, parsetree)->is_from) {
 		PlannedStmt *copy_pstmt = read_only_tree ? (PlannedStmt *)copyObjectImpl(pstmt) : pstmt;
 		if (pgducklake::RewriteVolatileCopyFrom(castNode(CopyStmt, copy_pstmt->utilityStmt))) {

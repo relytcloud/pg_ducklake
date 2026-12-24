@@ -247,7 +247,7 @@ SELECT vb_explain('SELECT * FROM vb WHERE id >= 10');
 SELECT vb_explain('DELETE FROM vb WHERE id = 1');
                              vb_explain                              
 ---------------------------------------------------------------------
- Custom Scan (DuckLakeVolatileDelete)
+ Custom Scan (DuckLakeVolatileModify)
    Buffered Rows: deleted by PostgreSQL
    ->  Custom Scan (DuckLakeScan)
          DuckDB Execution Plan: 
@@ -286,7 +286,7 @@ SELECT vb_explain('DELETE FROM vb WHERE id = 1');
 SELECT vb_explain('DELETE FROM vb USING vb_src s WHERE vb.id = s.id');
                                                vb_explain                                               
 --------------------------------------------------------------------------------------------------------
- Custom Scan (DuckLakeVolatileDelete)
+ Custom Scan (DuckLakeVolatileModify)
    Buffered Rows: found by DuckDB
    ->  Custom Scan (DuckLakeScan)
          DuckDB Execution Plan: 
@@ -346,7 +346,7 @@ SELECT line FROM vb_explain('DELETE FROM vb WHERE ducklake.rowid() = 0') line WH
 (1 row)
 
 EXPLAIN ANALYZE DELETE FROM vb WHERE id = 21;
-ERROR:  EXPLAIN ANALYZE of DELETE is not supported on a table with a volatile buffer
+ERROR:  EXPLAIN ANALYZE of DELETE, UPDATE and MERGE is not supported on a table with a volatile buffer
 -- Rollback discards buffered changes
 BEGIN;
 INSERT INTO vb VALUES (40, 'forty');
@@ -411,16 +411,10 @@ SELECT * FROM vb ORDER BY id;
 (2 rows)
 
 -- Unsupported statements
-UPDATE vb SET val = 'x' WHERE id = 21;
-ERROR:  UPDATE and MERGE are not supported on a table with a volatile buffer
 DELETE FROM vb WHERE id = 21 RETURNING id;
-ERROR:  DELETE ... RETURNING is not supported on a table with a volatile buffer
+ERROR:  RETURNING is not supported for DELETE, UPDATE and MERGE on a table with a volatile buffer
 INSERT INTO vb VALUES (1, 'one') ON CONFLICT DO NOTHING;
 ERROR:  ON CONFLICT is not supported on a table with a volatile buffer
-ALTER TABLE vb ADD COLUMN extra int;
-ERROR:  ALTER TABLE is not supported on a table with a volatile buffer
-ALTER TABLE vb RENAME COLUMN val TO v;
-ERROR:  ALTER TABLE is not supported on a table with a volatile buffer
 CALL ducklake.flush_volatile_buffer('vb_src');
 ERROR:  table "vb_src" has no volatile buffer
 BEGIN;

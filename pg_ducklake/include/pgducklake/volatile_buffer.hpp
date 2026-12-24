@@ -5,10 +5,12 @@
  * with CREATE TABLE ... WITH (ducklake.volatile_buffer = true).
  *
  * Inserts land in a PostgreSQL heap table and deletes of rows already in
- * DuckLake are recorded as tombstones in a second heap table. Buffered rows have
- * no DuckLake row id or snapshot id and are visible only through pg_ducklake;
- * other DuckLake readers see them once a flush writes them to DuckLake, as
- * inlined data or as files depending on the table's data_inlining_row_limit.
+ * DuckLake are recorded as tombstones in a second heap table. An UPDATE or MERGE
+ * removes the old row versions that way and inserts the new ones. Buffered rows
+ * have no DuckLake row id or snapshot id and are visible only through
+ * pg_ducklake; other DuckLake readers see them once a flush writes them to
+ * DuckLake, as inlined data or as files depending on the table's
+ * data_inlining_row_limit.
  *
  * The buffer keeps two generations in two fixed sets of heap tables. Writes go
  * to the latest generation, held in slot (generation % 2). A flush starts the
@@ -36,15 +38,22 @@ void TruncateVolatileBuffer(Oid relid);
 /* Drop-table event trigger: caller must have an active SPI connection. */
 void ForgetDroppedVolatileBuffers();
 
-void RejectVolatileBufferAlter(Oid relid);
+/* ALTER TABLE on a table with a volatile buffer: flush before DuckLake is
+ * altered, then give the buffer tables the new columns. No-ops without a buffer. */
+void FlushVolatileBufferLocked(Oid relid);
+void RebuildVolatileBuffer(Oid relid);
+
+/* ALTER TABLE ... SET (ducklake.volatile_buffer = ...): create the buffer, or
+ * flush and drop it. False when the statement sets no DuckLake option. */
+bool AlterVolatileBufferOption(AlterTableStmt *stmt);
 
 /* Retarget an INSERT at the buffer heap table; returns the DuckLake table's OID,
  * or InvalidOid when the target has no volatile buffer. */
 Oid RewriteVolatileInsert(Query *parse);
 
-/* Plan a DELETE on a table with a volatile buffer; NULL for any other query.
- * UPDATE and MERGE on such a table are rejected. postgres_can_evaluate is false
- * when the query calls functions only DuckDB implements. */
+/* Plan a DELETE, UPDATE or MERGE on a table with a volatile buffer; NULL for
+ * any other query. postgres_can_evaluate is false when the query calls
+ * functions only DuckDB implements. */
 PlannedStmt *PlanVolatileDml(Query *parse, const char *query_string, int cursor_options, ParamListInfo bound_params,
                              bool postgres_can_evaluate);
 

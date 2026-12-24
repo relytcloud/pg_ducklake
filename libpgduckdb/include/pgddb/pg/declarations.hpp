@@ -47,6 +47,7 @@ typedef unsigned int Oid;
 struct ParamListInfoData;
 typedef struct ParamListInfoData *ParamListInfo;
 
+struct AlterTableStmt;
 struct CallStmt;
 struct CopyStmt;
 struct DropStmt;

@@ -109,11 +109,8 @@ SELECT generation FROM ducklake.volatile_buffer WHERE relid = 'vb'::regclass;
 SELECT * FROM vb ORDER BY id;
 
 -- Unsupported statements
-UPDATE vb SET val = 'x' WHERE id = 21;
 DELETE FROM vb WHERE id = 21 RETURNING id;
 INSERT INTO vb VALUES (1, 'one') ON CONFLICT DO NOTHING;
-ALTER TABLE vb ADD COLUMN extra int;
-ALTER TABLE vb RENAME COLUMN val TO v;
 CALL ducklake.flush_volatile_buffer('vb_src');
 BEGIN;
 CALL ducklake.flush_volatile_buffer('vb');
