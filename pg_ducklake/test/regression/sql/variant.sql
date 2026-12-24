@@ -99,6 +99,7 @@ SELECT id, v FROM variant_test WHERE id IN (1, 4) ORDER BY id;
 
 -- The native COPY writer cannot encode variant values
 COPY variant_test FROM STDIN;
+\.
 
 SELECT * FROM ducklake.flush_inlined_data('variant_test'::regclass);
 SELECT count(*) AS data_files FROM ducklake.list_files('variant_test'::regclass);
