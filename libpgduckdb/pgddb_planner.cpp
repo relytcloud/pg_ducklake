@@ -69,7 +69,8 @@ ContainsPostgresTable(Node *node, void *context) {
 				/* Tables referenced in the view are also in the rtable */
 				continue;
 			}
-			if (pgddb::TableAmGetName(rte->relid) == nullptr) {
+			/* A replaced relation's text is opaque and may read Postgres tables. */
+			if (pgddb::TableAmGetName(rte->relid) == nullptr || pgddb_query_relation_is_replaced(rte->relid)) {
 				return true;
 			}
 		}
