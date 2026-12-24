@@ -46,6 +46,7 @@ void Register_pgddb_relation_name(pgddb_relation_name_hook_t fn);
 // (e.g. a parenthesized subquery); palloc'd text, or NULL to decline.
 typedef char *(*pgddb_query_relation_hook_t)(Oid relid);
 void Register_pgddb_query_relation(pgddb_query_relation_hook_t fn);
+bool pgddb_query_relation_is_replaced(Oid relid);
 
 // CREATE TABLE column-type-name override is a DdlUtils virtual; see pgddb/pgddb_ddl.hpp.
 

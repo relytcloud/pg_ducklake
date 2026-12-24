@@ -372,6 +372,15 @@ pgddb_query_relation_name(Oid relation_oid) {
 	return pgddb_relation_name(relation_oid);
 }
 
+bool
+pgddb_query_relation_is_replaced(Oid relation_oid) {
+	for (auto fn : g_query_relation_hooks) {
+		if (fn(relation_oid))
+			return true;
+	}
+	return false;
+}
+
 /* A replaced relation is no longer addressable by its own name, so it needs an alias. */
 static bool
 AliasReplacedRelations(Node *node, void *context) {
@@ -383,12 +392,8 @@ AliasReplacedRelations(Node *node, void *context) {
 		foreach_node(RangeTblEntry, rte, query->rtable) {
 			if (rte->rtekind != RTE_RELATION || rte->alias != NULL)
 				continue;
-			for (auto fn : g_query_relation_hooks) {
-				if (fn(rte->relid)) {
-					rte->alias = makeAlias(rte->eref->aliasname, NIL);
-					break;
-				}
-			}
+			if (pgddb_query_relation_is_replaced(rte->relid))
+				rte->alias = makeAlias(rte->eref->aliasname, NIL);
 		}
 #if PG_VERSION_NUM >= 160000
 		return query_tree_walker(query, AliasReplacedRelations, context, 0);

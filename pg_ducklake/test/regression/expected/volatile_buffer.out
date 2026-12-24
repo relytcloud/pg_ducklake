@@ -1,32 +1,35 @@
 -- Volatile buffer: inserts and deletes land in PostgreSQL heap tables and
 -- reach DuckLake only on flush.
 CREATE TABLE vb (id int, val text) USING ducklake WITH (ducklake.volatile_buffer = true);
+CALL ducklake.set_option('data_inlining_row_limit', 100, 'vb'::regclass);
 CREATE TABLE vb_src (id int, val text) USING ducklake;
 INSERT INTO vb_src VALUES (10, 'ten'), (11, 'eleven');
-SELECT 'ducklake.volatile_data_' || 'vb'::regclass::oid AS vb_data,
-       'ducklake.volatile_delete_' || 'vb'::regclass::oid AS vb_delete \gset
+SELECT 'ducklake.volatile_data_' || 'vb'::regclass::oid || '_0' AS vb_data_0,
+       'ducklake.volatile_data_' || 'vb'::regclass::oid || '_1' AS vb_data_1,
+       'ducklake.volatile_delete_' || 'vb'::regclass::oid || '_0' AS vb_delete_0,
+       'ducklake.volatile_delete_' || 'vb'::regclass::oid || '_1' AS vb_delete_1 \gset
 -- EXPLAIN with the buffer tables' OIDs masked
 CREATE FUNCTION vb_explain(query text) RETURNS SETOF text LANGUAGE plpgsql AS $$
 DECLARE
     line text;
 BEGIN
     FOR line IN EXECUTE 'EXPLAIN (COSTS OFF) ' || query LOOP
-        RETURN NEXT regexp_replace(line, '(volatile_(data|delete)_)\d{5}', '\1NNNNN');
+        RETURN NEXT regexp_replace(line, '(volatile_(data|delete)_)\d{5}', '\1NNNNN', 'g');
     END LOOP;
 END
 $$;
 -- An INSERT is a PostgreSQL insert into the buffer; DuckDB only runs a DuckLake source
 SELECT vb_explain('INSERT INTO vb VALUES (1, ''one'')');
-          vb_explain           
--------------------------------
- Insert on volatile_data_NNNNN
+           vb_explain            
+---------------------------------
+ Insert on volatile_data_NNNNN_0
    ->  Result
 (2 rows)
 
 SELECT vb_explain('INSERT INTO vb SELECT * FROM vb_src');
              vb_explain              
 -------------------------------------
- Insert on volatile_data_NNNNN
+ Insert on volatile_data_NNNNN_0
    ->  Custom Scan (DuckLakeScan)
          DuckDB Execution Plan: 
  
@@ -65,20 +68,20 @@ SELECT count(*) FROM vb WHERE id >= 10;
 
 -- A read is the data files plus the buffer
 SELECT vb_explain('SELECT * FROM vb WHERE id >= 10');
-                           vb_explain                            
------------------------------------------------------------------
+                            vb_explain                             
+-------------------------------------------------------------------
  Custom Scan (DuckLakeScan)
    DuckDB Execution Plan: 
  
  ╭─ Union ─────────────────────╮
  ╰──────────────┬──────────────╯
-                ├────────────────────────────────╮
- ╭─ Ducklake Scan ─────────────╮  ╭─ Pgduckdb Postgres Scan ───╮
- │ Table: pgducklake.public.vb │  │ Table: volatile_data_NNNNN │
- │ Projections: id, val        │  │ Projections: id, val       │
- │ Filters: id >= 10           │  │ Filters: id >= 10          │
- │ ~1 row                      │  │ ~226 rows                  │
- ╰─────────────────────────────╯  ╰────────────────────────────╯
+                ├─────────────────────────────────╮
+ ╭─ Ducklake Scan ─────────────╮  ╭─ Pgduckdb Postgres Scan ─────╮
+ │ Table: pgducklake.public.vb │  │ Table: volatile_data_NNNNN_0 │
+ │ Projections: id, val        │  │ Projections: id, val         │
+ │ Filters: id >= 10           │  │ Filters: id >= 10            │
+ │ ~1 row                      │  │ ~226 rows                    │
+ ╰─────────────────────────────╯  ╰──────────────────────────────╯
  
  
 (14 rows)
@@ -91,7 +94,7 @@ JOIN ducklake.ducklake_table t USING (table_id) WHERE t.table_name = 'vb';
           0
 (1 row)
 
-SELECT count(*) AS buffered FROM :vb_data;
+SELECT (SELECT count(*) FROM :vb_data_0) + (SELECT count(*) FROM :vb_data_1) AS buffered;
  buffered 
 ----------
         8
@@ -111,21 +114,24 @@ SELECT * FROM vb ORDER BY id;
  21 | twenty-one
 (6 rows)
 
--- Flush writes data files and empties the buffer
-SELECT ducklake.flush_volatile_buffer('vb');
- flush_volatile_buffer 
------------------------
- 
+-- A flush no larger than data_inlining_row_limit becomes inlined data: the
+-- buffer is emptied and rows get row ids, but no data file is written
+CALL ducklake.flush_volatile_buffer('vb');
+-- Writes now go to the next generation; the flushed one is truncated
+SELECT generation FROM ducklake.volatile_buffer WHERE relid = 'vb'::regclass;
+ generation 
+------------
+          1
 (1 row)
 
 SELECT count(*) AS data_files FROM ducklake.ducklake_data_file f
 JOIN ducklake.ducklake_table t USING (table_id) WHERE t.table_name = 'vb';
  data_files 
 ------------
-          1
+          0
 (1 row)
 
-SELECT count(*) AS buffered FROM :vb_data;
+SELECT (SELECT count(*) FROM :vb_data_0) + (SELECT count(*) FROM :vb_data_1) AS buffered;
  buffered 
 ----------
         0
@@ -165,7 +171,7 @@ SELECT * FROM vb ORDER BY id;
  21 | twenty-one
 (2 rows)
 
-SELECT count(*) AS tombstones FROM :vb_delete;
+SELECT (SELECT count(*) FROM :vb_delete_0) + (SELECT count(*) FROM :vb_delete_1) AS tombstones;
  tombstones 
 ------------
           4
@@ -204,20 +210,20 @@ SELECT a.id FROM vb a JOIN vb b ON a.id = b.id ORDER BY 1;
 
 -- With tombstones, a read is the data files minus tombstoned rows plus the buffer
 SELECT vb_explain('SELECT * FROM vb WHERE id >= 10');
-                            vb_explain                             
--------------------------------------------------------------------
+                             vb_explain                              
+---------------------------------------------------------------------
  Custom Scan (DuckLakeScan)
    DuckDB Execution Plan: 
  
  ╭─ Union ─────────────────────╮
  ╰──────────────┬──────────────╯
-                ├────────────────────────────────╮
- ╭─ Projection ─┴──────────────╮  ╭─ Pgduckdb Postgres Scan ───╮
- │ Projections: #0, #1         │  │ Table: volatile_data_NNNNN │
- │ ~1 row                      │  │ Projections: id, val       │
- ╰──────────────┬──────────────╯  │ Filters: id >= 10          │
- ╭─ Filter ─────┴──────────────╮  │ ~226 rows                  │
- │ Expression: NOT SUBQUERY    │  ╰────────────────────────────╯
+                ├─────────────────────────────────╮
+ ╭─ Projection ─┴──────────────╮  ╭─ Pgduckdb Postgres Scan ─────╮
+ │ Projections: #0, #1         │  │ Table: volatile_data_NNNNN_1 │
+ │ ~1 row                      │  │ Projections: id, val         │
+ ╰──────────────┬──────────────╯  │ Filters: id >= 10            │
+ ╭─ Filter ─────┴──────────────╮  │ ~226 rows                    │
+ │ Expression: NOT SUBQUERY    │  ╰──────────────────────────────╯
  │ ~1 row                      │
  ╰──────────────┬──────────────╯
  ╭─ Hash Join ──┴──────────────╮
@@ -225,12 +231,12 @@ SELECT vb_explain('SELECT * FROM vb WHERE id >= 10');
  │ Conditions: rowid = #0      │
  │ ~1 row                      │
  ╰──────────────┬──────────────╯
-                ├─────────────────────────────────╮
- ╭─ Ducklake Scan ─────────────╮  ╭─ Pgduckdb Postgres Scan ─────╮
- │ Table: pgducklake.public.vb │  │ Table: volatile_delete_NNNNN │
- │ Projections: id, val        │  │ Projections: row_id          │
- │ Filters: id >= 10           │  │ ~2,260 rows                  │
- │ ~1 row                      │  ╰──────────────────────────────╯
+                ├──────────────────────────────────╮
+ ╭─ Ducklake Scan ─────────────╮  ╭─ Pgduckdb Postgres Scan ───────╮
+ │ Table: pgducklake.public.vb │  │ Table: volatile_delete_NNNNN_1 │
+ │ Projections: id, val        │  │ Projections: row_id            │
+ │ Filters: id >= 10           │  │ ~2,260 rows                    │
+ │ ~1 row                      │  ╰────────────────────────────────╯
  ╰─────────────────────────────╯
  
  
@@ -239,9 +245,9 @@ SELECT vb_explain('SELECT * FROM vb WHERE id >= 10');
 -- A DELETE that reads only its target is split: PostgreSQL deletes the
 -- buffered rows and DuckDB scans only the data files
 SELECT vb_explain('DELETE FROM vb WHERE id = 1');
-                            vb_explain                             
--------------------------------------------------------------------
- Custom Scan (DuckLakeVolatileDelete)
+                             vb_explain                              
+---------------------------------------------------------------------
+ Custom Scan (DuckLakeVolatileModify)
    Buffered Rows: deleted by PostgreSQL
    ->  Custom Scan (DuckLakeScan)
          DuckDB Execution Plan: 
@@ -265,12 +271,12 @@ SELECT vb_explain('DELETE FROM vb WHERE id = 1');
  │ Conditions: rowid = #0      │
  │ ~1 row                      │
  ╰──────────────┬──────────────╯
-                ├─────────────────────────────────╮
- ╭─ Ducklake Scan ─────────────╮  ╭─ Pgduckdb Postgres Scan ─────╮
- │ Table: pgducklake.public.vb │  │ Table: volatile_delete_NNNNN │
- │ Filters: rowid IS NOT NULL, │  │ Projections: row_id          │
- │          id = 1             │  │ ~2,260 rows                  │
- │ ~1 row                      │  ╰──────────────────────────────╯
+                ├──────────────────────────────────╮
+ ╭─ Ducklake Scan ─────────────╮  ╭─ Pgduckdb Postgres Scan ───────╮
+ │ Table: pgducklake.public.vb │  │ Table: volatile_delete_NNNNN_1 │
+ │ Filters: rowid IS NOT NULL, │  │ Projections: row_id            │
+ │          id = 1             │  │ ~2,260 rows                    │
+ │ ~1 row                      │  ╰────────────────────────────────╯
  ╰─────────────────────────────╯
  
  
@@ -280,7 +286,7 @@ SELECT vb_explain('DELETE FROM vb WHERE id = 1');
 SELECT vb_explain('DELETE FROM vb USING vb_src s WHERE vb.id = s.id');
                                                vb_explain                                               
 --------------------------------------------------------------------------------------------------------
- Custom Scan (DuckLakeVolatileDelete)
+ Custom Scan (DuckLakeVolatileModify)
    Buffered Rows: found by DuckDB
    ->  Custom Scan (DuckLakeScan)
          DuckDB Execution Plan: 
@@ -306,7 +312,7 @@ SELECT vb_explain('DELETE FROM vb USING vb_src s WHERE vb.id = s.id');
  ╰──────────────┬──────────────╯  │ ~1,130 rows                  │
  ╭─ Projection ─┴──────────────╮  ╰───────────────┬──────────────╯
  │ Projections: #0, #1         │  ╭─ Pgduckdb Postgres Scan ─────╮
- │ ~1 row                      │  │ Table: volatile_data_NNNNN   │
+ │ ~1 row                      │  │ Table: volatile_data_NNNNN_1 │
  ╰──────────────┬──────────────╯  │ Projections: id,             │
  ╭─ Filter ─────┴──────────────╮  │              __ducklake_vid  │
  │ Expression: NOT SUBQUERY    │  │ ~1,130 rows                  │
@@ -317,12 +323,12 @@ SELECT vb_explain('DELETE FROM vb USING vb_src s WHERE vb.id = s.id');
  │ Conditions: rowid = #0      │
  │ ~6 rows                     │
  ╰──────────────┬──────────────╯
-                ├─────────────────────────────────╮
- ╭─ Ducklake Scan ─────────────╮  ╭─ Pgduckdb Postgres Scan ─────╮
- │ Table: pgducklake.public.vb │  │ Table: volatile_delete_NNNNN │
- │ Projections: id             │  │ Projections: row_id          │
- │ ~6 rows                     │  │ ~2,260 rows                  │
- ╰─────────────────────────────╯  ╰──────────────────────────────╯
+                ├──────────────────────────────────╮
+ ╭─ Ducklake Scan ─────────────╮  ╭─ Pgduckdb Postgres Scan ───────╮
+ │ Table: pgducklake.public.vb │  │ Table: volatile_delete_NNNNN_1 │
+ │ Projections: id             │  │ Projections: row_id            │
+ │ ~6 rows                     │  │ ~2,260 rows                    │
+ ╰─────────────────────────────╯  ╰────────────────────────────────╯
  
  
 (45 rows)
@@ -340,7 +346,7 @@ SELECT line FROM vb_explain('DELETE FROM vb WHERE ducklake.rowid() = 0') line WH
 (1 row)
 
 EXPLAIN ANALYZE DELETE FROM vb WHERE id = 21;
-ERROR:  EXPLAIN ANALYZE of DELETE is not supported on a table with a volatile buffer
+ERROR:  EXPLAIN ANALYZE of DELETE, UPDATE and MERGE is not supported on a table with a volatile buffer
 -- Rollback discards buffered changes
 BEGIN;
 INSERT INTO vb VALUES (40, 'forty');
@@ -360,13 +366,9 @@ SELECT * FROM vb ORDER BY id;
  31 | thirty-one
 (2 rows)
 
--- Flush applies the tombstones
-SELECT ducklake.flush_volatile_buffer('vb');
- flush_volatile_buffer 
------------------------
- 
-(1 row)
-
+-- Flush applies the tombstones; with inlining off it writes a data file
+CALL ducklake.set_option('data_inlining_row_limit', 0, 'vb'::regclass);
+CALL ducklake.flush_volatile_buffer('vb');
 SELECT * FROM vb ORDER BY id;
  id |    val     
 ----+------------
@@ -374,30 +376,31 @@ SELECT * FROM vb ORDER BY id;
  31 | thirty-one
 (2 rows)
 
-SELECT count(*) AS tombstones FROM :vb_delete;
+SELECT (SELECT count(*) FROM :vb_delete_0) + (SELECT count(*) FROM :vb_delete_1) AS tombstones;
  tombstones 
 ------------
           0
 (1 row)
 
-SELECT count(*) AS buffered FROM :vb_data;
+SELECT (SELECT count(*) FROM :vb_data_0) + (SELECT count(*) FROM :vb_data_1) AS buffered;
  buffered 
 ----------
         0
 (1 row)
 
-SELECT count(*) AS delete_files FROM ducklake.ducklake_delete_file d
+SELECT count(*) AS data_files FROM ducklake.ducklake_data_file f
 JOIN ducklake.ducklake_table t USING (table_id) WHERE t.table_name = 'vb';
- delete_files 
---------------
-            1
+ data_files 
+------------
+          1
 (1 row)
 
 -- Flushing an empty buffer is a no-op
-SELECT ducklake.flush_volatile_buffer('vb');
- flush_volatile_buffer 
------------------------
- 
+CALL ducklake.flush_volatile_buffer('vb');
+SELECT generation FROM ducklake.volatile_buffer WHERE relid = 'vb'::regclass;
+ generation 
+------------
+          2
 (1 row)
 
 SELECT * FROM vb ORDER BY id;
@@ -408,18 +411,16 @@ SELECT * FROM vb ORDER BY id;
 (2 rows)
 
 -- Unsupported statements
-UPDATE vb SET val = 'x' WHERE id = 21;
-ERROR:  UPDATE and MERGE are not supported on a table with a volatile buffer
 DELETE FROM vb WHERE id = 21 RETURNING id;
-ERROR:  DELETE ... RETURNING is not supported on a table with a volatile buffer
+ERROR:  RETURNING is not supported for DELETE, UPDATE and MERGE on a table with a volatile buffer
 INSERT INTO vb VALUES (1, 'one') ON CONFLICT DO NOTHING;
 ERROR:  ON CONFLICT is not supported on a table with a volatile buffer
-ALTER TABLE vb ADD COLUMN extra int;
-ERROR:  ALTER TABLE is not supported on a table with a volatile buffer
-ALTER TABLE vb RENAME COLUMN val TO v;
-ERROR:  ALTER TABLE is not supported on a table with a volatile buffer
-SELECT ducklake.flush_volatile_buffer('vb_src');
+CALL ducklake.flush_volatile_buffer('vb_src');
 ERROR:  table "vb_src" has no volatile buffer
+BEGIN;
+CALL ducklake.flush_volatile_buffer('vb');
+ERROR:  ducklake.flush_volatile_buffer cannot run inside a transaction block
+ROLLBACK;
 -- TRUNCATE clears the buffer too
 INSERT INTO vb VALUES (50, 'fifty');
 TRUNCATE vb;

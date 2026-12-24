@@ -861,11 +861,8 @@ DECLARE_PG_FUNCTION(ducklake_alter_table_trigger) {
 
 	std::string ddl_str;
 	if (IsA(parsetree, RenameStmt)) {
-		if (((RenameStmt *)parsetree)->renameType == OBJECT_COLUMN)
-			pgducklake::RejectVolatileBufferAlter(relid);
 		ddl_str = pgducklake::Ruleutils().get_rename_relationdef(relid, (RenameStmt *)parsetree);
 	} else if (IsA(parsetree, AlterTableStmt)) {
-		pgducklake::RejectVolatileBufferAlter(relid);
 		AlterTableStmt *filtered = FilterSkippedMissingOkAlters((AlterTableStmt *)parsetree, collected);
 		if (filtered->cmds == NIL)
 			PG_RETURN_NULL();
@@ -876,7 +873,13 @@ DECLARE_PG_FUNCTION(ducklake_alter_table_trigger) {
 
 	elog(DEBUG1, "ALTER TABLE DDL for DuckLake: %s", ddl_str.c_str());
 
+	/* Buffered rows have the old columns, so they reach DuckLake before it is altered. */
+	bool alters_columns = !IsA(parsetree, RenameStmt) || ((RenameStmt *)parsetree)->renameType == OBJECT_COLUMN;
+	if (alters_columns)
+		pgducklake::FlushVolatileBufferLocked(relid);
 	pgducklake::DuckDBQueryOrThrow(ddl_str);
+	if (alters_columns)
+		pgducklake::RebuildVolatileBuffer(relid);
 
 	PG_RETURN_NULL();
 }

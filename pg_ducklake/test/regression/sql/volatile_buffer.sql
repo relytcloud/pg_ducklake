@@ -2,10 +2,13 @@
 -- reach DuckLake only on flush.
 
 CREATE TABLE vb (id int, val text) USING ducklake WITH (ducklake.volatile_buffer = true);
+CALL ducklake.set_option('data_inlining_row_limit', 100, 'vb'::regclass);
 CREATE TABLE vb_src (id int, val text) USING ducklake;
 INSERT INTO vb_src VALUES (10, 'ten'), (11, 'eleven');
-SELECT 'ducklake.volatile_data_' || 'vb'::regclass::oid AS vb_data,
-       'ducklake.volatile_delete_' || 'vb'::regclass::oid AS vb_delete \gset
+SELECT 'ducklake.volatile_data_' || 'vb'::regclass::oid || '_0' AS vb_data_0,
+       'ducklake.volatile_data_' || 'vb'::regclass::oid || '_1' AS vb_data_1,
+       'ducklake.volatile_delete_' || 'vb'::regclass::oid || '_0' AS vb_delete_0,
+       'ducklake.volatile_delete_' || 'vb'::regclass::oid || '_1' AS vb_delete_1 \gset
 
 -- EXPLAIN with the buffer tables' OIDs masked
 CREATE FUNCTION vb_explain(query text) RETURNS SETOF text LANGUAGE plpgsql AS $$
@@ -13,7 +16,7 @@ DECLARE
     line text;
 BEGIN
     FOR line IN EXECUTE 'EXPLAIN (COSTS OFF) ' || query LOOP
-        RETURN NEXT regexp_replace(line, '(volatile_(data|delete)_)\d{5}', '\1NNNNN');
+        RETURN NEXT regexp_replace(line, '(volatile_(data|delete)_)\d{5}', '\1NNNNN', 'g');
     END LOOP;
 END
 $$;
@@ -38,18 +41,21 @@ SELECT vb_explain('SELECT * FROM vb WHERE id >= 10');
 -- Nothing reached DuckLake yet
 SELECT count(*) AS data_files FROM ducklake.ducklake_data_file f
 JOIN ducklake.ducklake_table t USING (table_id) WHERE t.table_name = 'vb';
-SELECT count(*) AS buffered FROM :vb_data;
+SELECT (SELECT count(*) FROM :vb_data_0) + (SELECT count(*) FROM :vb_data_1) AS buffered;
 
 -- Deleting buffered rows
 DELETE FROM vb WHERE id = 4;
 DELETE FROM vb WHERE id IN (SELECT id FROM vb_src WHERE id = 11);
 SELECT * FROM vb ORDER BY id;
 
--- Flush writes data files and empties the buffer
-SELECT ducklake.flush_volatile_buffer('vb');
+-- A flush no larger than data_inlining_row_limit becomes inlined data: the
+-- buffer is emptied and rows get row ids, but no data file is written
+CALL ducklake.flush_volatile_buffer('vb');
+-- Writes now go to the next generation; the flushed one is truncated
+SELECT generation FROM ducklake.volatile_buffer WHERE relid = 'vb'::regclass;
 SELECT count(*) AS data_files FROM ducklake.ducklake_data_file f
 JOIN ducklake.ducklake_table t USING (table_id) WHERE t.table_name = 'vb';
-SELECT count(*) AS buffered FROM :vb_data;
+SELECT (SELECT count(*) FROM :vb_data_0) + (SELECT count(*) FROM :vb_data_1) AS buffered;
 SELECT * FROM vb ORDER BY id;
 SELECT ducklake.rowid() IS NOT NULL AS has_rowid, id FROM vb ORDER BY id;
 
@@ -59,7 +65,7 @@ PREPARE del(int) AS DELETE FROM vb WHERE id = $1;
 EXECUTE del(2);
 DELETE FROM vb USING vb_src s WHERE vb.id = s.id;
 SELECT * FROM vb ORDER BY id;
-SELECT count(*) AS tombstones FROM :vb_delete;
+SELECT (SELECT count(*) FROM :vb_delete_0) + (SELECT count(*) FROM :vb_delete_1) AS tombstones;
 SELECT count(*) AS delete_files FROM ducklake.ducklake_delete_file d
 JOIN ducklake.ducklake_table t USING (table_id) WHERE t.table_name = 'vb';
 
@@ -89,24 +95,26 @@ SELECT * FROM vb ORDER BY id;
 ROLLBACK;
 SELECT * FROM vb ORDER BY id;
 
--- Flush applies the tombstones
-SELECT ducklake.flush_volatile_buffer('vb');
+-- Flush applies the tombstones; with inlining off it writes a data file
+CALL ducklake.set_option('data_inlining_row_limit', 0, 'vb'::regclass);
+CALL ducklake.flush_volatile_buffer('vb');
 SELECT * FROM vb ORDER BY id;
-SELECT count(*) AS tombstones FROM :vb_delete;
-SELECT count(*) AS buffered FROM :vb_data;
-SELECT count(*) AS delete_files FROM ducklake.ducklake_delete_file d
+SELECT (SELECT count(*) FROM :vb_delete_0) + (SELECT count(*) FROM :vb_delete_1) AS tombstones;
+SELECT (SELECT count(*) FROM :vb_data_0) + (SELECT count(*) FROM :vb_data_1) AS buffered;
+SELECT count(*) AS data_files FROM ducklake.ducklake_data_file f
 JOIN ducklake.ducklake_table t USING (table_id) WHERE t.table_name = 'vb';
 -- Flushing an empty buffer is a no-op
-SELECT ducklake.flush_volatile_buffer('vb');
+CALL ducklake.flush_volatile_buffer('vb');
+SELECT generation FROM ducklake.volatile_buffer WHERE relid = 'vb'::regclass;
 SELECT * FROM vb ORDER BY id;
 
 -- Unsupported statements
-UPDATE vb SET val = 'x' WHERE id = 21;
 DELETE FROM vb WHERE id = 21 RETURNING id;
 INSERT INTO vb VALUES (1, 'one') ON CONFLICT DO NOTHING;
-ALTER TABLE vb ADD COLUMN extra int;
-ALTER TABLE vb RENAME COLUMN val TO v;
-SELECT ducklake.flush_volatile_buffer('vb_src');
+CALL ducklake.flush_volatile_buffer('vb_src');
+BEGIN;
+CALL ducklake.flush_volatile_buffer('vb');
+ROLLBACK;
 
 -- TRUNCATE clears the buffer too
 INSERT INTO vb VALUES (50, 'fifty');

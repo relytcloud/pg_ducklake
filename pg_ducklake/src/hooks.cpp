@@ -608,6 +608,9 @@ IsCommitUtilityStmt(PlannedStmt *pstmt) {
 
 void
 ForceDuckDBCommitOnExplicitCommit() {
+	auto *connection = pgducklake::DuckDBManager::Get().GetConnectionUnsafe();
+	if (!connection || !connection->context->transaction.HasActiveTransaction())
+		return;
 	try {
 		pgducklake::DuckDBQueryOrThrow("COMMIT");
 	} catch (const std::exception &e) {
@@ -758,6 +761,12 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 				SetQueryCompletion(qc, CMDTAG_CALL, 0);
 			return;
 		}
+	}
+
+	if (IsA(parsetree, AlterTableStmt) && pgducklake::AlterVolatileBufferOption(castNode(AlterTableStmt, parsetree))) {
+		if (qc)
+			SetQueryCompletion(qc, CMDTAG_ALTER_TABLE, 0);
+		return;
 	}
 
 	if (IsA(parsetree, CopyStmt) && castNode(CopyStmt, parsetree)->is_from) {

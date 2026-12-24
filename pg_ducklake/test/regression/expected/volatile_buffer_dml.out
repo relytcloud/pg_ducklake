@@ -1,0 +1,231 @@
+-- UPDATE, ALTER TABLE, savepoints and switching the buffer on and off for a
+-- table with a volatile buffer
+CREATE TABLE vd (id int, val varchar(10), n numeric(10,2) NOT NULL DEFAULT 7) USING ducklake
+WITH (ducklake.volatile_buffer = true);
+CREATE TABLE vd_src (id int, val text) USING ducklake;
+INSERT INTO vd_src VALUES (1, 's1'), (5, 's5'), (5, 's5 again'), (9, 's9');
+INSERT INTO vd SELECT g, 'v' || g, g FROM generate_series(1, 3) g;
+CALL ducklake.flush_volatile_buffer('vd');
+INSERT INTO vd SELECT g, 'v' || g, g FROM generate_series(4, 6) g;
+-- UPDATE replaces rows in data files and in the buffer alike; new versions are buffered
+UPDATE vd SET val = 'upd', n = n + 100 WHERE id IN (2, 5);
+SELECT * FROM vd ORDER BY id;
+ id | val |   n    
+----+-----+--------
+  1 | v1  |   1.00
+  2 | upd | 102.00
+  3 | v3  |   3.00
+  4 | v4  |   4.00
+  5 | upd | 105.00
+  6 | v6  |   6.00
+(6 rows)
+
+SELECT ducklake.rowid() IS NULL AS buffered, id FROM vd ORDER BY id;
+ buffered | id 
+----------+----
+ f        |  1
+ t        |  2
+ f        |  3
+ t        |  4
+ t        |  5
+ t        |  6
+(6 rows)
+
+UPDATE vd SET id = id WHERE false;
+-- A row matched by several join rows is updated once
+UPDATE vd SET val = left(s.val, 2) FROM vd_src s WHERE s.id = vd.id;
+SELECT * FROM vd ORDER BY id;
+ id | val |   n    
+----+-----+--------
+  1 | s1  |   1.00
+  2 | upd | 102.00
+  3 | v3  |   3.00
+  4 | v4  |   4.00
+  5 | s5  | 105.00
+  6 | v6  |   6.00
+(6 rows)
+
+UPDATE vd SET n = (SELECT count(*) FROM vd_src) WHERE id = 3;
+PREPARE vd_upd(int, text) AS UPDATE vd SET val = $2 WHERE id = $1;
+EXECUTE vd_upd(1, 'p1');
+EXECUTE vd_upd(6, 'p6');
+CALL ducklake.flush_volatile_buffer('vd');
+EXECUTE vd_upd(6, 'p6 again');
+SELECT * FROM vd ORDER BY id;
+ id |   val    |   n    
+----+----------+--------
+  1 | p1       |   1.00
+  2 | upd      | 102.00
+  3 | v3       |   4.00
+  4 | v4       |   4.00
+  5 | s5       | 105.00
+  6 | p6 again |   6.00
+(6 rows)
+
+BEGIN;
+UPDATE vd SET val = 'gone';
+SELECT DISTINCT val FROM vd;
+ val  
+------
+ gone
+(1 row)
+
+ROLLBACK;
+SELECT count(*) FROM vd WHERE val = 'gone';
+ count 
+-------
+     0
+(1 row)
+
+-- Column constraints still apply
+UPDATE vd SET val = 'longer than ten' WHERE id = 1;
+ERROR:  value too long for type character varying(10)
+UPDATE vd SET n = NULL WHERE id = 6;
+ERROR:  null value in column "n" of relation "vd" violates not-null constraint
+UPDATE vd SET val = 'x' WHERE id = 1 RETURNING *;
+ERROR:  RETURNING is not supported for DELETE, UPDATE and MERGE on a table with a volatile buffer
+EXPLAIN ANALYZE UPDATE vd SET val = 'x' WHERE id = 1;
+ERROR:  EXPLAIN ANALYZE of DELETE, UPDATE and MERGE is not supported on a table with a volatile buffer
+CREATE FUNCTION vd_explain(query text) RETURNS SETOF text LANGUAGE plpgsql AS $$
+DECLARE
+    line text;
+BEGIN
+    FOR line IN EXECUTE 'EXPLAIN (COSTS OFF) ' || query LOOP
+        IF line LIKE '%Custom Scan%' OR line LIKE '%Rows:%' THEN
+            RETURN NEXT line;
+        END IF;
+    END LOOP;
+END
+$$;
+SELECT vd_explain('UPDATE vd SET val = ''x'' WHERE id = 1');
+                     vd_explain                     
+----------------------------------------------------
+ Custom Scan (DuckLakeVolatileModify)
+   New Rows: inserted into the buffer by PostgreSQL
+   Buffered Rows: found by DuckDB
+   ->  Custom Scan (DuckLakeScan)
+(4 rows)
+
+DROP FUNCTION vd_explain;
+-- Savepoints work while only the buffer is written
+BEGIN;
+INSERT INTO vd VALUES (10, 'kept');
+SAVEPOINT s;
+INSERT INTO vd VALUES (11, 'undone');
+ROLLBACK TO s;
+INSERT INTO vd VALUES (12, 'kept');
+RELEASE s;
+COMMIT;
+SELECT id FROM vd WHERE id >= 10 ORDER BY id;
+ id 
+----
+ 10
+ 12
+(2 rows)
+
+-- ALTER TABLE flushes the buffer, then the buffer follows the new columns
+ALTER TABLE vd ADD COLUMN extra int;
+INSERT INTO vd VALUES (20, 'twenty', 20, 200);
+ALTER TABLE vd DROP COLUMN val;
+INSERT INTO vd VALUES (21, 21, 210);
+UPDATE vd SET extra = -1 WHERE id IN (3, 21);
+ALTER TABLE vd RENAME COLUMN extra TO e2;
+ALTER TABLE vd ALTER COLUMN e2 TYPE bigint;
+ALTER TABLE vd ADD COLUMN note text;
+INSERT INTO vd (id, note) VALUES (22, 'note');
+UPDATE vd SET note = 'n' || id WHERE id IN (1, 22);
+SELECT * FROM vd ORDER BY id;
+ id |   n    | e2  | note 
+----+--------+-----+------
+  1 |   1.00 |     | n1
+  2 | 102.00 |     | 
+  3 |   4.00 |  -1 | 
+  4 |   4.00 |     | 
+  5 | 105.00 |     | 
+  6 |   6.00 |     | 
+ 10 |   7.00 |     | 
+ 12 |   7.00 |     | 
+ 20 |  20.00 | 200 | 
+ 21 |  21.00 |  -1 | 
+ 22 |   7.00 |     | n22
+(11 rows)
+
+BEGIN;
+INSERT INTO vd (id) VALUES (30);
+ALTER TABLE vd ADD COLUMN undone int;
+INSERT INTO vd (id, undone) VALUES (31, 1);
+ROLLBACK;
+SELECT count(*) FROM vd WHERE id >= 30;
+ count 
+-------
+     0
+(1 row)
+
+CALL ducklake.flush_volatile_buffer('vd');
+SELECT * FROM vd ORDER BY id;
+ id |   n    | e2  | note 
+----+--------+-----+------
+  1 |   1.00 |     | n1
+  2 | 102.00 |     | 
+  3 |   4.00 |  -1 | 
+  4 |   4.00 |     | 
+  5 | 105.00 |     | 
+  6 |   6.00 |     | 
+ 10 |   7.00 |     | 
+ 12 |   7.00 |     | 
+ 20 |  20.00 | 200 | 
+ 21 |  21.00 |  -1 | 
+ 22 |   7.00 |     | n22
+(11 rows)
+
+-- The buffer can be dropped, which flushes it, and added again
+INSERT INTO vd (id) VALUES (40);
+ALTER TABLE vd SET (ducklake.volatile_buffer = false);
+SELECT count(*) FROM ducklake.volatile_buffer WHERE relid = 'vd'::regclass;
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM pg_class WHERE relname LIKE 'volatile\_%\_' || 'vd'::regclass::oid || '%';
+ count 
+-------
+     0
+(1 row)
+
+SELECT ducklake.rowid() IS NULL AS buffered, id FROM vd WHERE id = 40;
+ buffered | id 
+----------+----
+ f        | 40
+(1 row)
+
+UPDATE vd SET note = 'plain' WHERE id = 40;
+ALTER TABLE vd SET (ducklake.volatile_buffer = true);
+ALTER TABLE vd SET (ducklake.volatile_buffer = true);
+INSERT INTO vd (id) VALUES (41);
+UPDATE vd SET note = 'buffered' WHERE id IN (40, 41);
+SELECT ducklake.rowid() IS NULL AS buffered, id, note FROM vd WHERE id >= 40 ORDER BY id;
+ buffered | id |   note   
+----------+----+----------
+ t        | 40 | buffered
+ t        | 41 | buffered
+(2 rows)
+
+ALTER TABLE vd RESET (ducklake.volatile_buffer);
+SELECT ducklake.rowid() IS NULL AS buffered, id, note FROM vd WHERE id >= 40 ORDER BY id;
+ buffered | id |   note   
+----------+----+----------
+ f        | 40 | buffered
+ f        | 41 | buffered
+(2 rows)
+
+ALTER TABLE vd SET (ducklake.volatile_buffer = true, fillfactor = 50);
+ERROR:  ALTER TABLE can set only ducklake.volatile_buffer, and only on its own
+ALTER TABLE vd SET (ducklake.unknown = 1);
+ERROR:  ALTER TABLE can set only ducklake.volatile_buffer, and only on its own
+CREATE TABLE vd_heap (id int);
+ALTER TABLE vd_heap SET (ducklake.volatile_buffer = true);
+ERROR:  "vd_heap" is not a DuckLake table
+DROP TABLE vd_heap;
+DROP TABLE vd;
+DROP TABLE vd_src;

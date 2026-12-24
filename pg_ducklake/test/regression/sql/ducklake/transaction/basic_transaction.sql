@@ -1,5 +1,4 @@
 -- Upstream: test/sql/transaction/basic_transaction.test
--- Skip: recreating a DuckLake table after rolling back its creation currently loses the catalog.
 -- DuckLake DDL and DML must obey basic commit and rollback semantics.
 
 BEGIN;
