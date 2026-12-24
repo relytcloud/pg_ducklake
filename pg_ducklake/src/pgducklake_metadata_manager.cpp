@@ -3,6 +3,7 @@
 #include "pgducklake/catalog_sync.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/duckdb_manager.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/pgducklake_metadata_manager.hpp"
 
@@ -11,6 +12,8 @@
 
 #include "pgddb/pgddb_types.hpp"
 #include "pgddb/pgddb_utils.hpp"
+#include "pgddb/worker/duckdb_worker.hpp"
+#include "pgddb/worker/worker_protocol.hpp"
 
 #include <common/ducklake_util.hpp>
 #include <duckdb/common/allocator.hpp>
@@ -319,6 +322,57 @@ CreateSPIExecuteInSubtransaction(const duckdb::string &query) {
 	return PostgresFunctionGuard(CreateSPIExecuteInSubtransactionBody, &query);
 }
 
+duckdb::unique_ptr<duckdb::QueryResult>
+ExecuteMetadataQueryLocally(const duckdb::string &sql) {
+	return CreateSPIResult(sql);
+}
+
+duckdb::unique_ptr<duckdb::QueryResult>
+ExecuteMetadataCommitLocally(const duckdb::string &sql) {
+	/* Skip the snapshot sync trigger: nothing to reverse-sync, and it crashes on a DuckDB worker thread
+	 * (PG's InterruptHoldoffCount is not thread-safe). */
+	SkipSnapshotSyncGuard sync_guard;
+	return CreateSPIExecuteInSubtransaction(sql);
+}
+
+/* Worker: SPI is reachable only from the main thread while it primes the engine or refreshes secrets. */
+static void
+RequireWorkerSpiAccess() {
+	if (pgddb::InDuckdbWorker() && !(pgddb::OnWorkerMainThread() && IsTransactionState())) {
+		throw duckdb::IOException("DuckLake metadata query issued outside a worker session");
+	}
+}
+
+static std::string
+WorkerRequest(char kind, const duckdb::string &sql) {
+	std::string request(1, kind);
+	request += sql;
+	return request;
+}
+
+duckdb::shared_ptr<duckdb::ClientContext>
+PgDuckLakeMetadataManager::WorkerSessionContext() {
+	if (!pgddb::InDuckdbWorker()) {
+		return nullptr;
+	}
+	auto context = transaction.context.lock();
+	if (context && pgddb::HasWorkerSession(*context)) {
+		return context;
+	}
+	return nullptr;
+}
+
+/* In a worker session the dispatching backend runs the SQL, inside its own transaction and snapshot. */
+duckdb::unique_ptr<duckdb::QueryResult>
+PgDuckLakeMetadataManager::RunMetadataQuery(const duckdb::string &query) {
+	if (auto context = WorkerSessionContext()) {
+		return pgddb::DecodeQueryResult(
+		    pgddb::WorkerSessionRequest(*context, WorkerRequest(WORKER_REQUEST_QUERY, query)));
+	}
+	RequireWorkerSpiAccess();
+	return CreateSPIResult(query);
+}
+
 PgDuckLakeMetadataManager::PgDuckLakeMetadataManager(duckdb::DuckLakeTransaction &transaction_, bool v1_1)
     : duckdb::PostgresNativeMetadataManager(transaction_) {
 	if (v1_1) {
@@ -370,7 +424,7 @@ duckdb::unique_ptr<duckdb::QueryResult>
 PgDuckLakeMetadataManager::Query(duckdb::string &query) {
 	SubstitutePathPlaceholders(query, transaction);
 	SubstitutePgCatalogPlaceholders(query);
-	return CreateSPIResult(query);
+	return RunMetadataQuery(query);
 }
 
 /* The heap scan behind an inlined-data read needs an active snapshot; PRE_COMMIT has none.
@@ -389,9 +443,52 @@ struct InlinedReadSnapshotScope {
 	std::optional<ActiveSnapshotScope> snapshot;
 };
 
+/* A worker session cannot scan the inlined heap table, and its backend cannot run this DuckDB-dialect
+ * query, so the backend ships the table's rows and the query runs over them here. */
+duckdb::unique_ptr<duckdb::QueryResult>
+PgDuckLakeMetadataManager::QueryInlinedDataInWorker(duckdb::ClientContext &session, duckdb::DuckLakeSnapshot snapshot,
+                                                    duckdb::string query) {
+	const duckdb::string catalog_prefix = "{METADATA_CATALOG}.";
+	auto start = query.find(catalog_prefix);
+	if (start == duckdb::string::npos) {
+		throw duckdb::InternalException("inlined-data query names no metadata table: %s", query);
+	}
+	auto end = start + catalog_prefix.size();
+	if (query[end] == '"') {
+		// A quote inside a quoted identifier is doubled.
+		for (end++; end < query.size(); end++) {
+			if (query[end] == '"' && query[++end] != '"') {
+				break;
+			}
+		}
+	} else {
+		while (end < query.size() && (isalnum((unsigned char)query[end]) || query[end] == '_')) {
+			end++;
+		}
+	}
+	auto table_ref = query.substr(start, end - start);
+
+	auto fetch = "SELECT * FROM " + table_ref;
+	SubstitutePgCatalogPlaceholders(fetch);
+	auto rows =
+	    pgddb::DecodeQueryResult(pgddb::WorkerSessionRequest(session, WorkerRequest(WORKER_REQUEST_QUERY, fetch)));
+	if (rows->HasError()) {
+		return rows;
+	}
+	BackendRows backend_rows(*rows);
+	// Binding on the metadata connection opens its own DuckLake transaction, which needs the backend too.
+	pgddb::WorkerSessionAlias alias(session, *transaction.GetConnection().context);
+	query = duckdb::StringUtil::Replace(query, table_ref, backend_rows.TableExpression());
+	SubstituteTransactionPlaceholders(snapshot, query);
+	return transaction.ExecuteRaw(query);
+}
+
 /* Route through DuckDB, not SPI: PostgresTableReader holds GlobalProcessLock per 32-tuple batch, not whole op. */
 duckdb::unique_ptr<duckdb::QueryResult>
 PgDuckLakeMetadataManager::QueryInlinedData(duckdb::DuckLakeSnapshot snapshot, duckdb::string query) {
+	if (auto context = WorkerSessionContext()) {
+		return QueryInlinedDataInWorker(*context, snapshot, query);
+	}
 	InlinedReadSnapshotScope snapshot_scope;
 	SubstituteTransactionPlaceholders(snapshot, query);
 	query = duckdb::StringUtil::Replace(query, "{METADATA_CATALOG}", "pgduckdb.\"" PGDUCKLAKE_PG_SCHEMA "\"");
@@ -405,7 +502,7 @@ PgDuckLakeMetadataManager::Query(duckdb::DuckLakeSnapshot snapshot, duckdb::stri
 	SubstitutePathPlaceholders(query, transaction);
 	SubstitutePgCatalogPlaceholders(query);
 	SubstituteTransactionPlaceholders(snapshot, query);
-	return CreateSPIResult(query);
+	return RunMetadataQuery(query);
 }
 
 duckdb::unique_ptr<duckdb::QueryResult>
@@ -429,10 +526,17 @@ PgDuckLakeMetadataManager::ExecuteCommit(duckdb::DuckLakeSnapshot snapshot, duck
 		    "A DuckLake catalog on PostgreSQL cannot store text that contains a NUL byte, "
 		    "such as a partition value, a name or a commit message");
 	}
-	/* Skip the snapshot sync trigger: nothing to reverse-sync, and it crashes on a DuckDB worker thread
-	 * (PG's InterruptHoldoffCount is not thread-safe). */
-	SkipSnapshotSyncGuard sync_guard;
-	return CreateSPIExecuteInSubtransaction(query);
+	if (auto context = WorkerSessionContext()) {
+		auto result = pgddb::DecodeQueryResult(
+		    pgddb::WorkerSessionRequest(*context, WorkerRequest(WORKER_REQUEST_COMMIT, query)));
+		// Same type as the in-process failure so DuckLake's commit retry loop keeps working.
+		if (result->HasError()) {
+			throw duckdb::TransactionException("%s", result->GetError().c_str());
+		}
+		return result;
+	}
+	RequireWorkerSpiAccess();
+	return ExecuteMetadataCommitLocally(query);
 }
 
 /* The SPI subtransaction already makes the batch atomic; BEGIN/COMMIT cannot run over SPI. */
