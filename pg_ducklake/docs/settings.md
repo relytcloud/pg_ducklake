@@ -315,7 +315,7 @@ Number of result pages in the shared worker's arena, shared by every dispatched 
 
 ### `ducklake.worker_reserved_pages`
 
-Arena pages reserved for each dispatched query. A query is admitted only once that many pages are free for it, and it always makes progress on them, so a client that stops reading its result never blocks the other queries; the remaining pages of the arena are a shared overflow. Read each time a query is admitted.
+Arena pages reserved for each dispatched query. A query is admitted only once that many pages are free for it, and it always makes progress on them, so a client that stops reading its result never blocks the other queries; the pages beyond `ducklake.max_worker_sessions` times this value are a shared overflow. Read each time a query is admitted.
 
 - **Default**: `1`
 - **Access**: Reload (`SIGHUP`)

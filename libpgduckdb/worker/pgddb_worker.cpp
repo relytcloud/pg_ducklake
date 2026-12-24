@@ -743,7 +743,8 @@ struct WorkerSession {
 };
 
 // Page accounting, guarded by mu. free_pages always holds at least
-// reserved_outstanding pages, so a session with credit never waits.
+// reserved_outstanding pages, so a session with credit never waits, and the
+// overflow leaves `unadmitted` pages alone, so a session can always be admitted.
 struct Arena {
 	dsm_segment *seg = nullptr;
 	char *base = nullptr;
@@ -753,6 +754,7 @@ struct Arena {
 	std::condition_variable cv;
 	std::vector<uint32> free_pages;
 	uint32 reserved_outstanding = 0;
+	uint32 unadmitted = 0; // reservations of the sessions that can still be admitted
 } g_arena;
 
 std::vector<std::unique_ptr<WorkerSession>> g_sessions;
@@ -774,8 +776,10 @@ SessionFor(duckdb::ClientContext &context) {
 uint32
 AcquirePage(WorkerSession &s) {
 	std::unique_lock<std::mutex> lock(g_arena.mu);
-	g_arena.cv.wait(
-	    lock, [&] { return s.cancelled || s.credit > 0 || g_arena.free_pages.size() > g_arena.reserved_outstanding; });
+	g_arena.cv.wait(lock, [&] {
+		return s.cancelled || s.credit > 0 ||
+		       g_arena.free_pages.size() > g_arena.reserved_outstanding + g_arena.unadmitted;
+	});
 	if (s.cancelled) {
 		throw duckdb::InterruptException();
 	}
@@ -845,6 +849,14 @@ ReservePages(uint32 count) {
 	}
 	g_arena.reserved_outstanding += count;
 	return true;
+}
+
+// Main thread: keep `count` pages out of the overflow for future admissions.
+void
+SetUnadmittedPages(uint32 count) {
+	std::lock_guard<std::mutex> lock(g_arena.mu);
+	g_arena.unadmitted = count;
+	g_arena.cv.notify_all();
 }
 
 void
@@ -1140,11 +1152,13 @@ void
 AdmitSessions() {
 	auto &settings = WorkerInternals::SettingsOf(*g_worker);
 	for (;;) {
-		int max_sessions = *settings.max_sessions;
-		if ((int)g_sessions.size() >= (max_sessions < 1 ? 1 : max_sessions)) {
+		uint32 max_sessions = (uint32)std::max(*settings.max_sessions, 1);
+		uint32 reserved = std::min((uint32)std::max(*settings.reserved_pages, 1), g_arena.page_count);
+		uint32 admitted = (uint32)g_sessions.size();
+		SetUnadmittedPages(admitted < max_sessions ? (max_sessions - admitted) * reserved : 0);
+		if (admitted >= max_sessions) {
 			return;
 		}
-		uint32 reserved = std::min((uint32)std::max(*settings.reserved_pages, 1), g_arena.page_count);
 		if (!ReservePages(reserved)) {
 			return;
 		}
