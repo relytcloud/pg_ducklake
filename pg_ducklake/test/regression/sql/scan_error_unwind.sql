@@ -1,12 +1,10 @@
--- A Postgres error raised while DuckDB reads a heap table through
--- PostgresTableReader must unwind as a C++ exception, not a longjmp. The
--- PostgresScopedStackReset sits above the guard so the guard's throw unwinds
--- it; owned below the guard instead, a longjmp skips the destructor and PG's
--- stack base keeps pointing at the scan's stack.
+-- A Postgres error raised while the backend reads a heap table for the shared
+-- worker must leave the backend's stack base where it was: the read runs under
+-- a PostgresScopedStackReset, which a longjmp past it would skip.
 --
 -- The error text is identical either way, so it proves nothing here. The
 -- max_stack_depth probes around the failed scan are the assertion. They run at
--- 100kB because the abandoned base lands a variable distance away per run and
+-- 100kB because an abandoned base lands a variable distance away per run and
 -- is not always far enough off to trip the default limit.
 
 CREATE TABLE scan_err_heap(a int);
@@ -37,10 +35,9 @@ RESET max_stack_depth;
 
 SET ROLE scan_err_user;
 -- Referencing the DuckLake table routes the whole query through DuckDB, which
--- reads scan_err_heap back out of Postgres.
+-- reads scan_err_heap through this backend.
 SELECT a FROM scan_err_heap, scan_err_lake;
--- count(*) reaches the same frame via GetNextCount/GetNextTuple rather than the
--- batched GetNextInProcessTuples path, so a different caller guards it.
+-- count(*) is pushed into the backend's read.
 SELECT count(*) FROM scan_err_heap, scan_err_lake;
 RESET ROLE;
 

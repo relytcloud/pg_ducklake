@@ -506,19 +506,15 @@ DucklakePlannerHook(Query *parse, const char *query_string, int cursor_options, 
 	if (is_ducklake_insert)
 		pgducklake::RejectParameterizedUnnestFallback(parse);
 
-	/* Pure PG catalog rewrites -- no DuckDB needed, must run before init */
 	parse = RewriteVariantOperators(parse);
 	parse = RewriteRegclassFunctions(parse);
 
-	if (pgducklake::DuckDBManager::IsInitialized() || !pgducklake::backend_duckdb) {
-		/* ATTACH databases for any ducklake FDW tables before planning. */
-		pgducklake::RegisterForeignTablesInQuery(parse);
-	}
+	/* ATTACH databases for any ducklake FDW tables before planning. */
+	pgducklake::RegisterForeignTablesInQuery(parse);
 
 	/* Any ducklake-AM table or ducklake-only function routes the whole
 	 * query to DuckDB via libpgddb's CustomScan. */
 	bool refs_ducklake_only_func = QueryReferencesDucklakeOnlyFunc((Node *)parse, NULL);
-	pgducklake::SetForceScanTransaction(refs_ducklake_only_func);
 	if (QueryReferencesRegisteredTableAm((Node *)parse, NULL) || refs_ducklake_only_func ||
 	    pgducklake::QueryReferencesDucklakeForeignTable(parse)) {
 		if (parse->commandType != CMD_SELECT &&
@@ -605,27 +601,6 @@ IsCommitUtilityStmt(PlannedStmt *pstmt) {
 
 	auto *stmt = castNode(TransactionStmt, pstmt->utilityStmt);
 	return stmt->kind == TRANS_STMT_COMMIT;
-}
-
-void
-ForceDuckDBCommitOnExplicitCommit() {
-	auto *connection = pgducklake::DuckDBManager::Get().GetConnectionUnsafe();
-	if (!connection || !connection->context->transaction.HasActiveTransaction())
-		return;
-	try {
-		pgducklake::DuckDBQueryOrThrow("COMMIT");
-	} catch (const std::exception &e) {
-		auto error = pgducklake::DuckDBErrorMessage(e);
-		// Conflict messages name the object by a catalog id that is meaningless to users.
-		const std::string index_prefix = " with index \"";
-		auto index_start = error.find(index_prefix);
-		if (index_start != std::string::npos) {
-			auto index_end = error.find('"', index_start + index_prefix.size());
-			if (index_end != std::string::npos)
-				error.erase(index_start, index_end + 1 - index_start);
-		}
-		ereport(ERROR, (errmsg("pg_ducklake commit hook failed to commit DuckDB: %s", error.c_str())));
-	}
 }
 
 bool
@@ -731,16 +706,20 @@ RewriteDuckdbRowViewStmt(ViewStmt *stmt, PlannedStmt *pstmt, const char *query_s
 static void
 DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only_tree, ProcessUtilityContext context,
                     ParamListInfo params, struct QueryEnvironment *query_env, DestReceiver *dest, QueryCompletion *qc) {
-	if (IsCommitUtilityStmt(pstmt) && pgducklake::DuckDBManager::IsInitialized()) {
-		elog(DEBUG1, "pg_ducklake utility hook caught COMMIT");
-		ForceDuckDBCommitOnExplicitCommit();
-	}
 	if (IsCommitUtilityStmt(pstmt) && pgducklake::WorkerTransactionOpen()) {
 		try {
 			pgducklake::CommitWorkerTransaction();
 		} catch (const std::exception &e) {
-			ereport(ERROR, (errmsg("pg_ducklake commit hook failed to commit DuckDB: %s",
-			                       pgducklake::DuckDBErrorMessage(e).c_str())));
+			auto error = pgducklake::DuckDBErrorMessage(e);
+			// Conflict messages name the object by a catalog id that is meaningless to users.
+			const std::string index_prefix = " with index \"";
+			auto index_start = error.find(index_prefix);
+			if (index_start != std::string::npos) {
+				auto index_end = error.find('"', index_start + index_prefix.size());
+				if (index_end != std::string::npos)
+					error.erase(index_start, index_end + 1 - index_start);
+			}
+			ereport(ERROR, (errmsg("pg_ducklake commit hook failed to commit DuckDB: %s", error.c_str())));
 		}
 	}
 
@@ -753,13 +732,13 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 	if (IsA(parsetree, CallStmt)) {
 		CallStmt *call = castNode(CallStmt, parsetree);
 		if (call->funcexpr && pgducklake::IsDucklakeOnlyFunction(call->funcexpr->funcid)) {
-			// DuckDBQueryOrThrow needs an active snapshot; the utility hook
-			// fires before any planner pass, so push one for the call.
+			// The worker's metadata requests need an active snapshot; the utility
+			// hook fires before any planner pass, so push one for the call.
 			std::string query = pgducklake::Ruleutils::get_calldef(call);
 			elog(DEBUG2, "[PGDuckLake] Executing CALL: %s", query.c_str());
 			PushActiveSnapshot(GetTransactionSnapshot());
 			try {
-				pgducklake::DuckDBQueryOrThrow(query);
+				pgducklake::QueryInWorker(query);
 			} catch (const std::exception &e) {
 				PopActiveSnapshot();
 				ereport(ERROR,
@@ -907,15 +886,8 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 
 	pgducklake::HandleDropSortedIndex(sorted_drops);
 
-	// Detach the catalog so a subsequent CREATE EXTENSION can attach a fresh one. Only when this
-	// process already runs DuckDB: otherwise there is nothing attached, and detaching would first
-	// create the instance and ATTACH the catalog this very statement just dropped, which fails with
-	// "EnsureSnapshotTrigger failed" and aborts the DROP EXTENSION.
-	if (dropping_extension) {
-		if (pgducklake::DuckDBManager::IsInitialized())
-			ducklake_detach_catalog();
+	if (dropping_extension)
 		InvalidateVariantCaches();
-	}
 }
 
 } // namespace

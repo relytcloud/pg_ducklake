@@ -74,7 +74,7 @@ static void
 DetachFrozenDB() {
 	auto detach = "DETACH " + FrozenDB();
 	try {
-		DuckDBQueryOrThrow(detach);
+		QueryInWorker(detach);
 	} catch (const std::exception &) {
 		// Best-effort: the DB may not be attached.
 	}
@@ -103,9 +103,6 @@ DECLARE_PG_FUNCTION(ducklake_freeze) {
 	auto frozen_db = pgducklake::FrozenDB();
 	batch += duckdb::StringUtil::Format("ATTACH %s AS %s;\n", duckdb::KeywordHelper::WriteQuoted(output_path).c_str(),
 	                                    frozen_db);
-	// The worker has no catalog of PostgreSQL tables; its backend reads them for it.
-	bool in_worker = pgducklake::RunsInWorker();
-
 	Oid metadata_schema = get_namespace_oid(PGDUCKLAKE_PG_SCHEMA, false);
 	for (auto &table : pgducklake::metadata_tables) {
 		// A catalog in an older format lacks the tables later formats added.
@@ -114,14 +111,14 @@ DECLARE_PG_FUNCTION(ducklake_freeze) {
 		}
 		bool empty = (strcmp(table, "ducklake_files_scheduled_for_deletion") == 0 ||
 		              strcmp(table, "ducklake_inlined_data_tables") == 0);
-		auto source = in_worker ? duckdb::StringUtil::Format("pgducklake_metadata_table('%s')", table)
-		                        : duckdb::StringUtil::Format("pgduckdb." PGDUCKLAKE_PG_SCHEMA ".%s", table);
-		batch += duckdb::StringUtil::Format("CREATE TABLE %s.main.%s AS SELECT * FROM %s%s;\n", frozen_db, table,
-		                                    source, empty ? " WHERE false" : "");
+		// The worker has no catalog of PostgreSQL tables; its backend reads them for it.
+		batch +=
+		    duckdb::StringUtil::Format("CREATE TABLE %s.main.%s AS SELECT * FROM pgducklake_metadata_table('%s')%s;\n",
+		                               frozen_db, table, table, empty ? " WHERE false" : "");
 	}
 
 	try {
-		pgducklake::DuckDBQueryOrThrow(batch);
+		pgducklake::QueryInWorker(batch);
 	} catch (const std::exception &e) {
 		pgducklake::FreezeFail("copy metadata", pgducklake::DuckDBErrorMessage(e).c_str());
 	}

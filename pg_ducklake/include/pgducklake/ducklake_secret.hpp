@@ -5,11 +5,11 @@
 namespace pgducklake {
 
 // CREATE SECRET statements for every server on the ducklake_secret FDW, applied
-// to each DuckDB connection by DuckDBManager::RefreshConnectionState.
+// to the worker's engine by DuckDBManager::RefreshConnectionState.
 List *ListCreateSecretQueries();
 
 // Validate a secret defined by a SERVER (type + options) and an optional USER
-// MAPPING by creating it on a throwaway connection; throws a PG error if invalid.
+// MAPPING by creating it in the duckdb worker; throws a PG error if invalid.
 void ValidateSecret(const char *type, List *server_options, List *mapping_options = nullptr);
 
 // Stash the target server's type/oid from a CREATE/ALTER FOREIGN SERVER or USER

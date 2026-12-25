@@ -1,7 +1,5 @@
 -- The shared worker reads PostgreSQL tables batch by batch through a cursor
 -- that the dispatching backend keeps open for the scan.
-SET ducklake.use_shared_worker = on;
-SET ducklake.backend_duckdb = off;
 -- A handful of rows per batch.
 SET ducklake.worker_scan_batch_size = '1kB';
 
@@ -100,6 +98,20 @@ CLOSE sws_c;
 CLOSE sws_d;
 ROLLBACK;
 
+-- Two cursors opened before either is read: each one's metadata and inlined rows are asked of its own
+-- session, whichever cursor the backend reads. The timeout turns a misrouted request into an error.
+BEGIN;
+SET LOCAL statement_timeout = '60s';
+DECLARE sws_c CURSOR FOR SELECT l.id, l.v FROM sws_lake l ORDER BY l.id;
+DECLARE sws_d CURSOR FOR SELECT h.id, l.v FROM sws_heap h JOIN sws_lake l ON l.id = h.id ORDER BY h.id;
+FETCH 1 FROM sws_c;
+FETCH 2 FROM sws_d;
+DECLARE sws_e CURSOR FOR SELECT count(*) FROM sws_lake;
+FETCH ALL FROM sws_c;
+CLOSE sws_d;
+FETCH ALL FROM sws_e;
+COMMIT;
+
 -- A result much larger than what the worker buffers: the scan waits with its cursor open while the backend
 -- does not read the result, and its batches alternate with the result's pages while it does.
 DO $$
@@ -176,12 +188,8 @@ BEGIN
 END $$;
 SELECT count(*), sum(h.id) FROM sws_heap h, sws_lake l WHERE l.id = 1;
 
-SELECT backend_has_engine FROM ducklake.worker_stats();
-
 DROP TABLE sws_slow_rows, sws_guarded, sws_wide, sws_other, sws_heap, sws_lake;
 DROP FUNCTION sws_slow(int);
 DROP OWNED BY sws_user;
 DROP USER sws_user;
 RESET ducklake.worker_scan_batch_size;
-RESET ducklake.backend_duckdb;
-RESET ducklake.use_shared_worker;

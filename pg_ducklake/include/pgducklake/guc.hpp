@@ -29,8 +29,6 @@ extern int native_writer_test_fault;
 
 extern bool enable_metadata_sync;
 
-extern int threads;
-
 extern char *superuser_role;
 extern char *writer_role;
 extern char *reader_role;
@@ -43,8 +41,6 @@ extern bool maintenance_flush_volatile_buffer;
 extern bool maintenance_expire_snapshots;
 extern bool maintenance_cleanup_old_files;
 
-extern bool use_shared_worker;
-extern bool backend_duckdb;
 extern int max_worker_sessions;
 extern int worker_threads;
 extern int worker_memory_limit;

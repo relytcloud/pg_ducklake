@@ -42,10 +42,11 @@ private:
 	uint64_t token_;
 };
 
-// Worker: the session running the current query of the backend that `catalog` serves, if any.
-duckdb::shared_ptr<duckdb::ClientContext> BackendSessionContext(const std::string &catalog);
+// Worker: the dispatched connection whose backend answers the requests of `context`: itself, or the one
+// `context` was opened for; null if that runs no query now.
+duckdb::shared_ptr<duckdb::ClientContext> WorkerSessionContext(duckdb::ClientContext &context);
 
-// The DuckLake attach a query on `context` works on: in the worker, the one of the session's backend.
+// Worker: the DuckLake attach a query on `context` works on, the one of its backend.
 std::string SessionCatalogName(duckdb::ClientContext &context);
 
 // Backend: the worker holds a DuckDB transaction with this transaction's DuckLake writes.
@@ -55,8 +56,7 @@ bool ServingWorkerRequest();
 void CommitWorkerTransaction();
 void RollbackWorkerTransaction();
 
-// Backend: a DuckDB statement issued by the extension itself (DDL, CALL) goes to the worker.
-bool RunsInWorker();
+// Backend: run a DuckDB statement of the extension itself (DDL, CALL) in the worker; throws on error.
 // `sql` names the DuckLake as PGDUCKLAKE_DUCKDB_CATALOG; the result is materialized.
 // `user_sql`: text a user wrote (ducklake.raw_query), kept from changing what backends share.
 // `force_transaction` opens the worker transaction outside a transaction block too.
@@ -68,9 +68,6 @@ void ReattachWorkerCatalog(const std::string &attach_options);
 
 // Backend: start over with a fresh connection and DuckLake attach in the worker.
 void ResetWorkerSession();
-
-// Backend: its own engine ran, so the worker's attach for this backend may hold stale catalog options.
-void InvalidateWorkerCatalog();
 
 // Why `value` cannot be ducklake.worker_duckdb_settings, as far as that shows without an engine; empty if it can.
 std::string CheckWorkerDuckdbSettings(const char *value);

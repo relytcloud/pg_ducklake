@@ -11,10 +11,8 @@ CREATE TABLE sw_heap (i int, label text);
 INSERT INTO sw_heap VALUES (1, 'one'), (2, 'two');
 CREATE FUNCTION sw_total() RETURNS bigint LANGUAGE sql
 AS $$ SELECT coalesce(total_sessions, 0) FROM ducklake.worker_stats() $$;
--- A backend that only dispatches never creates a DuckDB instance of its own:
--- the worker plans, explains and runs its queries.
+-- A backend has no DuckDB instance: the worker plans, explains and runs its queries.
 \c -
-SET ducklake.use_shared_worker = on;
 SELECT count(*), count(i), sum(i), min(s), max(ts), min(dt), sum(n), bool_and(b) FROM sw_t;
  count | count |  sum   | min  |           max            |    min     |    sum    | bool_and 
 -------+-------+--------+------+--------------------------+------------+-----------+----------
@@ -90,80 +88,13 @@ Did you mean "enum_last"?
 
 LINE 1: SELECT num_nulls(i, d) AS num_nulls FROM pgducklake.public.sw_t
                ^^^^^^^^^^^^^^^
-SELECT worker_pid IS NOT NULL AS has_worker, active_sessions, backend_has_engine FROM ducklake.worker_stats();
- has_worker | active_sessions | backend_has_engine 
-------------+-----------------+--------------------
- t          |               0 | f
+SELECT worker_pid IS NOT NULL AS has_worker, active_sessions FROM ducklake.worker_stats();
+ has_worker | active_sessions 
+------------+-----------------
+ t          |               0
 (1 row)
 
--- Parity: the same queries in-process.
-SET ducklake.use_shared_worker = off;
-SELECT count(*), count(i), sum(i), min(s), max(ts), min(dt), sum(n), bool_and(b) FROM sw_t;
- count | count |  sum   | min  |           max            |    min     |    sum    | bool_and 
--------+-------+--------+------+--------------------------+------------+-----------+----------
-  1001 |  1000 | 500500 | row1 | Sun Feb 11 16:00:00 2024 | 01-02-2024 | 125125.00 | f
-(1 row)
-
-SELECT i, d, s, b, ts, dt, n FROM sw_t WHERE i IN (1, 2, 1000) OR i IS NULL ORDER BY i NULLS LAST;
-  i   |  d   |    s    | b |            ts            |     dt     |   n    
-------+------+---------+---+--------------------------+------------+--------
-    1 |  1.5 | row1    | f | Mon Jan 01 01:00:00 2024 | 01-02-2024 |   0.25
-    2 |    3 | row2    | t | Mon Jan 01 02:00:00 2024 | 01-03-2024 |   0.50
- 1000 | 1500 | row1000 | t | Sun Feb 11 16:00:00 2024 | 09-27-2026 | 250.00
-      |      |         |   |                          |            |       
-(4 rows)
-
-SELECT b, count(*), sum(d) FROM sw_t GROUP BY b ORDER BY b NULLS LAST;
- b | count |  sum   
----+-------+--------
- f |   500 | 375000
- t |   500 | 375750
-   |     1 |       
-(3 rows)
-
-SELECT t.i, t.s, sm.s FROM sw_t t JOIN sw_small sm ON sm.i = t.i ORDER BY t.i;
- i |  s   | s 
----+------+---
- 1 | row1 | a
- 2 | row2 | b
- 3 | row3 | c
-(3 rows)
-
-SELECT * FROM sw_small ORDER BY i;
- i | s 
----+---
- 1 | a
- 2 | b
- 3 | c
-(3 rows)
-
-EXPLAIN (COSTS OFF) SELECT count(*) FROM sw_t;
-         QUERY PLAN         
-----------------------------
- Custom Scan (DuckLakeScan)
-   DuckDB Execution Plan: 
- 
- ╭─ Column Data Scan ─╮
- │ ~1 row             │
- ╰────────────────────╯
- 
- 
-(8 rows)
-
-SELECT num_nulls(i, d) FROM sw_t;
-ERROR:  (PGDuckDB/CreatePlan) Prepared query returned an error: Catalog Error: Scalar Function with name num_nulls does not exist!
-Did you mean "enum_last"?
-
-LINE 1: SELECT num_nulls(i, d) AS num_nulls FROM pgducklake.public.sw_t
-               ^^^^^^^^^^^^^^^
-SELECT backend_has_engine FROM ducklake.worker_stats();
- backend_has_engine 
---------------------
- t
-(1 row)
-
-SET ducklake.use_shared_worker = on;
--- Dispatch gate: only statements over DuckLake tables alone leave this backend.
+-- Every statement over a DuckLake table is dispatched, whatever else it reads.
 SELECT sw_total() AS before \gset
 SELECT count(*) FROM sw_t;
  count 
@@ -188,7 +119,7 @@ SELECT t.i, h.label FROM sw_t t JOIN sw_heap h ON h.i = t.i ORDER BY t.i;
 SELECT sw_total() > :before AS dispatched;
  dispatched 
 ------------
- f
+ t
 (1 row)
 
 CREATE TEMP TABLE sw_tmp (i int);
@@ -203,7 +134,7 @@ SELECT t.i FROM sw_t t JOIN sw_tmp x ON x.i = t.i;
 SELECT sw_total() > :before AS dispatched;
  dispatched 
 ------------
- f
+ t
 (1 row)
 
 -- A transaction block keeps dispatching after it writes, and reads its own writes.
@@ -337,8 +268,7 @@ SELECT sw_total() > :before AS dispatched;
  t
 (1 row)
 
--- Session settings travel with the query (in-process DuckDB keeps the
--- TimeZone it was initialized with, so only the worker follows the SET).
+-- Session settings travel with the query.
 SET TimeZone = 'Asia/Tokyo';
 SELECT (ts::timestamptz)::text FROM sw_t WHERE i = 1;
            ts           
@@ -346,21 +276,8 @@ SELECT (ts::timestamptz)::text FROM sw_t WHERE i = 1;
  2024-01-01 01:00:00+09
 (1 row)
 
-SET ducklake.use_shared_worker = off;
-SELECT (ts::timestamptz)::text FROM sw_t WHERE i = 1;
-           ts           
-------------------------
- 2024-01-01 01:00:00-08
-(1 row)
-
 RESET TimeZone;
 -- Errors keep their DuckDB type and message.
-SELECT s::int FROM sw_t WHERE i = 1;
-ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) Conversion Error: Could not convert string 'row1' to INT32 when casting from source column s
-
-LINE 1: SELECT (s)::integer AS s FROM pgducklake.public.sw_t WHERE (i = 1)
-                  ^^^^^^^^^
-SET ducklake.use_shared_worker = on;
 SELECT s::int FROM sw_t WHERE i = 1;
 ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) Conversion Error: Could not convert string 'row1' to INT32 when casting from source column s
 
@@ -407,30 +324,6 @@ SELECT worker_pid IS NOT NULL AS has_worker FROM ducklake.worker_stats();
 CREATE TABLE sw_wide (i int, s text, l int[]) USING ducklake;
 INSERT INTO sw_wide SELECT g, repeat('x', 1000), ARRAY[g, g + 1] FROM generate_series(1, 500) g;
 INSERT INTO sw_wide VALUES (0, repeat('y', 200000), ARRAY[0]);
-SET ducklake.use_shared_worker = off;
-SELECT count(*), sum(length(s)), min(i), max(i) FROM sw_wide;
- count |  sum   | min | max 
--------+--------+-----+-----
-   501 | 700000 |   0 | 500
-(1 row)
-
-SELECT i, length(s), left(s, 3) FROM sw_wide WHERE i IN (0, 1, 500) ORDER BY i;
-  i  | length | left 
------+--------+------
-   0 | 200000 | yyy
-   1 |   1000 | xxx
- 500 |   1000 | xxx
-(3 rows)
-
-SELECT i, l FROM sw_wide WHERE i <= 2 ORDER BY i;
- i |   l   
----+-------
- 0 | {0}
- 1 | {1,2}
- 2 | {2,3}
-(3 rows)
-
-SET ducklake.use_shared_worker = on;
 SELECT count(*), sum(length(s)), min(i), max(i) FROM sw_wide;
  count |  sum   | min | max 
 -------+--------+-----+-----
@@ -524,21 +417,10 @@ SELECT id, v FROM sw_variant ORDER BY id;
   3 | 
 (3 rows)
 
-SET ducklake.use_shared_worker = off;
-SELECT id, v FROM sw_variant ORDER BY id;
- id |   v   
-----+-------
-  1 | hello
-  2 | 42
-  3 | 
-(3 rows)
-
 DROP TABLE sw_variant;
 -- Writes run in the worker too: a statement outside a transaction block
--- commits there with its statement, and the backend still has no DuckDB.
+-- commits there with its statement.
 CREATE TABLE sw_w (i int, s text) USING ducklake;
-\c -
-SET ducklake.use_shared_worker = on;
 INSERT INTO sw_w SELECT g, 'r' || g FROM generate_series(1, 5) g;
 INSERT INTO sw_w VALUES (10, 'ten');
 UPDATE sw_w SET s = 'upd' WHERE i <= 2;
@@ -624,12 +506,6 @@ SELECT count(*) FROM sw_w;
      8
 (1 row)
 
-SELECT backend_has_engine FROM ducklake.worker_stats();
- backend_has_engine 
---------------------
- f
-(1 row)
-
 -- A failed statement aborts both transactions.
 BEGIN;
 INSERT INTO sw_w VALUES (30, 'thirty');
@@ -645,7 +521,7 @@ SELECT count(*) FROM sw_w WHERE i = 30;
      0
 (1 row)
 
--- Like in-process, no savepoints once DuckDB holds a transaction.
+-- No savepoints once the worker holds a transaction, and no writes inside one.
 BEGIN;
 INSERT INTO sw_w VALUES (31, 'x');
 SAVEPOINT sp;
@@ -656,17 +532,33 @@ SAVEPOINT sp;
 INSERT INTO sw_w VALUES (31, 'x');
 ERROR:  (PGDuckDB/Duckdb_BeginCustomScan_Cpp) Not implemented Error: SAVEPOINT and subtransactions are not supported in DuckDB
 ROLLBACK;
--- A transaction that wrote in the worker cannot move to this backend's DuckDB.
+-- A transaction that wrote in the worker goes on with statements that read
+-- PostgreSQL tables or change the table.
 BEGIN;
 INSERT INTO sw_w VALUES (32, 'x');
 INSERT INTO sw_w SELECT i, label FROM sw_heap;
-ERROR:  (PGDuckDB/CreatePlan) Not implemented Error: this transaction already wrote DuckLake tables in the shared worker, and this statement needs DuckDB in the backend; set ducklake.use_shared_worker = off before the transaction's first DuckLake write
+SELECT i, s FROM sw_w WHERE i IN (1, 2, 32) ORDER BY i, s;
+ i  |  s  
+----+-----
+  1 | a
+  1 | one
+  2 | b
+  2 | two
+ 32 | x
+(5 rows)
+
 ROLLBACK;
 BEGIN;
 INSERT INTO sw_w VALUES (33, 'x');
 ALTER TABLE sw_w ADD COLUMN extra int;
+SELECT i, s, extra FROM sw_w WHERE i = 33;
+ i  | s | extra 
+----+---+-------
+ 33 | x |      
+(1 row)
+
 ROLLBACK;
--- The other way around works: the transaction stays in this backend.
+-- So does one whose first write reads a PostgreSQL table.
 BEGIN;
 INSERT INTO sw_w SELECT i + 200, label FROM sw_heap WHERE i = 1;
 INSERT INTO sw_w VALUES (34, 'x');
@@ -716,6 +608,5 @@ SELECT i, s FROM sw_w WHERE i >= 34 ORDER BY i;
 (4 rows)
 
 DROP TABLE sw_w;
-RESET ducklake.use_shared_worker;
 DROP FUNCTION sw_total();
 DROP TABLE sw_t, sw_small, sw_heap, sw_wide;

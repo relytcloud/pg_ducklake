@@ -428,7 +428,7 @@ async def test_merge_adjacent_files_on_s3(s3conn):
 
 
 async def test_wrong_creds_fail_at_s3_access(cluster, db, s3, s3_wrong_creds):
-    # create_s3_secret validates shape only (on a throwaway connection); bad
+    # create_s3_secret validates shape only; bad
     # credentials must surface at S3 access time, not at creation.
     lake = Lake(cluster, db, s3)
     conn = await lake.connect(configure=False)

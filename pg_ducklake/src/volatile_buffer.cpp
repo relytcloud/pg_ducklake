@@ -11,10 +11,8 @@
 
 #include "pgddb/pgddb_planner.hpp"
 
-#include <duckdb/catalog/catalog.hpp>
 #include <duckdb/common/string_util.hpp>
 #include <duckdb/parser/keyword_helper.hpp>
-#include <storage/ducklake_transaction.hpp>
 
 extern "C" {
 #include "postgres.h"
@@ -141,7 +139,7 @@ ActiveSlot(Oid relid) {
 	return ReadBufferState(relid).generation % 2;
 }
 
-/* The DuckLake snapshot this transaction reads, once its engine or the worker holds a transaction for it. */
+/* The DuckLake snapshot this transaction reads, once the worker holds a transaction for it. */
 bool
 PinnedSnapshot(int64 *snapshot_id) {
 	if (WorkerTransactionOpen()) {
@@ -149,15 +147,7 @@ PinnedSnapshot(int64 *snapshot_id) {
 		*snapshot_id = result->Fetch()->GetValue(0, 0).GetValue<int64_t>();
 		return true;
 	}
-	if (!DuckDBManager::IsInitialized())
-		return false;
-	auto *connection = DuckDBManager::Get().GetConnectionUnsafe();
-	if (!connection || !connection->context->transaction.HasActiveTransaction())
-		return false;
-	auto &context = *connection->context;
-	auto &catalog = duckdb::Catalog::GetCatalog(context, PGDUCKLAKE_DUCKDB_CATALOG);
-	*snapshot_id = (int64)duckdb::DuckLakeTransaction::Get(context, catalog).GetSnapshot().snapshot_id;
-	return true;
+	return false;
 }
 
 /*
@@ -1124,38 +1114,15 @@ RotateVolatileBuffer_Cpp(Oid relid) {
 	return rotate;
 }
 
-/* A backend with an engine reads the buffer tables in place; without one the worker fetches them from it. */
-bool
-FlushesInWorker() {
-	return !backend_duckdb && RunsInWorker();
-}
-
 void
 CommitDuckDB() {
-	if (FlushesInWorker()) {
-		if (WorkerTransactionOpen())
-			CommitWorkerTransaction();
-		return;
-	}
-	auto *connection = DuckDBManager::Get().GetConnection();
-	if (connection->context->transaction.HasActiveTransaction())
-		DuckDBQueryOrThrow(*connection, "COMMIT");
-}
-
-void
-RollbackDuckDB() {
-	if (FlushesInWorker())
-		RollbackWorkerTransaction();
-	else
-		DuckDBQueryOrThrow(*DuckDBManager::Get().GetConnection(), "ROLLBACK");
+	if (WorkerTransactionOpen())
+		CommitWorkerTransaction();
 }
 
 void
 RunInOpenTransaction(const std::string &query) {
-	if (FlushesInWorker())
-		QueryInWorker(query, /*user_sql=*/false, /*force_transaction=*/true);
-	else
-		DuckDBQueryOrThrow(*DuckDBManager::Get().GetConnection(/*force_transaction=*/true), query);
+	QueryInWorker(query, /*user_sql=*/false, /*force_transaction=*/true);
 }
 
 /* Stage the given tombstones and rows in a new DuckDB transaction; data files are written here. */
@@ -1319,7 +1286,7 @@ DrainVolatileBuffer_Cpp(Oid relid) {
 	int64 final_deletes = CountRows(frozen_delete);
 	if (final_rows != rows || final_deletes != deletes) {
 		/* The frozen generation changed while it was written, e.g. a DELETE removed a frozen row. */
-		RollbackDuckDB();
+		RollbackWorkerTransaction();
 		WriteBuffer(relid, final_rows > 0 ? std::vector<Oid> {frozen_data} : std::vector<Oid> {},
 		            final_deletes > 0 ? std::vector<Oid> {frozen_delete} : std::vector<Oid> {});
 	}

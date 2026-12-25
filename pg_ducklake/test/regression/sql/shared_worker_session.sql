@@ -1,6 +1,5 @@
 -- DuckDB statements a user writes run in the shared worker on a connection kept
 -- for the backend: session state stays with the backend, shared state is refused.
-SET ducklake.use_shared_worker = on;
 SELECT ducklake.raw_query($$ SET VARIABLE sws_v = 42 $$);
 SELECT ducklake.raw_query($$ CREATE TEMP TABLE sws_tmp AS SELECT 7 AS x $$);
 SELECT ducklake.raw_query($$ SET default_null_order = 'nulls_last' $$);
@@ -33,7 +32,6 @@ SELECT ducklake.raw_query($$ BEGIN $$);
 SELECT ducklake.raw_query($$ BEGIN $$);
 -- Another backend sees none of the session state.
 \c -
-SET ducklake.use_shared_worker = on;
 SELECT ducklake.raw_query($$
 	SELECT CASE WHEN getvariable('sws_v') IS NULL
 	                 AND (SELECT count(*) FROM duckdb_tables() WHERE table_name = 'sws_tmp') = 0

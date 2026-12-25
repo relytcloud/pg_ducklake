@@ -24,8 +24,8 @@ constexpr char WORKER_REQUEST_FETCH = 'F';       // cursor id: its next batch
 constexpr char WORKER_REQUEST_DESCRIBE = 'D';    // columns and row estimate of a PostgreSQL relation
 constexpr char WORKER_REQUEST_INDEX_ORDER = 'O'; // whether an index of a PostgreSQL relation yields an order
 
-/* In-process SPI primitives behind Query()/Execute() and ExecuteCommit(); the
- * duckdb worker's RPC service runs them on the dispatching backend. The SQL
+/* SPI primitives behind Query()/Execute() and ExecuteCommit(); the duckdb
+ * worker's RPC service runs them on the dispatching backend. The SQL
  * must be fully placeholder-substituted. */
 duckdb::unique_ptr<duckdb::QueryResult> ExecuteMetadataQueryLocally(const duckdb::string &sql);
 /*
@@ -62,7 +62,7 @@ public:
 	duckdb::unique_ptr<duckdb::QueryResult> Query(duckdb::string &query) override;
 	duckdb::unique_ptr<duckdb::QueryResult> Query(duckdb::DuckLakeSnapshot snapshot, duckdb::string &query) override;
 
-	// Inlined-data reads are DuckDB-dialect SQL; run them in DuckDB over the PG heap scan.
+	// Inlined-data reads are DuckDB-dialect SQL; run them in DuckDB over rows the backend ships.
 	duckdb::unique_ptr<duckdb::QueryResult> QueryInlinedData(duckdb::DuckLakeSnapshot snapshot,
 	                                                         duckdb::string query) override;
 
@@ -77,7 +77,7 @@ public:
 	duckdb::string GetVersionString() override;
 
 	static bool IsInitialized();
-	// In-process SPI backend has no DuckDB metadata connection: the base AttachMetadata
+	// The SPI backend has no DuckDB metadata connection: the base AttachMetadata
 	// ATTACHes on it (null here) and MetadataExists probes ducklake_metadata in a way that
 	// would abort the PG transaction if absent. Override both seams.
 	duckdb::unique_ptr<duckdb::QueryResult> AttachMetadata(const duckdb::string &attach_query) override;
@@ -86,8 +86,8 @@ public:
 
 private:
 	static void EnsureSnapshotTrigger();
-	// Worker session thread: the dispatched connection whose backend answers
-	// metadata RPCs; null in-process and on the worker main thread.
+	// The dispatched connection whose backend answers metadata RPCs; null on
+	// the worker main thread.
 	duckdb::shared_ptr<duckdb::ClientContext> WorkerSessionContext();
 	duckdb::unique_ptr<duckdb::QueryResult> RunMetadataQuery(const duckdb::string &query);
 	duckdb::unique_ptr<duckdb::QueryResult>

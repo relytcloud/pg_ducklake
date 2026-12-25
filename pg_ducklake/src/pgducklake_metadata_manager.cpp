@@ -486,7 +486,7 @@ FetchCursorBody(CursorFetch *fetch) {
 	if (fetch->id == 0) {
 		CursorOpen open = {fetch->sql->c_str(), fetch->table_read, nullptr};
 		if (!RunInSubtransaction(OpenCursorPortal, &open, error_message, fetch->table_read)) {
-			// A table read fails like the in-process scan of the table does.
+			// A table read fails with the plain PostgreSQL message.
 			return duckdb::make_uniq<duckdb::QueryResult>(
 			    fetch->table_read
 			        ? duckdb::ErrorData(duckdb::ExceptionType::EXECUTOR, error_message)
@@ -654,10 +654,10 @@ ExecuteMetadataCommitLocally(const duckdb::string &sql) {
 	return CreateSPIExecuteInSubtransaction(sql);
 }
 
-/* Worker: SPI is reachable only from the main thread while it primes the engine or refreshes secrets. */
+/* SPI is reachable only from the worker's main thread while it primes the engine or refreshes secrets. */
 static void
 RequireWorkerSpiAccess() {
-	if (pgddb::InDuckdbWorker() && !(pgddb::OnWorkerMainThread() && IsTransactionState())) {
+	if (!(pgddb::OnWorkerMainThread() && IsTransactionState())) {
 		throw duckdb::IOException("DuckLake metadata query issued outside a worker session");
 	}
 }
@@ -671,15 +671,8 @@ WorkerRequest(char kind, const duckdb::string &sql) {
 
 duckdb::shared_ptr<duckdb::ClientContext>
 PgDuckLakeMetadataManager::WorkerSessionContext() {
-	if (!pgddb::InDuckdbWorker()) {
-		return nullptr;
-	}
 	auto context = transaction.context.lock();
-	if (context && pgddb::HasWorkerSession(*context)) {
-		return context;
-	}
-	// A connection the engine opened on the session's behalf: its attach names the backend.
-	return BackendSessionContext(transaction.GetCatalog().GetName().GetIdentifierName());
+	return context ? pgducklake::WorkerSessionContext(*context) : nullptr;
 }
 
 /* In a worker session the dispatching backend runs the SQL, inside its own transaction and snapshot. */
@@ -747,22 +740,6 @@ PgDuckLakeMetadataManager::Query(duckdb::string &query) {
 	return RunMetadataQuery(query);
 }
 
-/* The heap scan behind an inlined-data read needs an active snapshot; PRE_COMMIT has none.
- * The lock is taken only to push and pop: the scan's reader threads need it in between. */
-struct InlinedReadSnapshotScope {
-	InlinedReadSnapshotScope() {
-		std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
-		if (!ActiveSnapshotSet()) {
-			snapshot.emplace();
-		}
-	}
-	~InlinedReadSnapshotScope() {
-		std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
-		snapshot.reset();
-	}
-	std::optional<ActiveSnapshotScope> snapshot;
-};
-
 /* A worker session cannot scan the inlined heap table, and its backend cannot run this DuckDB-dialect
  * query, so the query runs here over the table's rows, which the backend ships batch by batch. */
 duckdb::unique_ptr<duckdb::QueryResult>
@@ -805,17 +782,13 @@ PgDuckLakeMetadataManager::QueryInlinedDataInWorker(duckdb::ClientContext &sessi
 	return transaction.ExecuteRaw(query);
 }
 
-/* Route through DuckDB, not SPI: PostgresTableReader holds GlobalProcessLock per 32-tuple batch, not whole op. */
 duckdb::unique_ptr<duckdb::QueryResult>
 PgDuckLakeMetadataManager::QueryInlinedData(duckdb::DuckLakeSnapshot snapshot, duckdb::string query) {
-	if (auto context = WorkerSessionContext()) {
-		return QueryInlinedDataInWorker(*context, snapshot, query);
+	auto context = WorkerSessionContext();
+	if (!context) {
+		throw duckdb::IOException("DuckLake inlined data read outside a worker session");
 	}
-	InlinedReadSnapshotScope snapshot_scope;
-	SubstituteTransactionPlaceholders(snapshot, query);
-	query = duckdb::StringUtil::Replace(query, "{METADATA_CATALOG}", "pgduckdb.\"" PGDUCKLAKE_PG_SCHEMA "\"");
-	elog(DEBUG1, "QueryInlinedData via DuckDB: %s", query.c_str());
-	return transaction.ExecuteRaw(query);
+	return QueryInlinedDataInWorker(*context, snapshot, query);
 }
 
 duckdb::unique_ptr<duckdb::QueryResult>
@@ -851,7 +824,7 @@ PgDuckLakeMetadataManager::ExecuteCommit(duckdb::DuckLakeSnapshot snapshot, duck
 	if (auto context = WorkerSessionContext()) {
 		auto result = pgddb::DecodeQueryResult(
 		    pgddb::WorkerSessionRequest(*context, WorkerRequest(WORKER_REQUEST_COMMIT, query)));
-		// Same type as the in-process failure so DuckLake's commit retry loop keeps working.
+		// The type DuckLake's commit retry loop looks for.
 		if (result->HasError()) {
 			throw duckdb::TransactionException("%s", result->GetErrorObject().RawMessage().c_str());
 		}

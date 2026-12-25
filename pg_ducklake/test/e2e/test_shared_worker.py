@@ -1,6 +1,4 @@
-# Many backends dispatching to one shared duckdb worker at the same time,
-# alongside in-process writers. Local storage only: the worker's engine takes
-# its S3 credentials from user mappings, not from a session's raw secret.
+# Many backends dispatching to one shared duckdb worker at the same time.
 
 import asyncio
 
@@ -11,23 +9,19 @@ ROUNDS = 5
 ROWS_PER_WRITE = 100
 
 
-async def connect(cluster, db, shared_worker):
-    conn = await asyncpg.connect(
+async def connect(cluster, db):
+    return await asyncpg.connect(
         host=cluster.host, port=cluster.port, user="postgres", database=db
     )
-    await conn.execute(
-        f"SET ducklake.use_shared_worker = {'on' if shared_worker else 'off'}"
-    )
-    return conn
 
 
 async def test_concurrent_readers(cluster, db):
-    writer = await connect(cluster, db, shared_worker=False)
+    writer = await connect(cluster, db)
     await writer.execute("CREATE TABLE t (i int, s text) USING ducklake")
     await writer.execute(
         "INSERT INTO t SELECT g, 'row' || g FROM generate_series(1, 10000) g"
     )
-    readers = [await connect(cluster, db, shared_worker=True) for _ in range(READERS)]
+    readers = [await connect(cluster, db) for _ in range(READERS)]
     try:
         before = await writer.fetchval(
             "SELECT coalesce(total_sessions, 0) FROM ducklake.worker_stats()"
@@ -61,9 +55,9 @@ async def test_concurrent_readers(cluster, db):
 
 
 async def test_readers_see_whole_commits(cluster, db):
-    writer = await connect(cluster, db, shared_worker=False)
+    writer = await connect(cluster, db)
     await writer.execute("CREATE TABLE t (i int) USING ducklake")
-    readers = [await connect(cluster, db, shared_worker=True) for _ in range(READERS)]
+    readers = [await connect(cluster, db) for _ in range(READERS)]
     stop = asyncio.Event()
     try:
 
