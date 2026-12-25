@@ -43,12 +43,15 @@ private:
 // Backend: the worker holds a DuckDB transaction with this transaction's DuckLake writes.
 bool WorkerTransactionOpen();
 void CommitWorkerTransaction();
+void RollbackWorkerTransaction();
 
 // Backend: a DuckDB statement issued by the extension itself (DDL, CALL) goes to the worker.
 bool RunsInWorker();
 // `sql` names the DuckLake as PGDUCKLAKE_DUCKDB_CATALOG; the result is materialized.
 // `user_sql`: text a user wrote (ducklake.raw_query), kept from changing what backends share.
-duckdb::unique_ptr<duckdb::QueryResult> QueryInWorker(const std::string &sql, bool user_sql = false);
+// `force_transaction` opens the worker transaction outside a transaction block too.
+duckdb::unique_ptr<duckdb::QueryResult> QueryInWorker(const std::string &sql, bool user_sql = false,
+                                                      bool force_transaction = false);
 
 // Backend: attach this backend's DuckLake in the worker again, once with these extra ATTACH options.
 void ReattachWorkerCatalog(const std::string &attach_options);

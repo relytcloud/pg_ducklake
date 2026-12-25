@@ -124,7 +124,7 @@ struct ActiveSnapshotScope {
  */
 static int
 SPIExecuteInSubtransaction(const duckdb::string &query, bool &had_error, duckdb::string &error_message,
-                           bool read_only = false) {
+                           bool table_read = false) {
 	MemoryContext old_context = CurrentMemoryContext;
 	ResourceOwner old_owner = CurrentResourceOwner;
 	int ret = -1;
@@ -139,7 +139,9 @@ SPIExecuteInSubtransaction(const duckdb::string &query, bool &had_error, duckdb:
 	::set_config_option("client_min_messages", "warning", PGC_USERSET, PGC_S_SESSION, GUC_ACTION_SAVE, true, 0, false);
 	/* DuckLake-generated SQL calls DuckDB-dialect functions (month(), murmur3_32(), ...) unqualified;
 	 * resolve them to the ducklake-schema UDFs deterministically, independent of the caller's search_path. */
-	::set_config_option("search_path", "ducklake", PGC_USERSET, PGC_S_SESSION, GUC_ACTION_SAVE, true, 0, false);
+	if (!table_read) {
+		::set_config_option("search_path", "ducklake", PGC_USERSET, PGC_S_SESSION, GUC_ACTION_SAVE, true, 0, false);
+	}
 
 	SetAllowSubtransaction(true);
 	BeginInternalSubTransaction(NULL);
@@ -147,7 +149,8 @@ SPIExecuteInSubtransaction(const duckdb::string &query, bool &had_error, duckdb:
 
 	PG_TRY();
 	{
-		ret = SPI_execute(query.c_str(), read_only, 0);
+		// Read-only keeps the active snapshot, so a table read sees what its statement sees.
+		ret = SPI_execute(query.c_str(), table_read, 0);
 		ReleaseCurrentSubTransaction();
 	}
 	PG_CATCH();
@@ -178,13 +181,16 @@ SPIExecuteInSubtransaction(const duckdb::string &query, bool &had_error, duckdb:
  * Query passed by pointer: __PostgresFunctionGuard__ takes its arguments by value.
  */
 static duckdb::unique_ptr<duckdb::QueryResult>
-CreateSPIResultBody(const duckdb::string *query_ptr, bool read_only) {
+CreateSPIResultBody(const duckdb::string *query_ptr, bool table_read) {
 	duckdb::string error_message;
 	bool had_error = false;
-	int ret = SPIExecuteInSubtransaction(*query_ptr, had_error, error_message, read_only);
+	int ret = SPIExecuteInSubtransaction(*query_ptr, had_error, error_message, table_read);
 
 	if (had_error) {
-		duckdb::ErrorData error(duckdb::ExceptionType::IO, "SPI execution failed: " + error_message);
+		// A table read fails like the in-process scan of the table does.
+		duckdb::ErrorData error =
+		    table_read ? duckdb::ErrorData(duckdb::ExceptionType::EXECUTOR, error_message)
+		               : duckdb::ErrorData(duckdb::ExceptionType::IO, "SPI execution failed: " + error_message);
 		return duckdb::make_uniq<duckdb::QueryResult>(std::move(error));
 	}
 
@@ -259,7 +265,7 @@ CreateSPIResultBody(const duckdb::string *query_ptr, bool read_only) {
 
 /* `statement_snapshot`: read with the snapshot the calling statement already holds, if it holds one. */
 static duckdb::unique_ptr<duckdb::QueryResult>
-CreateSPIResult(const duckdb::string &query, bool statement_snapshot = false) {
+CreateSPIResult(const duckdb::string &query, bool table_read = false) {
 	elog(DEBUG1, "Creating SPI result for query: %s", query.c_str());
 
 	std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
@@ -268,10 +274,10 @@ CreateSPIResult(const duckdb::string &query, bool statement_snapshot = false) {
 	try {
 		SpiConnectionScope spi;
 		std::optional<ActiveSnapshotScope> snapshot;
-		if (!statement_snapshot || !ActiveSnapshotSet()) {
+		if (!table_read || !ActiveSnapshotSet()) {
 			snapshot.emplace();
 		}
-		return PostgresFunctionGuard(CreateSPIResultBody, &query, statement_snapshot);
+		return PostgresFunctionGuard(CreateSPIResultBody, &query, table_read);
 	} catch (const std::exception &ex) {
 		/* Repackage rather than propagate: DuckLake's metadata manager treats an error-carrying
 		 * QueryResult as a value and branches on it. */
@@ -333,9 +339,8 @@ ExecuteMetadataQueryLocally(const duckdb::string &sql) {
 }
 
 duckdb::unique_ptr<duckdb::QueryResult>
-ReadMetadataTableLocally(const duckdb::string &table) {
-	return CreateSPIResult("SELECT * FROM \"" PGDUCKLAKE_PG_SCHEMA "\"." + duckdb::SQLIdentifier::ToString(table),
-	                       true);
+ExecuteTableQueryLocally(const duckdb::string &sql) {
+	return CreateSPIResult(sql, true);
 }
 
 duckdb::unique_ptr<duckdb::QueryResult>

@@ -3,6 +3,7 @@
 #include "pgddb/logger.hpp"
 #include "pgddb/pgddb_utils.hpp"
 #include "pgddb/scan/postgres_scan.hpp"
+#include "pgddb/worker/duckdb_worker.hpp"
 
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -58,9 +59,9 @@ OpenIndexCancellable(Oid index_oid) {
 	return index_rel;
 }
 
-static bool
-IndexSupportsOrder(Relation rel, const duckdb::vector<AttrNumber> &order_attrs,
-                   const duckdb::vector<PostgresOrderBySpec> &orders) {
+bool
+PostgresIndexSupportsOrder(Relation rel, const duckdb::vector<AttrNumber> &order_attrs,
+                           const duckdb::vector<PostgresOrderBySpec> &orders) {
 	if (order_attrs.empty()) {
 		return false;
 	}
@@ -243,8 +244,16 @@ ResolveColumnIndex(Expression &expr, LogicalOperator &input, LogicalGet &get, du
 	return ExtractColumnIndex(expr, get, column_index);
 }
 
+// Worker threads must not call into PostgreSQL.
+#define pushdown_log(...)                                                                                              \
+	do {                                                                                                               \
+		if (!InDuckdbWorker()) {                                                                                       \
+			pd_log(DEBUG2, __VA_ARGS__);                                                                               \
+		}                                                                                                              \
+	} while (0)
+
 static bool
-TryPushdownOrder(unique_ptr<LogicalOperator> &op) {
+TryPushdownOrder(duckdb::ClientContext &context, unique_ptr<LogicalOperator> &op) {
 	// Pushdown is unconditional but narrow: it only fires when a btree index can
 	// produce the requested ordering (IndexSupportsOrder below), for both the
 	// ORDER BY and the Top-N (ORDER BY + LIMIT) cases.
@@ -298,7 +307,7 @@ TryPushdownOrder(unique_ptr<LogicalOperator> &op) {
 	for (auto &order_node : *orders) {
 		duckdb::idx_t column_index;
 		if (!ResolveColumnIndex(*order_node.expression, *child, get, column_index)) {
-			pd_log(DEBUG2, "(PGDuckDB/OrderPushdown) Unable to map ORDER BY expression to Postgres column");
+			pushdown_log("(PGDuckDB/OrderPushdown) Unable to map ORDER BY expression to Postgres column");
 			return false;
 		}
 		if (column_index >= column_ids.size()) {
@@ -316,12 +325,12 @@ TryPushdownOrder(unique_ptr<LogicalOperator> &op) {
 		new_orders.push_back(spec);
 		order_attrs.push_back(static_cast<AttrNumber>(column_id.GetPrimaryIndex() + 1));
 	}
-	if (!IndexSupportsOrder(bind_data->rel, order_attrs, new_orders)) {
-		pd_log(DEBUG2, "(PGDuckDB/OrderPushdown) Skipping pushdown: no matching index found for ORDER BY");
+	if (!bind_data->IndexSupportsOrder(context, order_attrs, new_orders)) {
+		pushdown_log("(PGDuckDB/OrderPushdown) Skipping pushdown: no matching index found for ORDER BY");
 		return false;
 	}
-	pd_log(DEBUG2, "(PGDuckDB/OrderPushdown) Pushing %zu ORDER BY key(s)%s to Postgres scan", new_orders.size(),
-	       limit.IsValid() ? " + LIMIT" : "");
+	pushdown_log("(PGDuckDB/OrderPushdown) Pushing %zu ORDER BY key(s)%s to Postgres scan", new_orders.size(),
+	             limit.IsValid() ? " + LIMIT" : "");
 	bind_data->order_bys = std::move(new_orders);
 	bind_data->limit = limit;
 	bind_data->offset = offset;
@@ -330,21 +339,21 @@ TryPushdownOrder(unique_ptr<LogicalOperator> &op) {
 }
 
 static bool
-PushdownRecursive(unique_ptr<LogicalOperator> &op) {
+PushdownRecursive(duckdb::ClientContext &context, unique_ptr<LogicalOperator> &op) {
 	bool changed = false;
 	for (auto &child : op->children) {
-		changed |= PushdownRecursive(child);
+		changed |= PushdownRecursive(context, child);
 	}
 	// Post-order: children are rewritten first, so a stacked ORDER BY directly over
 	// a now-pushed inner order still sees the scan. One pass per node is enough --
 	// pushdown only ever rewrites downward, so re-visiting after this cannot help.
-	changed |= TryPushdownOrder(op);
+	changed |= TryPushdownOrder(context, op);
 	return changed;
 }
 
 static void
-OptimizePlan(OptimizerExtensionInput &, unique_ptr<LogicalOperator> &plan) {
-	PushdownRecursive(plan);
+OptimizePlan(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
+	PushdownRecursive(input.context, plan);
 }
 
 PostgresOrderPushdownOptimizer::PostgresOrderPushdownOptimizer() {

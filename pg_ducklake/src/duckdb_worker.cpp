@@ -1,8 +1,8 @@
 /*
- * Shared per-database DuckDB worker: read-only SELECTs that reference no
- * PostgreSQL relation are planned and run there, so their backend needs no
- * DuckDB instance; the DuckLake metadata SQL they need comes back as RPCs that
- * the dispatching backend answers over SPI.
+ * Shared per-database DuckDB worker: queries are planned and run there, so
+ * their backend needs no DuckDB instance; the DuckLake metadata SQL and the
+ * rows of the PostgreSQL tables they need come back as RPCs that the
+ * dispatching backend answers over SPI.
  *
  * The worker attaches the DuckLake once per backend, under a name only that
  * backend's queries use. DuckLake keys its caches by attach, so backends share
@@ -26,8 +26,13 @@
 #include <unordered_map>
 #include <utility>
 
+#include "pgddb/catalog/pgddb_table.hpp"
 #include "pgddb/pg/guc.hpp"
+#include "pgddb/pg/relations.hpp"
 #include "pgddb/pgddb_planner.hpp"
+#include "pgddb/pgddb_process_lock.hpp"
+#include "pgddb/scan/order_pushdown_optimizer.hpp"
+#include "pgddb/scan/postgres_scan.hpp"
 #include "pgddb/worker/worker_protocol.hpp"
 
 #include <duckdb/common/error_data.hpp>
@@ -35,11 +40,17 @@
 #include <duckdb/common/exception.hpp>
 #include <duckdb/common/string_util.hpp>
 #include <duckdb/common/types/column/column_data_collection.hpp>
+#include <duckdb/function/replacement_scan.hpp>
 #include <duckdb/function/table_function.hpp>
-#include <duckdb/main/client_context.hpp>
 #include <duckdb/main/config.hpp>
+#include <duckdb/main/client_context.hpp>
 #include <duckdb/main/database_manager.hpp>
+#include <duckdb/parser/expression/constant_expression.hpp>
+#include <duckdb/parser/expression/function_expression.hpp>
+#include <duckdb/parser/keyword_helper.hpp>
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
+#include <duckdb/parser/parsed_data/create_table_info.hpp>
+#include <duckdb/parser/tableref/table_function_ref.hpp>
 #include <duckdb/main/query_result.hpp>
 #include <duckdb/parser/statement/attach_statement.hpp>
 #include <duckdb/parser/statement/detach_statement.hpp>
@@ -119,16 +130,156 @@ BackendRowsScan(duckdb::ClientContext &, duckdb::TableFunctionInput &input, duck
 	rows.Scan(input.global_state->Cast<BackendRowsScanState>().scan, output);
 }
 
+/*
+ * Worker: scan of a PostgreSQL relation. The dispatching backend runs the
+ * scan's SELECT over SPI, so the rows are those its user, snapshot and
+ * transaction see; the worker holds the result in memory.
+ */
+struct BackendTableBindData : public pgddb::PostgresScanFunctionData {
+	BackendTableBindData(std::string schema_p, std::string table_p, uint64_t cardinality)
+	    : pgddb::PostgresScanFunctionData(nullptr, cardinality, nullptr), schema(std::move(schema_p)),
+	      table(std::move(table_p)) {
+	}
+
+	duckdb::string
+	TableName() const override {
+		return table;
+	}
+	bool IndexSupportsOrder(duckdb::ClientContext &context, const duckdb::vector<AttrNumber> &order_attrs,
+	                        const duckdb::vector<pgddb::PostgresOrderBySpec> &orders) const override;
+
+	std::string schema;
+	std::string table;
+	duckdb::vector<duckdb::string> column_names;
+};
+
+struct BackendTableScanState : public duckdb::GlobalTableFunctionState {
+	duckdb::unique_ptr<duckdb::ColumnDataCollection> rows;
+	duckdb::ColumnDataScanState scan;
+	bool counts_only = false;
+	duckdb::idx_t uncounted = 0;
+};
+
+duckdb::unique_ptr<duckdb::QueryResult>
+RequestFromBackend(duckdb::ClientContext &context, char kind, const std::string &request) {
+	auto result = pgddb::DecodeQueryResult(pgddb::WorkerSessionRequest(context, std::string(1, kind) + request));
+	if (result->HasError()) {
+		result->ThrowError();
+	}
+	return result;
+}
+
+std::string
+QuotePostgresIdentifier(const std::string &name) {
+	return duckdb::KeywordHelper::WriteQuoted(name, '"');
+}
+
+/* "<schema>\0<table>\0": how a request names a relation. */
+std::string
+RelationRequest(const std::string &schema, const std::string &table) {
+	return schema + std::string(1, '\0') + table + std::string(1, '\0');
+}
+
+bool
+BackendTableBindData::IndexSupportsOrder(duckdb::ClientContext &context, const duckdb::vector<AttrNumber> &order_attrs,
+                                         const duckdb::vector<pgddb::PostgresOrderBySpec> &orders) const {
+	std::string request = RelationRequest(schema, table);
+	for (duckdb::idx_t i = 0; i < orders.size(); i++) {
+		request += duckdb::StringUtil::Format("%d %d %d;", (int)order_attrs[i], (int)orders[i].order_type,
+		                                      (int)orders[i].null_order);
+	}
+	// "1", "0" or a QUERY_ERROR frame.
+	auto reply = pgddb::WorkerSessionRequest(context, WORKER_REQUEST_INDEX_ORDER + request);
+	if (reply != "1" && reply != "0") {
+		pgddb::DecodeErrorFrame(reply.data(), reply.size()).Throw();
+	}
+	return reply == "1";
+}
+
+duckdb::unique_ptr<duckdb::FunctionData>
+BackendTableBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput &input,
+                 duckdb::vector<duckdb::LogicalType> &return_types, duckdb::vector<duckdb::Identifier> &names) {
+	auto schema = input.inputs[0].GetValue<std::string>();
+	auto table = input.inputs[1].GetValue<std::string>();
+
+	// See DescribeTable for the reply's layout.
+	auto reply = pgddb::WorkerSessionRequest(context, WORKER_REQUEST_DESCRIBE + RelationRequest(schema, table));
+	uint64_t cardinality;
+	if (reply.size() < sizeof(cardinality)) {
+		throw duckdb::IOException("malformed duckdb worker describe reply");
+	}
+	memcpy(&cardinality, reply.data(), sizeof(cardinality));
+	auto frame = reply.data() + sizeof(cardinality);
+	auto frame_size = reply.size() - sizeof(cardinality);
+	if (pgddb::DecodeFrameTag(frame, frame_size) == pgddb::FrameTag::QUERY_ERROR) {
+		pgddb::DecodeErrorFrame(frame, frame_size).Throw();
+	}
+	auto columns = pgddb::DecodeSchemaFrame(frame, frame_size);
+	auto bind_data = duckdb::make_uniq<BackendTableBindData>(schema, table, cardinality);
+	return_types = columns.types;
+	for (auto &name : columns.names) {
+		names.emplace_back(name);
+		bind_data->column_names.push_back(QuotePostgresIdentifier(name));
+	}
+	return std::move(bind_data);
+}
+
+duckdb::unique_ptr<duckdb::GlobalTableFunctionState>
+BackendTableInit(duckdb::ClientContext &context, duckdb::TableFunctionInitInput &input) {
+	auto &bind_data = input.bind_data->Cast<BackendTableBindData>();
+	duckdb::vector<duckdb::column_t> output_columns;
+	auto relation = QuotePostgresIdentifier(bind_data.schema) + "." + QuotePostgresIdentifier(bind_data.table);
+	auto query = pgddb::PostgresScanQuery(input, relation, bind_data.column_names, output_columns);
+	auto result = RequestFromBackend(context, WORKER_REQUEST_TABLE, query);
+
+	auto state = duckdb::make_uniq<BackendTableScanState>();
+	state->counts_only = pgddb::PostgresScanCountsOnly(input);
+	if (state->counts_only) {
+		state->uncounted = result->Fetch()->GetValue(0, 0).GetValue<uint64_t>();
+	} else {
+		state->rows = result->TakeCollection();
+		state->rows->InitializeScan(state->scan);
+	}
+	return std::move(state);
+}
+
+void
+BackendTableScan(duckdb::ClientContext &, duckdb::TableFunctionInput &input, duckdb::DataChunk &output) {
+	auto &state = input.global_state->Cast<BackendTableScanState>();
+	if (!state.counts_only) {
+		state.rows->Scan(state.scan, output);
+		return;
+	}
+	auto count = duckdb::MinValue<duckdb::idx_t>(state.uncounted, STANDARD_VECTOR_SIZE);
+	output.SetChildCardinality(count);
+	state.uncounted -= count;
+}
+
+/* The in-process scan's name: the order pushdown and EXPLAIN treat both alike. */
+constexpr const char *kBackendTableFunction = "pgduckdb_postgres_scan";
+
+/* The deparser names PostgreSQL relations pgduckdb.<schema>.<table>; the worker attaches no such catalog. */
+duckdb::unique_ptr<duckdb::TableRef>
+BackendTableReplacementScan(duckdb::ClientContext &context, duckdb::ReplacementScanInput &input,
+                            duckdb::optional_ptr<duckdb::ReplacementScanData>) {
+	if (input.catalog_name != "pgduckdb" || !pgddb::HasWorkerSession(context)) {
+		return nullptr;
+	}
+	duckdb::vector<duckdb::unique_ptr<duckdb::ParsedExpression>> arguments;
+	arguments.push_back(duckdb::ConstantExpression::String(input.schema_name));
+	arguments.push_back(duckdb::ConstantExpression::String(input.table_name));
+	auto table = duckdb::make_uniq<duckdb::TableFunctionRef>();
+	table->function = duckdb::make_uniq<duckdb::FunctionExpression>(kBackendTableFunction, std::move(arguments));
+	return std::move(table);
+}
+
 /* pgducklake_metadata_table(name): a DuckLake metadata table, read by the session's backend. */
 duckdb::unique_ptr<duckdb::FunctionData>
 MetadataTableBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput &input,
                   duckdb::vector<duckdb::LogicalType> &return_types, duckdb::vector<duckdb::Identifier> &names) {
-	std::string request(1, WORKER_REQUEST_TABLE);
-	request += input.inputs[0].GetValue<std::string>();
-	auto rows = pgddb::DecodeQueryResult(pgddb::WorkerSessionRequest(context, request));
-	if (rows->HasError()) {
-		rows->ThrowError();
-	}
+	auto rows = RequestFromBackend(context, WORKER_REQUEST_TABLE,
+	                               "SELECT * FROM \"" PGDUCKLAKE_PG_SCHEMA "\"." +
+	                                   QuotePostgresIdentifier(input.inputs[0].GetValue<std::string>()));
 	auto bind_data = duckdb::make_uniq<BackendRowsBindData>();
 	names = rows->GetNames();
 	bind_data->rows = rows->TakeCollection();
@@ -140,6 +291,7 @@ void
 RegisterBackendRowsFunction(duckdb::DatabaseInstance &db) {
 	auto &catalog = duckdb::Catalog::GetSystemCatalog(db);
 	auto transaction = duckdb::CatalogTransaction::GetSystemTransaction(db);
+
 	duckdb::TableFunction function("pgducklake_backend_rows", {duckdb::LogicalType::UBIGINT}, BackendRowsScan,
 	                               BackendRowsBind, BackendRowsInit);
 	duckdb::CreateTableFunctionInfo info(function);
@@ -148,6 +300,94 @@ RegisterBackendRowsFunction(duckdb::DatabaseInstance &db) {
 	                                     MetadataTableBind, BackendRowsInit);
 	duckdb::CreateTableFunctionInfo metadata_table_info(metadata_table);
 	catalog.CreateTableFunction(transaction, metadata_table_info);
+
+	duckdb::TableFunction table(kBackendTableFunction, {duckdb::LogicalType::VARCHAR, duckdb::LogicalType::VARCHAR},
+	                            BackendTableScan, BackendTableBind, BackendTableInit);
+	table.projection_pushdown = true;
+	table.filter_pushdown = true;
+	table.filter_prune = true;
+	table.pushdown_expression = pgddb::PostgresScanPushdownExpression;
+	table.cardinality = pgddb::PostgresScanTableFunction::PostgresScanCardinality;
+	table.to_string = pgddb::PostgresScanTableFunction::ToString;
+	duckdb::CreateTableFunctionInfo table_info(table);
+	catalog.CreateTableFunction(transaction, table_info);
+	auto &config = duckdb::DBConfig::GetConfig(db);
+	config.replacement_scans.emplace_back(BackendTableReplacementScan);
+	duckdb::OptimizerExtension::Register(config, pgddb::PostgresOrderPushdownOptimizer());
+}
+
+/* Backend: the relation a request names (see RelationRequest), opened; `rest` receives what follows the name. */
+struct RequestedRelation {
+	RequestedRelation(const std::string &request, std::string &rest) {
+		auto schema_end = request.find('\0');
+		auto table_end = request.find('\0', schema_end + 1);
+		std::string schema = request.substr(0, schema_end);
+		std::string table = request.substr(schema_end + 1, table_end - schema_end - 1);
+		rest = request.substr(table_end + 1);
+		Oid relid = pgddb::GetRelidFromSchemaAndTable(schema.c_str(), table.c_str());
+		if (!pgddb::IsValidOid(relid)) {
+			throw duckdb::CatalogException("relation \"%s.%s\" does not exist", schema, table);
+		}
+		rel = pgddb::PostgresTable::OpenRelation(relid);
+	}
+	~RequestedRelation() {
+		pgddb::CloseRelation(rel);
+	}
+	RequestedRelation(const RequestedRelation &) = delete;
+	RequestedRelation &operator=(const RequestedRelation &) = delete;
+
+	Relation rel;
+};
+
+/* Backend: what the worker's scan binds to: the estimated row count, then a SCHEMA or QUERY_ERROR frame. */
+std::string
+DescribeTable(const std::string &request) {
+	uint64_t cardinality = 0;
+	std::string frame;
+	try {
+		std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
+		std::string rest;
+		RequestedRelation relation(request, rest);
+		duckdb::CreateTableInfo info;
+		pgddb::PostgresTable::SetTableInfo(info, relation.rel);
+		cardinality = (uint64_t)pgddb::EstimateRelSize(relation.rel);
+
+		pgddb::ResultSchema columns;
+		for (auto &column : info.columns.Logical()) {
+			columns.names.push_back(column.GetName().GetIdentifierName());
+			columns.types.push_back(column.GetType());
+		}
+		frame = pgddb::EncodeSchemaFrame(columns);
+	} catch (const std::exception &ex) {
+		frame = pgddb::EncodeErrorFrame(duckdb::ErrorData(ex));
+	}
+	return std::string((const char *)&cardinality, sizeof(cardinality)) + frame;
+}
+
+/* Backend: BackendTableBindData::IndexSupportsOrder; the keys follow the relation as "<attno> <order> <nulls>;". */
+std::string
+IndexSupportsOrder(const std::string &request) {
+	try {
+		std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
+		std::string keys;
+		RequestedRelation relation(request, keys);
+		duckdb::vector<AttrNumber> order_attrs;
+		duckdb::vector<pgddb::PostgresOrderBySpec> orders;
+		for (auto &key : duckdb::StringUtil::Split(keys, ';')) {
+			auto fields = duckdb::StringUtil::Split(key, ' ');
+			if (fields.size() != 3) {
+				throw duckdb::IOException("malformed duckdb worker index order request");
+			}
+			pgddb::PostgresOrderBySpec spec;
+			spec.order_type = (duckdb::OrderType)std::stoi(fields[1]);
+			spec.null_order = (duckdb::OrderByNullType)std::stoi(fields[2]);
+			order_attrs.push_back((AttrNumber)std::stoi(fields[0]));
+			orders.push_back(spec);
+		}
+		return pgddb::PostgresIndexSupportsOrder(relation.rel, order_attrs, orders) ? "1" : "0";
+	} catch (const std::exception &ex) {
+		return pgddb::EncodeErrorFrame(duckdb::ErrorData(ex));
+	}
 }
 
 } // namespace
@@ -427,6 +667,9 @@ DuckLakeWorker::BeforeSession() {
 	}
 }
 
+/* A reply is one shm_mq message, which the worker receives into a single allocation of at most 1 GB. */
+static constexpr size_t MAX_TABLE_REPLY = 512 * 1024 * 1024;
+
 /* Backend, inside the dispatching statement: run the worker's metadata SQL over
  * SPI exactly like the in-process path and ship back the materialized result. */
 std::string
@@ -440,9 +683,21 @@ DuckLakeWorker::ServeRequest(const std::string &request) {
 	case WORKER_REQUEST_QUERY:
 		result = ExecuteMetadataQueryLocally(sql);
 		break;
-	case WORKER_REQUEST_TABLE:
-		result = ReadMetadataTableLocally(sql);
+	case WORKER_REQUEST_TABLE: {
+		result = ExecuteTableQueryLocally(sql);
+		auto reply = pgddb::EncodeQueryResult(*result);
+		if (reply.size() <= MAX_TABLE_REPLY) {
+			return reply;
+		}
+		result = duckdb::make_uniq<duckdb::QueryResult>(duckdb::ErrorData(
+		    duckdb::ExceptionType::OUT_OF_RANGE,
+		    "the rows this query reads from PostgreSQL tables are too large to send to the shared DuckDB worker"));
 		break;
+	}
+	case WORKER_REQUEST_DESCRIBE:
+		return DescribeTable(sql);
+	case WORKER_REQUEST_INDEX_ORDER:
+		return IndexSupportsOrder(sql);
 	case WORKER_REQUEST_COMMIT:
 		try {
 			result = ExecuteMetadataCommitLocally(sql);
@@ -483,13 +738,12 @@ ShouldDispatch(const Query *query) {
 			return false;
 		}
 	}
-	// Heap, temp and ducklake FDW tables and ducklake-only functions need this backend's engine.
-	if (backend_duckdb && QueryReferencesDucklakeOnlyFunc(query)) {
+	// With an engine of its own the backend scans PostgreSQL tables in place and runs ducklake-only functions.
+	if (backend_duckdb &&
+	    (QueryReferencesDucklakeOnlyFunc(query) || pgddb::ContainsPostgresTable((Node *)query, NULL))) {
 		return false;
 	}
-	// Without an engine here, the worker also reads the DuckLakes that foreign servers name.
-	pgddb::RelationPredicate in_worker = IsDucklakeForeignTable;
-	return !pgddb::ContainsPostgresTable((Node *)query, backend_duckdb ? nullptr : &in_worker);
+	return true;
 }
 
 /* This backend's attach in the worker. Same length as the in-process catalog name (see RewriteText). */
@@ -572,7 +826,7 @@ IsIdentifierChar(char c) {
 }
 
 duckdb::unique_ptr<duckdb::QueryResult>
-QueryInWorker(const std::string &sql, bool user_sql) {
+QueryInWorker(const std::string &sql, bool user_sql, bool force_transaction) {
 	const std::string name = PGDUCKLAKE_DUCKDB_CATALOG;
 	std::string text;
 	for (size_t i = 0; i < sql.size();) {
@@ -584,7 +838,7 @@ QueryInWorker(const std::string &sql, bool user_sql) {
 	if (!worker_transaction_open && IsSubTransaction()) {
 		throw duckdb::NotImplementedException("SAVEPOINT and subtransactions are not supported in DuckDB");
 	}
-	bool begins = !worker_transaction_open && IsInTransactionBlock(true);
+	bool begins = !worker_transaction_open && (force_transaction || IsInTransactionBlock(true));
 	worker_transaction_open |= begins;
 	pgddb::QueryFrame frame = WorkerFrame(std::move(text));
 	frame.begins_transaction = begins;
@@ -631,6 +885,15 @@ CommitWorkerTransaction() {
 	while (result->Fetch()) {
 	}
 	ResetDirectInsertCaches();
+}
+
+void
+RollbackWorkerTransaction() {
+	auto result = DuckLakeWorker::Get().Dispatch(WorkerFrame("ROLLBACK"));
+	worker_transaction_open = false;
+	result->Schema();
+	while (result->Fetch()) {
+	}
 }
 
 static void

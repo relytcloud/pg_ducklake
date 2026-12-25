@@ -10,6 +10,7 @@
 #include <duckdb/planner/table_filter_set.hpp>
 
 #include "pgddb/catalog/pgddb_table.hpp"
+#include "pgddb/scan/order_pushdown_optimizer.hpp"
 #include "pgddb/scan/postgres_scan.hpp"
 #include "pgddb/scan/postgres_table_reader.hpp"
 #include "pgddb/pgddb_types.hpp"
@@ -20,6 +21,7 @@
 #include "pgddb/pgddb_process_lock.hpp"
 #include "pgddb/logger.hpp"
 #include "pgddb/utility/signal_guard.hpp"
+#include "pgddb/worker/duckdb_worker.hpp"
 
 #include <numeric>
 #include <optional>
@@ -32,7 +34,10 @@ namespace {
 
 inline std::optional<duckdb::string>
 UnsupportedExpression(const char *reason, const duckdb::Expression &expr) {
-	pd_log(DEBUG1, "Unsupported %s: %s", reason, expr.ToString().c_str());
+	// Worker threads must not call into PostgreSQL.
+	if (!InDuckdbWorker()) {
+		pd_log(DEBUG1, "Unsupported %s: %s", reason, expr.ToString().c_str());
+	}
 	return std::nullopt;
 }
 
@@ -290,9 +295,8 @@ ExpressionToString(const duckdb::Expression &expr, const duckdb::string &column_
 
 } // namespace
 
-std::optional<duckdb::string>
-PostgresScanGlobalState::ExtractQueryFilters(const duckdb::Expression &expr, const char *column_name,
-                                             bool is_inside_optional_filter) {
+static std::optional<duckdb::string>
+ExtractQueryFilters(const duckdb::Expression &expr, const char *column_name, bool is_inside_optional_filter) {
 	is_inside_optional_filter |= duckdb::ExpressionFilter::IsOptionalExpression(expr);
 
 	if (duckdb::ExpressionFilter::IsRootOptionalExpression(expr)) {
@@ -320,86 +324,55 @@ PostgresScanGlobalState::ExtractQueryFilters(const duckdb::Expression &expr, con
 	return filter;
 }
 
-void
-PostgresScanGlobalState::ConstructTableScanQuery(const duckdb::TableFunctionInitInput &input) {
-	const auto &bind_data = input.bind_data->Cast<PostgresScanFunctionData>();
-	if (input.column_ids.size() == 1 && input.column_ids[0] == UINT64_MAX) {
-		scan_query << "SELECT COUNT(*) FROM " << pgddb::GenerateQualifiedRelationName(rel);
-		count_tuples_only = true;
-		return;
+duckdb::string
+PostgresScanQuery(const duckdb::TableFunctionInitInput &input, const duckdb::string &relation,
+                  const duckdb::vector<duckdb::string> &column_names,
+                  duckdb::vector<duckdb::column_t> &output_columns) {
+	if (PostgresScanCountsOnly(input)) {
+		return "SELECT COUNT(*) FROM " + relation;
 	}
-	duckdb::vector<AttrNumber> col_idx_to_attno;
-	auto natts = GetTupleDescNatts(table_tuple_desc);
-	for (int i = 0; i < natts; i++) {
-		if (AttIsDropped(GetAttr(table_tuple_desc, i))) {
-			continue;
-		}
-		col_idx_to_attno.emplace_back(static_cast<AttrNumber>(i + 1));
-	}
-	// Read tuples in PG column order but output in DuckDB order; the map keys on attno to give us PG order.
-	duckdb::map<AttrNumber, duckdb::idx_t> pg_column_order;
+	// Filters are emitted in table column order.
+	duckdb::map<duckdb::column_t, duckdb::idx_t> scan_index_by_column;
 	duckdb::idx_t scan_index = 0;
 	for (const auto &col_id : input.column_ids) {
-		auto pg_column = col_idx_to_attno[col_id];
-		pg_column_order[pg_column] = scan_index++;
-	}
-
-	auto table_filters = input.filters.get();
-
-	std::vector<duckdb::pair<AttrNumber, duckdb::idx_t>> columns_to_scan;
-	std::vector<const duckdb::TableFilter *> column_filters(input.column_ids.size(), nullptr);
-	duckdb::vector<duckdb::string> scan_column_names(input.column_ids.size());
-
-	for (auto const &[att_num, duckdb_scanned_index] : pg_column_order) {
-		columns_to_scan.emplace_back(att_num, duckdb_scanned_index);
-
-		auto name_attr = pgddb::GetAttr(table_tuple_desc, att_num - 1);
-		scan_column_names[duckdb_scanned_index] = pgddb::QuoteIdentifier(pgddb::GetAttName(name_attr));
-
-		if (!table_filters) {
-			continue;
-		}
-
-		auto column_filter = table_filters->TryGetFilterByColumnIndex(duckdb::ProjectionIndex(duckdb_scanned_index));
-		if (column_filter) {
-			column_filters[duckdb_scanned_index] = column_filter.get();
-		}
+		scan_index_by_column[col_id] = scan_index++;
 	}
 
 	// Use projection_ids when filter-only columns can be dropped, else column_ids so all read columns flow up.
 	if (input.CanRemoveFilterColumns()) {
 		for (const auto &projection_id : input.projection_ids) {
-			output_columns.emplace_back(col_idx_to_attno[input.column_ids[projection_id]]);
+			output_columns.emplace_back(input.column_ids[projection_id]);
 		}
 	} else {
 		for (const auto &column_id : input.column_ids) {
-			output_columns.emplace_back(col_idx_to_attno[column_id]);
+			output_columns.emplace_back(column_id);
 		}
 	}
 
+	std::ostringstream scan_query;
 	scan_query << "SELECT ";
-
 	bool first = true;
-	for (auto const &attr_num : output_columns) {
+	for (auto const &column : output_columns) {
 		if (!first) {
 			scan_query << ", ";
 		}
 		first = false;
-		auto attr = pgddb::GetAttr(table_tuple_desc, attr_num - 1);
-		scan_query << pgddb::QuoteIdentifier(pgddb::GetAttName(attr));
+		scan_query << column_names[column];
 	}
-
-	scan_query << " FROM " << pgddb::GenerateQualifiedRelationName(rel);
+	scan_query << " FROM " << relation;
 
 	duckdb::vector<duckdb::string> query_filters;
-	for (auto const &[attr_num, duckdb_scanned_index] : columns_to_scan) {
-		auto filter = column_filters[duckdb_scanned_index];
+	auto table_filters = input.filters.get();
+	for (auto const &[column, duckdb_scanned_index] : scan_index_by_column) {
+		if (!table_filters) {
+			break;
+		}
+		auto filter = table_filters->TryGetFilterByColumnIndex(duckdb::ProjectionIndex(duckdb_scanned_index));
 		if (!filter) {
 			continue;
 		}
-		const duckdb::string &col = scan_column_names[duckdb_scanned_index];
 		auto &expr = duckdb::ExpressionFilter::GetExpressionFilter(*filter, "PostgresScan").expr;
-		if (auto column_query_filters = ExtractQueryFilters(*expr, col.c_str(), false)) {
+		if (auto column_query_filters = ExtractQueryFilters(*expr, column_names[column].c_str(), false)) {
 			query_filters.emplace_back(*column_query_filters);
 		}
 	}
@@ -409,11 +382,12 @@ PostgresScanGlobalState::ConstructTableScanQuery(const duckdb::TableFunctionInit
 		scan_query << FilterJoin(query_filters, " AND ");
 	}
 
+	const auto &bind_data = input.bind_data->Cast<PostgresScanFunctionData>();
 	if (!bind_data.order_bys.empty()) {
 		scan_query << " ORDER BY ";
 		bool first_order = true;
 		for (auto const &order_spec : bind_data.order_bys) {
-			if (order_spec.column_index >= scan_column_names.size()) {
+			if (order_spec.column_index >= input.column_ids.size()) {
 				throw duckdb::Exception(duckdb::ExceptionType::EXECUTOR,
 				                        "Invalid ORDER BY column index for Postgres scan");
 			}
@@ -421,7 +395,7 @@ PostgresScanGlobalState::ConstructTableScanQuery(const duckdb::TableFunctionInit
 				scan_query << ", ";
 			}
 			first_order = false;
-			scan_query << scan_column_names[order_spec.column_index]
+			scan_query << column_names[input.column_ids[order_spec.column_index]]
 			           << OrderSuffix(order_spec.order_type, order_spec.null_order);
 		}
 
@@ -432,6 +406,37 @@ PostgresScanGlobalState::ConstructTableScanQuery(const duckdb::TableFunctionInit
 				scan_query << " OFFSET " << bind_data.offset;
 			}
 		}
+	}
+	return scan_query.str();
+}
+
+bool
+PostgresScanCountsOnly(const duckdb::TableFunctionInitInput &input) {
+	return input.column_ids.size() == 1 && input.column_ids[0] == UINT64_MAX;
+}
+
+void
+PostgresScanGlobalState::ConstructTableScanQuery(const duckdb::TableFunctionInitInput &input) {
+	duckdb::vector<AttrNumber> col_idx_to_attno;
+	duckdb::vector<duckdb::string> column_names;
+	auto natts = GetTupleDescNatts(table_tuple_desc);
+	for (int i = 0; i < natts; i++) {
+		auto attr = GetAttr(table_tuple_desc, i);
+		if (AttIsDropped(attr)) {
+			continue;
+		}
+		col_idx_to_attno.emplace_back(static_cast<AttrNumber>(i + 1));
+		column_names.emplace_back(pgddb::QuoteIdentifier(pgddb::GetAttName(attr)));
+	}
+
+	duckdb::vector<duckdb::column_t> columns;
+	scan_query << PostgresScanQuery(input, pgddb::GenerateQualifiedRelationName(rel), column_names, columns);
+	count_tuples_only = PostgresScanCountsOnly(input);
+	if (count_tuples_only) {
+		return;
+	}
+	for (auto const &column : columns) {
+		output_columns.emplace_back(col_idx_to_attno[column]);
 	}
 }
 
@@ -504,7 +509,18 @@ PostgresScanFunctionData::PostgresScanFunctionData(Relation _rel, uint64_t _card
 PostgresScanFunctionData::~PostgresScanFunctionData() {
 }
 
-static bool
+duckdb::string
+PostgresScanFunctionData::TableName() const {
+	return pgddb::GetRelationName(rel);
+}
+
+bool
+PostgresScanFunctionData::IndexSupportsOrder(duckdb::ClientContext &, const duckdb::vector<AttrNumber> &order_attrs,
+                                             const duckdb::vector<PostgresOrderBySpec> &orders) const {
+	return PostgresIndexSupportsOrder(rel, order_attrs, orders);
+}
+
+bool
 PostgresScanPushdownExpression(duckdb::ClientContext &, const duckdb::LogicalGet &, duckdb::Expression &expr) {
 	return ExpressionToString(expr, "dummy") != std::nullopt;
 }
@@ -524,7 +540,7 @@ duckdb::InsertionOrderPreservingMap<duckdb::string>
 PostgresScanTableFunction::ToString(duckdb::TableFunctionToStringInput &input) {
 	auto &bind_data = input.bind_data->Cast<PostgresScanFunctionData>();
 	duckdb::InsertionOrderPreservingMap<duckdb::string> result;
-	result["Table"] = pgddb::GetRelationName(bind_data.rel);
+	result["Table"] = bind_data.TableName();
 	if (!bind_data.order_bys.empty()) {
 		duckdb::vector<duckdb::string> order_descriptions;
 		order_descriptions.reserve(bind_data.order_bys.size());
