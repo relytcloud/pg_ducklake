@@ -250,7 +250,13 @@ void
 DuckLakeWorker::ConfigureSession(duckdb::Connection &con, const pgddb::QueryFrame &frame) {
 	EnsureBackendCatalog(con, ParseBackendTag(frame.backend_tag));
 	// The connection outlives the statement; a table path it was given earlier must not.
-	RunOrThrow(con, "RESET SESSION ducklake_default_table_path");
+	bool has_table_path = false;
+	for (auto &setting : frame.settings) {
+		has_table_path |= setting.first == "ducklake_default_table_path";
+	}
+	if (!has_table_path) {
+		RunOrThrow(con, "RESET SESSION ducklake_default_table_path");
+	}
 	pgddb::DuckdbWorker::ConfigureSession(con, frame);
 }
 
