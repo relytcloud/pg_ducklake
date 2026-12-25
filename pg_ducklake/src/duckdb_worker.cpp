@@ -47,14 +47,18 @@ extern "C" {
 #include "access/xlog.h"
 #include "funcapi.h"
 #include "miscadmin.h"
+#include "nodes/nodeFuncs.h"
 #include "nodes/parsenodes.h"
+#include "catalog/pg_type_d.h"
 #include "commands/extension.h"
 #include "postmaster/bgworker.h"
 #include "postmaster/interrupt.h"
 #include "storage/procarray.h"
 #include "tcop/tcopprot.h"
+#include "utils/builtins.h"
 #include "utils/elog.h"
 #include "utils/inval.h"
+#include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/snapmgr.h"
 #include "utils/tuplestore.h"
@@ -129,6 +133,8 @@ namespace {
 struct BackendCatalog {
 	int pid;
 	std::string generation;
+	// The connection running the backend's current query.
+	duckdb::weak_ptr<duckdb::ClientContext> session;
 };
 
 std::mutex g_backend_catalogs_mutex;
@@ -167,23 +173,24 @@ void
 EnsureBackendCatalog(duckdb::Connection &con, const BackendTag &tag) {
 	{
 		std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
-		auto entry = g_backend_catalogs.find(tag.catalog);
-		if (entry != g_backend_catalogs.end() && entry->second.generation == tag.generation) {
+		auto &entry = g_backend_catalogs[tag.catalog];
+		entry.pid = tag.pid;
+		entry.session = con.context;
+		if (entry.generation == tag.generation) {
 			return;
 		}
 		// Kept with its pid so a failed attach is still cleaned up.
-		g_backend_catalogs[tag.catalog] = {tag.pid, ""};
+		entry.generation.clear();
 	}
 	// Not on the session's connection: its transaction could roll the attach back.
 	duckdb::Connection attach(*con.context->db);
-	pgddb::WorkerSessionAlias alias(*con.context, *attach.context);
 	auto name = duckdb::SQLIdentifier::ToString(tag.catalog);
 	RunOrThrow(attach, "DETACH DATABASE IF EXISTS " + name);
+	// Its own metadata catalog, like the in-process attach: no session touches another attach.
 	RunOrThrow(attach, "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " + name +
-	                       " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED
-	                       ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG ")");
+	                       " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED ", METADATA_CATALOG " + name + ")");
 	std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
-	g_backend_catalogs[tag.catalog] = {tag.pid, tag.generation};
+	g_backend_catalogs[tag.catalog].generation = tag.generation;
 }
 
 /* Main thread, inside a transaction: drop the attaches of backends that exited. */
@@ -212,6 +219,30 @@ DetachDeadBackendCatalogs() {
 
 } // namespace
 
+duckdb::shared_ptr<duckdb::ClientContext>
+BackendSessionContext(const std::string &catalog) {
+	std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
+	auto entry = g_backend_catalogs.find(catalog);
+	if (entry == g_backend_catalogs.end()) {
+		return nullptr;
+	}
+	auto context = entry->second.session.lock();
+	return context && pgddb::HasWorkerSession(*context) ? context : nullptr;
+}
+
+std::string
+SessionCatalogName(duckdb::ClientContext &context) {
+	if (pgddb::InDuckdbWorker()) {
+		std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
+		for (auto &entry : g_backend_catalogs) {
+			if (entry.second.session.lock().get() == &context) {
+				return entry.first;
+			}
+		}
+	}
+	return PGDUCKLAKE_DUCKDB_CATALOG;
+}
+
 void
 DuckLakeWorker::ConfigureSession(duckdb::Connection &con, const pgddb::QueryFrame &frame) {
 	EnsureBackendCatalog(con, ParseBackendTag(frame.backend_tag));
@@ -221,8 +252,13 @@ DuckLakeWorker::ConfigureSession(duckdb::Connection &con, const pgddb::QueryFram
 /* Messages name the DuckLake like in-process ones; both names have the same length, so error carets stay put. */
 void
 DuckLakeWorker::RewriteText(const pgddb::QueryFrame &frame, std::string &message) {
-	message =
-	    duckdb::StringUtil::Replace(message, ParseBackendTag(frame.backend_tag).catalog, PGDUCKLAKE_DUCKDB_CATALOG);
+	const std::string name = PGDUCKLAKE_DUCKDB_CATALOG;
+	auto catalog = ParseBackendTag(frame.backend_tag).catalog;
+	message = duckdb::StringUtil::Replace(message, catalog, name);
+	// The query excerpt of an error may cut the name short.
+	for (size_t length = name.size() - 1; length > 3; length--) {
+		message = duckdb::StringUtil::Replace(message, catalog.substr(0, length) + "...", name.substr(0, length) + "...");
+	}
 }
 
 BackendRows::BackendRows(duckdb::QueryResult &result) {
@@ -432,8 +468,9 @@ IsIdentifierChar(char c) {
 	return isalnum((unsigned char)c) || c == '_';
 }
 
-duckdb::unique_ptr<duckdb::QueryResult>
-QueryInWorker(const std::string &sql) {
+/* DuckDB SQL written against the in-process catalog name, renamed to this backend's attach. */
+static std::string
+NameBackendCatalog(const std::string &sql) {
 	const std::string name = PGDUCKLAKE_DUCKDB_CATALOG;
 	std::string text;
 	for (size_t i = 0; i < sql.size();) {
@@ -442,6 +479,12 @@ QueryInWorker(const std::string &sql) {
 		text += match ? std::string(BackendCatalogName()) : std::string(1, sql[i]);
 		i += match ? name.size() : 1;
 	}
+	return text;
+}
+
+duckdb::unique_ptr<duckdb::QueryResult>
+QueryInWorker(const std::string &sql) {
+	std::string text = NameBackendCatalog(sql);
 	if (!worker_transaction_open && IsSubTransaction()) {
 		throw duckdb::NotImplementedException("SAVEPOINT and subtransactions are not supported in DuckDB");
 	}
@@ -498,8 +541,44 @@ BackendCatalogSubXactCallback(SubXactEvent event, SubTransactionId, SubTransacti
 	}
 }
 
+/* ducklake.query(text) carries DuckDB SQL that names the catalog like QueryInWorker's does. */
+static Node *
+NameBackendCatalogInQueryFunctions(Node *node, void *context) {
+	if (node == NULL) {
+		return NULL;
+	}
+	if (IsA(node, Query)) {
+#if PG_VERSION_NUM >= 160000
+		return (Node *)query_tree_mutator((Query *)node, NameBackendCatalogInQueryFunctions, context, 0);
+#else
+		return (Node *)query_tree_mutator((Query *)node, (Node * (*)())((void *)NameBackendCatalogInQueryFunctions),
+		                                  context, 0);
+#endif
+	}
+	if (IsA(node, FuncExpr)) {
+		FuncExpr *func = castNode(FuncExpr, node);
+		Node *arg = list_length(func->args) == 1 ? (Node *)linitial(func->args) : NULL;
+		if (arg && IsA(arg, Const) && !castNode(Const, arg)->constisnull && castNode(Const, arg)->consttype == TEXTOID &&
+		    IsDucklakeOnlyFunction(func->funcid) && strcmp(get_func_name(func->funcid), "query") == 0) {
+			Const *sql = (Const *)copyObjectImpl(arg);
+			sql->constvalue = CStringGetTextDatum(NameBackendCatalog(TextDatumGetCString(sql->constvalue)).c_str());
+			func = (FuncExpr *)copyObjectImpl(func);
+			func->args = list_make1(sql);
+			return (Node *)func;
+		}
+	}
+#if PG_VERSION_NUM >= 160000
+	return expression_tree_mutator(node, NameBackendCatalogInQueryFunctions, context);
+#else
+	return expression_tree_mutator(node, (Node * (*)())((void *)NameBackendCatalogInQueryFunctions), context);
+#endif
+}
+
 static std::string
 DeparseForWorker(const Query *query) {
+	if (QueryReferencesDucklakeOnlyFunc(query)) {
+		query = (const Query *)NameBackendCatalogInQueryFunctions((Node *)query, NULL);
+	}
 	std::string sql;
 	SetDeparseCatalog(BackendCatalogName());
 	PG_TRY();

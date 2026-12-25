@@ -542,6 +542,7 @@ ducklake_recycle_ddb(PG_FUNCTION_ARGS) {
 	// to the current PG transaction.
 	::pgddb::pg::PreventInTransactionBlock(true, "ducklake.recycle_ddb()");
 	pgducklake::DuckDBManager::Reset();
+	pgducklake::InvalidateWorkerCatalog();
 	PG_RETURN_VOID();
 }
 
