@@ -9,6 +9,7 @@
 
 #include <cstring>
 #include <optional>
+#include <unordered_map>
 
 #include "pgddb/pgddb_types.hpp"
 #include "pgddb/pgddb_utils.hpp"
@@ -32,6 +33,7 @@
 extern "C" {
 #include "postgres.h"
 
+#include "access/detoast.h"
 #include "access/genam.h"
 #include "access/htup_details.h"
 #include "access/skey.h"
@@ -41,10 +43,12 @@ extern "C" {
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_type.h"
 #include "executor/spi.h"
+#include "tcop/pquery.h"
 #include "utils/builtins.h"
 #include "utils/elog.h"
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
+#include "utils/portal.h"
 #include "utils/resowner.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
@@ -122,13 +126,11 @@ struct ActiveSnapshotScope {
  * ActiveSnapshot/executor resources. CurrentResourceOwner must be restored by
  * hand after release/rollback; the GUC nest level stays outside the subxact.
  */
-static int
-SPIExecuteInSubtransaction(const duckdb::string &query, bool &had_error, duckdb::string &error_message,
-                           bool table_read = false) {
+static bool
+RunInSubtransaction(void (*run)(void *), void *arg, duckdb::string &error_message, bool table_read) {
 	MemoryContext old_context = CurrentMemoryContext;
 	ResourceOwner old_owner = CurrentResourceOwner;
-	int ret = -1;
-	had_error = false;
+	bool had_error = false;
 
 	/* GUC_ACTION_SAVE, not SetConfigOption()'s GUC_ACTION_SET: a metadata query can be issued while a
 	 * libpgduckdb PostgresTableReader has put the backend in PG parallel mode, and guc.c rejects
@@ -149,8 +151,7 @@ SPIExecuteInSubtransaction(const duckdb::string &query, bool &had_error, duckdb:
 
 	PG_TRY();
 	{
-		// Read-only keeps the active snapshot, so a table read sees what its statement sees.
-		ret = SPI_execute(query.c_str(), table_read, 0);
+		run(arg);
 		ReleaseCurrentSubTransaction();
 	}
 	PG_CATCH();
@@ -170,7 +171,22 @@ SPIExecuteInSubtransaction(const duckdb::string &query, bool &had_error, duckdb:
 	CurrentResourceOwner = old_owner;
 
 	AtEOXact_GUC(false, save_nestlevel);
-	return ret;
+	return !had_error;
+}
+
+static int
+SPIExecuteInSubtransaction(const duckdb::string &query, bool &had_error, duckdb::string &error_message) {
+	struct Call {
+		const char *query;
+		int ret;
+	} call = {query.c_str(), -1};
+	had_error = !RunInSubtransaction(
+	    [](void *arg) {
+		    auto call = (Call *)arg;
+		    call->ret = SPI_execute(call->query, false, 0);
+	    },
+	    &call, error_message, false);
+	return call.ret;
 }
 
 /*
@@ -181,16 +197,13 @@ SPIExecuteInSubtransaction(const duckdb::string &query, bool &had_error, duckdb:
  * Query passed by pointer: __PostgresFunctionGuard__ takes its arguments by value.
  */
 static duckdb::unique_ptr<duckdb::QueryResult>
-CreateSPIResultBody(const duckdb::string *query_ptr, bool table_read) {
+CreateSPIResultBody(const duckdb::string *query_ptr) {
 	duckdb::string error_message;
 	bool had_error = false;
-	int ret = SPIExecuteInSubtransaction(*query_ptr, had_error, error_message, table_read);
+	int ret = SPIExecuteInSubtransaction(*query_ptr, had_error, error_message);
 
 	if (had_error) {
-		// A table read fails like the in-process scan of the table does.
-		duckdb::ErrorData error =
-		    table_read ? duckdb::ErrorData(duckdb::ExceptionType::EXECUTOR, error_message)
-		               : duckdb::ErrorData(duckdb::ExceptionType::IO, "SPI execution failed: " + error_message);
+		duckdb::ErrorData error(duckdb::ExceptionType::IO, "SPI execution failed: " + error_message);
 		return duckdb::make_uniq<duckdb::QueryResult>(std::move(error));
 	}
 
@@ -263,9 +276,8 @@ CreateSPIResultBody(const duckdb::string *query_ptr, bool table_read) {
 	                                              std::move(collection_p), client_properties);
 }
 
-/* `statement_snapshot`: read with the snapshot the calling statement already holds, if it holds one. */
 static duckdb::unique_ptr<duckdb::QueryResult>
-CreateSPIResult(const duckdb::string &query, bool table_read = false) {
+CreateSPIResult(const duckdb::string &query) {
 	elog(DEBUG1, "Creating SPI result for query: %s", query.c_str());
 
 	std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
@@ -273,11 +285,8 @@ CreateSPIResult(const duckdb::string &query, bool table_read = false) {
 
 	try {
 		SpiConnectionScope spi;
-		std::optional<ActiveSnapshotScope> snapshot;
-		if (!table_read || !ActiveSnapshotSet()) {
-			snapshot.emplace();
-		}
-		return PostgresFunctionGuard(CreateSPIResultBody, &query, table_read);
+		ActiveSnapshotScope snapshot;
+		return PostgresFunctionGuard(CreateSPIResultBody, &query);
 	} catch (const std::exception &ex) {
 		/* Repackage rather than propagate: DuckLake's metadata manager treats an error-carrying
 		 * QueryResult as a value and branches on it. */
@@ -338,11 +347,305 @@ ExecuteMetadataQueryLocally(const duckdb::string &sql) {
 	return CreateSPIResult(sql);
 }
 
-duckdb::unique_ptr<duckdb::QueryResult>
-ExecuteTableQueryLocally(const duckdb::string &sql) {
-	return CreateSPIResult(sql, true);
+namespace {
+
+/*
+ * A SELECT whose rows the worker reads batch by batch. It lives in its
+ * portal's memory, so it goes with the portal however that ends.
+ */
+struct LocalCursor {
+	uint64_t id;
+	uint64_t owner;
+	Portal portal;
+	bool table_read;
+	// Rows fetched from the portal and not sent yet, with the size each takes once detoasted.
+	struct Row {
+		HeapTuple tuple;
+		uint64 bytes;
+	} *pending;
+	size_t pending_begin;
+	size_t pending_end;
+	size_t pending_capacity;
+	uint64 pending_bytes;
+	uint64 rows_seen;
+	uint64 bytes_seen;
+	MemoryContextCallback on_drop;
+};
+
+std::unordered_map<uint64_t, LocalCursor *> local_cursors;
+uint64_t next_local_cursor = 0;
+
+struct CursorReceiver {
+	DestReceiver pub;
+	LocalCursor *cursor;
+};
+
+bool
+ReceiveCursorRow(TupleTableSlot *slot, DestReceiver *self) {
+	LocalCursor *cursor = ((CursorReceiver *)self)->cursor;
+	MemoryContext old_context = MemoryContextSwitchTo(cursor->portal->portalContext);
+	if (cursor->pending_end == cursor->pending_capacity) {
+		cursor->pending_capacity = Max(cursor->pending_capacity * 2, 64);
+		Size size = cursor->pending_capacity * sizeof(LocalCursor::Row);
+		cursor->pending = (LocalCursor::Row *)(cursor->pending ? repalloc_huge(cursor->pending, size) : palloc(size));
+	}
+	HeapTuple tuple = ExecCopySlotHeapTuple(slot);
+	uint64 bytes = HEAPTUPLESIZE + tuple->t_len;
+	if (HeapTupleHasVarWidth(tuple)) {
+		slot_getallattrs(slot);
+		TupleDesc tupdesc = slot->tts_tupleDescriptor;
+		for (int i = 0; i < tupdesc->natts; i++) {
+			if (slot->tts_isnull[i] || TupleDescAttr(tupdesc, i)->attlen != -1) {
+				continue;
+			}
+			auto value = (struct varlena *)DatumGetPointer(slot->tts_values[i]);
+			if (VARATT_IS_EXTERNAL(value) || VARATT_IS_COMPRESSED(value)) {
+				bytes += toast_raw_datum_size(slot->tts_values[i]);
+			}
+		}
+	}
+	cursor->pending[cursor->pending_end++] = {tuple, bytes};
+	cursor->pending_bytes += bytes;
+	cursor->rows_seen++;
+	cursor->bytes_seen += bytes;
+	MemoryContextSwitchTo(old_context);
+	return true;
 }
 
+void
+StartCursorReceiver(DestReceiver *, int, TupleDesc) {
+}
+
+void
+StopCursorReceiver(DestReceiver *) {
+}
+
+struct CursorOpen {
+	const char *sql;
+	bool table_read;
+	Portal portal;
+};
+
+void
+OpenCursorPortal(void *arg) {
+	auto open = (CursorOpen *)arg;
+	SPIParseOpenOptions options = {};
+	options.cursorOptions = CURSOR_OPT_NO_SCROLL;
+	// Read-only keeps the active snapshot, so a table read sees what its statement sees.
+	options.read_only = open->table_read;
+	open->portal = SPI_cursor_parse_open(NULL, open->sql, &options);
+}
+
+struct CursorFill {
+	LocalCursor *cursor;
+	uint64 budget;
+};
+
+/* Fetches until a batch is pending; the fetch size follows the row sizes seen so far. */
+void
+FillCursorRows(void *arg) {
+	auto fill = (CursorFill *)arg;
+	LocalCursor *cursor = fill->cursor;
+	CursorReceiver receiver = {
+	    {ReceiveCursorRow, StartCursorReceiver, StopCursorReceiver, StopCursorReceiver, DestTuplestore}, cursor};
+	size_t pending = cursor->pending_end - cursor->pending_begin;
+	if (pending > 0 && cursor->pending_begin > 0) {
+		memmove(cursor->pending, cursor->pending + cursor->pending_begin, pending * sizeof(LocalCursor::Row));
+	}
+	cursor->pending_begin = 0;
+	cursor->pending_end = pending;
+	while (!cursor->portal->atEnd && cursor->pending_bytes < fill->budget) {
+		uint64 row_bytes = cursor->rows_seen > 0 ? cursor->bytes_seen / cursor->rows_seen : 256;
+		uint64 count = (fill->budget - cursor->pending_bytes) / Max(row_bytes, 1);
+		PortalRunFetch(cursor->portal, FETCH_FORWARD, (long)Min(Max(count, 1), STANDARD_VECTOR_SIZE), &receiver.pub);
+	}
+}
+
+void
+ForgetCursor(void *arg) {
+	local_cursors.erase(((LocalCursor *)arg)->id);
+}
+
+void
+DropCursorPortal(Portal portal) {
+	PortalDrop(portal, false);
+}
+
+struct CursorFetch {
+	uint64_t id;
+	const duckdb::string *sql;
+	bool table_read;
+	uint64_t owner;
+};
+
+/* Below the guard frame -- see CreateSPIResultBody. */
+duckdb::unique_ptr<duckdb::QueryResult>
+FetchCursorBody(CursorFetch *fetch) {
+	duckdb::string error_message;
+	LocalCursor *cursor;
+	if (fetch->id == 0) {
+		CursorOpen open = {fetch->sql->c_str(), fetch->table_read, nullptr};
+		if (!RunInSubtransaction(OpenCursorPortal, &open, error_message, fetch->table_read)) {
+			// A table read fails like the in-process scan of the table does.
+			return duckdb::make_uniq<duckdb::QueryResult>(
+			    fetch->table_read
+			        ? duckdb::ErrorData(duckdb::ExceptionType::EXECUTOR, error_message)
+			        : duckdb::ErrorData(duckdb::ExceptionType::IO, "SPI execution failed: " + error_message));
+		}
+		cursor = (LocalCursor *)MemoryContextAllocZero(open.portal->portalContext, sizeof(LocalCursor));
+		cursor->id = ++next_local_cursor;
+		cursor->owner = fetch->owner;
+		cursor->portal = open.portal;
+		cursor->table_read = fetch->table_read;
+		cursor->on_drop.func = ForgetCursor;
+		cursor->on_drop.arg = cursor;
+		local_cursors[cursor->id] = cursor;
+		MemoryContextRegisterResetCallback(open.portal->portalContext, &cursor->on_drop);
+		fetch->id = cursor->id;
+	} else {
+		auto entry = local_cursors.find(fetch->id);
+		if (entry == local_cursors.end() || entry->second->owner != fetch->owner) {
+			fetch->id = 0;
+			return duckdb::make_uniq<duckdb::QueryResult>(duckdb::ErrorData(
+			    duckdb::ExceptionType::EXECUTOR,
+			    "the cursor of a scan that the shared DuckDB worker reads was closed with its (sub)transaction"));
+		}
+		cursor = entry->second;
+	}
+
+	uint64 budget = (uint64)worker_scan_batch_size * 1024;
+	CursorFill fill = {cursor, budget};
+	if (!RunInSubtransaction(FillCursorRows, &fill, error_message, cursor->table_read)) {
+		bool table_read = cursor->table_read;
+		PortalDrop(cursor->portal, false);
+		fetch->id = 0;
+		return duckdb::make_uniq<duckdb::QueryResult>(
+		    table_read ? duckdb::ErrorData(duckdb::ExceptionType::EXECUTOR, error_message)
+		               : duckdb::ErrorData(duckdb::ExceptionType::IO, "SPI execution failed: " + error_message));
+	}
+
+	TupleDesc tupdesc = cursor->portal->tupDesc;
+	int num_columns = tupdesc->natts;
+	duckdb::vector<duckdb::LogicalType> types;
+	duckdb::vector<duckdb::Identifier> names;
+	for (int i = 0; i < num_columns; i++) {
+		Form_pg_attribute attr = TupleDescAttr(tupdesc, i);
+		names.emplace_back(NameStr(attr->attname));
+		types.push_back(pgddb::ConvertPostgresToDuckColumnType(attr));
+	}
+
+	auto &allocator = duckdb::Allocator::DefaultAllocator();
+	auto collection = duckdb::make_uniq<duckdb::ColumnDataCollection>(allocator, types);
+	duckdb::DataChunk chunk;
+	chunk.Initialize(allocator, types, STANDARD_VECTOR_SIZE);
+	duckdb::ColumnDataAppendState append_state;
+	collection->InitializeAppend(append_state);
+
+	auto values = (Datum *)palloc(num_columns * sizeof(Datum));
+	auto nulls = (bool *)palloc(num_columns * sizeof(bool));
+	auto column_append = (pgddb::PostgresToDuckValueFn *)palloc(num_columns * sizeof(pgddb::PostgresToDuckValueFn));
+	for (int i = 0; i < num_columns; i++) {
+		column_append[i] = pgddb::GetPostgresToDuckValueFn(TupleDescAttr(tupdesc, i)->atttypid, chunk.data[i]);
+	}
+
+	// A batch takes rows up to the budget, and always one: a row may be larger than the budget.
+	uint64 bytes = 0;
+	bool more = cursor->pending_begin < cursor->pending_end;
+	while (more) {
+		size_t first = cursor->pending_begin;
+		idx_t chunk_size = 0;
+		chunk.Reset();
+		for (; chunk_size < STANDARD_VECTOR_SIZE; chunk_size++) {
+			more = cursor->pending_begin < cursor->pending_end &&
+			       (bytes == 0 || bytes + cursor->pending[cursor->pending_begin].bytes <= budget);
+			if (!more) {
+				break;
+			}
+			auto &row = cursor->pending[cursor->pending_begin++];
+			bytes += row.bytes;
+			cursor->pending_bytes -= row.bytes;
+			heap_deform_tuple(row.tuple, tupdesc, values, nulls);
+			for (int col = 0; col < num_columns; col++) {
+				auto &result = chunk.data[col];
+				if (nulls[col]) {
+					duckdb::FlatVector::ValidityMutable(result).SetInvalid(chunk_size);
+				} else {
+					column_append[col](result, values[col], chunk_size);
+				}
+			}
+		}
+		chunk.SetChildCardinality(chunk_size);
+		collection->Append(append_state, chunk);
+		for (size_t i = first; i < cursor->pending_begin; i++) {
+			heap_freetuple(cursor->pending[i].tuple);
+		}
+	}
+
+	if (cursor->portal->atEnd && cursor->pending_begin == cursor->pending_end) {
+		PortalDrop(cursor->portal, false);
+		fetch->id = 0;
+	}
+	return duckdb::make_uniq<duckdb::QueryResult>(duckdb::StatementType::SELECT_STATEMENT,
+	                                              duckdb::StatementProperties(), names, std::move(collection),
+	                                              duckdb::ClientProperties());
+}
+
+} // namespace
+
+duckdb::unique_ptr<duckdb::QueryResult>
+FetchCursorLocally(uint64_t &cursor, const duckdb::string &sql, bool table_read, uint64_t owner) {
+	elog(DEBUG1, "Fetching worker cursor %llu: %s", (unsigned long long)cursor, cursor ? "next batch" : sql.c_str());
+
+	std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
+	pgddb::PostgresScopedStackReset scoped_stack_reset;
+
+	CursorFetch fetch = {cursor, &sql, table_read, owner};
+	duckdb::unique_ptr<duckdb::QueryResult> result;
+	try {
+		SpiConnectionScope spi;
+		std::optional<ActiveSnapshotScope> snapshot;
+		if ((cursor == 0 && !table_read) || !ActiveSnapshotSet()) {
+			snapshot.emplace();
+		}
+		result = PostgresFunctionGuard(FetchCursorBody, &fetch);
+	} catch (const std::exception &ex) {
+		result = duckdb::make_uniq<duckdb::QueryResult>(duckdb::ErrorData(ex));
+		auto entry = local_cursors.find(fetch.id);
+		if (entry != local_cursors.end()) {
+			try {
+				PostgresFunctionGuard(DropCursorPortal, entry->second->portal);
+			} catch (const std::exception &) {
+			}
+		}
+		fetch.id = 0;
+	}
+	cursor = fetch.id;
+	return result;
+}
+
+bool
+HasCursorsLocally(uint64_t owner) {
+	for (auto &entry : local_cursors) {
+		if (entry.second->owner == owner) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void
+CloseCursorsLocally(uint64_t owner) {
+	std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
+	duckdb::vector<Portal> portals;
+	for (auto &entry : local_cursors) {
+		if (entry.second->owner == owner) {
+			portals.push_back(entry.second->portal);
+		}
+	}
+	for (auto portal : portals) {
+		PostgresFunctionGuard(DropCursorPortal, portal);
+	}
+}
 duckdb::unique_ptr<duckdb::QueryResult>
 ExecuteMetadataCommitLocally(const duckdb::string &sql) {
 	/* Skip the snapshot sync trigger: nothing to reverse-sync, and it crashes on a DuckDB worker thread
@@ -461,7 +764,7 @@ struct InlinedReadSnapshotScope {
 };
 
 /* A worker session cannot scan the inlined heap table, and its backend cannot run this DuckDB-dialect
- * query, so the backend ships the table's rows and the query runs over them here. */
+ * query, so the query runs here over the table's rows, which the backend ships batch by batch. */
 duckdb::unique_ptr<duckdb::QueryResult>
 PgDuckLakeMetadataManager::QueryInlinedDataInWorker(duckdb::ClientContext &session, duckdb::DuckLakeSnapshot snapshot,
                                                     duckdb::string query) {
@@ -487,13 +790,17 @@ PgDuckLakeMetadataManager::QueryInlinedDataInWorker(duckdb::ClientContext &sessi
 
 	auto fetch = "SELECT * FROM " + table_ref;
 	SubstitutePgCatalogPlaceholders(fetch);
-	auto rows =
-	    pgddb::DecodeQueryResult(pgddb::WorkerSessionRequest(session, WorkerRequest(WORKER_REQUEST_QUERY, fetch)));
-	if (rows->HasError()) {
-		return rows;
+	duckdb::unique_ptr<BackendRows> backend_rows;
+	try {
+		backend_rows = duckdb::make_uniq<BackendRows>(session, fetch);
+	} catch (const std::exception &ex) {
+		duckdb::ErrorData error(ex);
+		if (error.Type() == duckdb::ExceptionType::INTERRUPT) {
+			throw;
+		}
+		return duckdb::make_uniq<duckdb::QueryResult>(std::move(error));
 	}
-	BackendRows backend_rows(*rows);
-	query = duckdb::StringUtil::Replace(query, table_ref, backend_rows.TableExpression());
+	query = duckdb::StringUtil::Replace(query, table_ref, backend_rows->TableExpression());
 	SubstituteTransactionPlaceholders(snapshot, query);
 	return transaction.ExecuteRaw(query);
 }

@@ -38,6 +38,7 @@ Use `SELECT * FROM ducklake.options()` to list all DuckLake catalog options and 
 | [`ducklake.worker_memory_limit`](#ducklakeworker_memory_limit) | `0` | Reload (`SIGHUP`) |
 | [`ducklake.worker_page_size`](#ducklakeworker_page_size) | `1MB` | Reload (`SIGHUP`) |
 | [`ducklake.worker_reserved_pages`](#ducklakeworker_reserved_pages) | `1` | Reload (`SIGHUP`) |
+| [`ducklake.worker_scan_batch_size`](#ducklakeworker_scan_batch_size) | `4MB` | Per-session |
 | [`ducklake.worker_temp_directory`](#ducklakeworker_temp_directory) | `""` | Reload (`SIGHUP`) |
 | [`ducklake.worker_threads`](#ducklakeworker_threads) | `-1` | Reload (`SIGHUP`) |
 | [`ducklake.writer_role`](#ducklakewriter_role) | `"ducklake_writer"` | Requires restart |
@@ -319,6 +320,14 @@ Arena pages reserved for each dispatched query. A query is admitted only once th
 
 - **Default**: `1`
 - **Access**: Reload (`SIGHUP`)
+
+### `ducklake.worker_scan_batch_size`
+
+Size of one batch of rows that a backend reads for the shared worker. A query in the worker reads PostgreSQL tables and the inlined rows of DuckLake tables through a cursor of its backend, one batch per round trip, so this bounds the memory such a read takes in the backend and in the worker whatever the size of the table. A row larger than a batch travels alone; a single row over 512MB cannot be read.
+
+- **Default**: `4MB`
+- **Range**: `1kB` to `128MB`
+- **Access**: Per-session
 
 ### DuckLake Catalog Options
 

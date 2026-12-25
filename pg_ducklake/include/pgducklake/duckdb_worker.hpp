@@ -18,18 +18,20 @@ protected:
 	void VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &frame,
 	                  duckdb::SQLStatement &statement) override;
 	void RewriteText(const pgddb::QueryFrame &frame, std::string &message) override;
-	std::string ServeRequest(const std::string &request) override;
+	std::string ServeRequest(uint64_t dispatch, const std::string &request) override;
+	void DispatchEnded(uint64_t dispatch, bool in_statement) override;
 
 private:
 	DuckLakeWorker();
 };
 
-// Worker session: rows its backend shipped, scannable in the worker's engine
-// as TableExpression() for as long as this object lives.
+// Worker session: the rows of a metadata SELECT that its backend runs, scannable
+// in the worker's engine as TableExpression() for as long as this object lives.
+// A scan reads them batch by batch.
 class BackendRows {
 public:
-	// Takes the rows of a successful, detached result.
-	explicit BackendRows(duckdb::QueryResult &result);
+	// Throws if the backend cannot run `sql`.
+	BackendRows(duckdb::ClientContext &session, const std::string &sql);
 	~BackendRows();
 	BackendRows(const BackendRows &) = delete;
 	BackendRows &operator=(const BackendRows &) = delete;

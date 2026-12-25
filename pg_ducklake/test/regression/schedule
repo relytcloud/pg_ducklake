@@ -622,3 +622,4 @@ test: ducklake/virtualcolumns/ducklake_virtual_columns
 test: shared_worker
 test: shared_worker_session
 test: shared_worker_postgres_tables
+test: shared_worker_postgres_stream

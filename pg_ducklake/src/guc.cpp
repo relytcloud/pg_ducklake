@@ -62,6 +62,7 @@ char *worker_temp_directory = strdup("");
 int worker_page_size = 1024;
 int worker_arena_pages = 64;
 int worker_reserved_pages = 1;
+int worker_scan_batch_size = 4096;
 
 void
 InitGUCs() {
@@ -230,6 +231,12 @@ InitGUCs() {
 	                        "A query is admitted only once its reserved pages are free and always makes progress on "
 	                        "them; the remaining pages are a shared overflow.",
 	                        &worker_reserved_pages, 1, 1, 1024, PGC_SIGHUP, 0, NULL, NULL, NULL);
+
+	DefineCustomIntVariable("ducklake.worker_scan_batch_size",
+	                        "Size of one batch of rows this backend reads for the shared DuckDB worker.",
+	                        "A query in the worker reads PostgreSQL tables and inlined DuckLake rows through its "
+	                        "backend, batch by batch. A row larger than a batch travels alone.",
+	                        &worker_scan_batch_size, 4096, 1, 128 * 1024, PGC_USERSET, GUC_UNIT_KB, NULL, NULL, NULL);
 }
 
 } // namespace pgducklake

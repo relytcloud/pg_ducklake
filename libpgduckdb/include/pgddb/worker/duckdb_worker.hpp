@@ -106,7 +106,14 @@ protected:
 	RewriteText(const QueryFrame &, std::string &) {
 	}
 	// Backend, inside the dispatching statement: answer an RPC from the worker.
-	virtual std::string ServeRequest(const std::string &request) = 0;
+	// `dispatch` identifies the dispatched query within this backend.
+	virtual std::string ServeRequest(uint64_t dispatch, const std::string &request) = 0;
+	// Backend: a dispatched query ended, so what was kept to answer its requests
+	// can go. `in_statement` is false when the dispatch was dropped instead
+	// (cancel, end of its transaction, exit); PostgreSQL must not be called then.
+	virtual void
+	DispatchEnded(uint64_t /*dispatch*/, bool /*in_statement*/) {
+	}
 
 private:
 	friend struct WorkerInternals;

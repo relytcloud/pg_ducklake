@@ -52,5 +52,6 @@ extern char *worker_temp_directory;
 extern int worker_page_size;
 extern int worker_arena_pages;
 extern int worker_reserved_pages;
+extern int worker_scan_batch_size;
 
 } // namespace pgducklake
