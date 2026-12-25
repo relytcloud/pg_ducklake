@@ -89,8 +89,10 @@ sudo make install
 
 ### Add pg_ducklake to shared_preload_libraries
 
-`pg_ducklake` registers a background maintenance worker in `_PG_init`, so it
-must be listed in `shared_preload_libraries`.
+`pg_ducklake` runs DuckDB in a background worker that shares memory with the
+backends, so it must be listed in `shared_preload_libraries`. Without it,
+`CREATE EXTENSION pg_ducklake` and any use of the extension fail with
+`pg_ducklake needs to be loaded via shared_preload_libraries`.
 
 ```sh
 echo "shared_preload_libraries = 'pg_ducklake'" | sudo tee /etc/postgresql/18/main/conf.d/pg_ducklake.conf
@@ -172,8 +174,8 @@ brew install lz4 openssl croaring libpq
 
 2.  **Configure PostgreSQL:**
 
-    `pg_ducklake` registers a background maintenance worker in `_PG_init`, so it
-    must be added to `shared_preload_libraries`:
+    `pg_ducklake` runs DuckDB in a background worker that shares memory with
+    the backends, so it must be added to `shared_preload_libraries`:
 
 ```bash
 # Find PostgreSQL config directory

@@ -32,7 +32,6 @@ Use `SELECT * FROM ducklake.options()` to list all DuckLake catalog options and 
 | [`ducklake.reader_role`](#ducklakereader_role) | `"ducklake_reader"` | Requires restart |
 | [`ducklake.superuser_role`](#ducklakesuperuser_role) | `"ducklake_superuser"` | Requires restart |
 | [`ducklake.test_native_writer_fault`](#ducklaketest_native_writer_fault) | `off` | Superuser by default; test use |
-| [`ducklake.use_shared_worker`](#ducklakeuse_shared_worker) | `false` | Per-session |
 | [`ducklake.vacuum_delete_threshold`](#ducklakevacuum_delete_threshold) | `0.1` | Per-session |
 | [`ducklake.worker_arena_pages`](#ducklakeworker_arena_pages) | `64` | Reload (`SIGHUP`) |
 | [`ducklake.worker_duckdb_settings`](#ducklakeworker_duckdb_settings) | `""` | Superuser-only; per database |
@@ -263,12 +262,7 @@ Role with SELECT-only access to DuckLake tables. Created during `CREATE EXTENSIO
 
 See [access_control.md](access_control.md) for role usage details.
 
-### `ducklake.use_shared_worker`
-
-Plan and run eligible queries and writes in the shared per-database DuckDB worker instead of this backend's own DuckDB instance. A backend whose queries are all dispatched never creates an instance. See [shared_worker.md](shared_worker.md) for what is dispatched and what stays in-process.
-
-- **Default**: `false`
-- **Access**: Per-session
+The `ducklake.worker_*` settings and `ducklake.max_worker_sessions` configure the shared per-database DuckDB worker that runs every DuckDB statement; see [shared_worker.md](shared_worker.md).
 
 ### `ducklake.max_worker_sessions`
 
