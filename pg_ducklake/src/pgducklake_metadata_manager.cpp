@@ -188,10 +188,9 @@ CreateSPIResultBody(const duckdb::string *query_ptr, bool table_read) {
 
 	if (had_error) {
 		// A table read fails like the in-process scan of the table does.
-		duckdb::ErrorData error = table_read
-		                              ? duckdb::ErrorData(duckdb::ExceptionType::EXECUTOR, error_message)
-		                              : duckdb::ErrorData(duckdb::ExceptionType::IO,
-		                                                  "SPI execution failed: " + error_message);
+		duckdb::ErrorData error =
+		    table_read ? duckdb::ErrorData(duckdb::ExceptionType::EXECUTOR, error_message)
+		               : duckdb::ErrorData(duckdb::ExceptionType::IO, "SPI execution failed: " + error_message);
 		return duckdb::make_uniq<duckdb::QueryResult>(std::move(error));
 	}
 

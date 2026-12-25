@@ -326,7 +326,8 @@ ExtractQueryFilters(const duckdb::Expression &expr, const char *column_name, boo
 
 duckdb::string
 PostgresScanQuery(const duckdb::TableFunctionInitInput &input, const duckdb::string &relation,
-                  const duckdb::vector<duckdb::string> &column_names, duckdb::vector<duckdb::column_t> &output_columns) {
+                  const duckdb::vector<duckdb::string> &column_names,
+                  duckdb::vector<duckdb::column_t> &output_columns) {
 	if (PostgresScanCountsOnly(input)) {
 		return "SELECT COUNT(*) FROM " + relation;
 	}

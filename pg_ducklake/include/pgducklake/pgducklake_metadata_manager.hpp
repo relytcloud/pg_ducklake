@@ -16,9 +16,9 @@
 namespace pgducklake {
 
 /* Worker RPC request: one kind byte followed by the placeholder-substituted SQL. */
-constexpr char WORKER_REQUEST_QUERY = 'Q';  // Query()/Execute(): materialized or error result
-constexpr char WORKER_REQUEST_COMMIT = 'C'; // ExecuteCommit(): empty or error result
-constexpr char WORKER_REQUEST_TABLE = 'T';  // SELECT over PostgreSQL relations: materialized or error result
+constexpr char WORKER_REQUEST_QUERY = 'Q';       // Query()/Execute(): materialized or error result
+constexpr char WORKER_REQUEST_COMMIT = 'C';      // ExecuteCommit(): empty or error result
+constexpr char WORKER_REQUEST_TABLE = 'T';       // SELECT over PostgreSQL relations: materialized or error result
 constexpr char WORKER_REQUEST_DESCRIBE = 'D';    // columns and row estimate of a PostgreSQL relation
 constexpr char WORKER_REQUEST_INDEX_ORDER = 'O'; // whether an index of a PostgreSQL relation yields an order
 
