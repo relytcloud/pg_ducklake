@@ -35,6 +35,7 @@ Use `SELECT * FROM ducklake.options()` to list all DuckLake catalog options and 
 | [`ducklake.use_shared_worker`](#ducklakeuse_shared_worker) | `false` | Per-session |
 | [`ducklake.vacuum_delete_threshold`](#ducklakevacuum_delete_threshold) | `0.1` | Per-session |
 | [`ducklake.worker_arena_pages`](#ducklakeworker_arena_pages) | `64` | Reload (`SIGHUP`) |
+| [`ducklake.worker_duckdb_settings`](#ducklakeworker_duckdb_settings) | `""` | Superuser-only; per database |
 | [`ducklake.worker_memory_limit`](#ducklakeworker_memory_limit) | `0` | Reload (`SIGHUP`) |
 | [`ducklake.worker_page_size`](#ducklakeworker_page_size) | `1MB` | Reload (`SIGHUP`) |
 | [`ducklake.worker_reserved_pages`](#ducklakeworker_reserved_pages) | `1` | Reload (`SIGHUP`) |
@@ -297,6 +298,24 @@ DuckDB temp directory of the shared worker's engine, so it can spill to disk und
 
 - **Default**: `""` (empty string)
 - **Access**: Reload (`SIGHUP`)
+
+### `ducklake.worker_duckdb_settings`
+
+Engine-wide DuckDB settings of the shared worker's engine, as a list `name = value; name = value` with values written as in a DuckDB `SET` statement. Meant to be set per database; the worker of a database applies its list with `SET GLOBAL` when it starts, after `ducklake.worker_threads`, `ducklake.worker_memory_limit` and `ducklake.worker_temp_directory`, so a setting named in the list wins. After changing it, terminate the worker (`pg_terminate_backend()` on `ducklake.worker_stats().worker_pid`); the next dispatch starts a fresh one.
+
+```sql
+ALTER DATABASE mydb SET ducklake.worker_duckdb_settings =
+    $$threads = 8; memory_limit = '16GB'; disabled_optimizers = 'late_materialization'$$;
+```
+
+Only engine-wide settings are accepted: the ones DuckDB can only set globally (`threads`, `memory_limit`, `disabled_optimizers`, `enable_external_access`, `lock_configuration`, ...) and a few that DuckDB lets a session set although the engine reads only the global value (`allocator_background_threads`, `allocator_flush_threshold`, `wal_autocheckpoint_entries`, ...). These are exactly the settings a backend may not change through `ducklake.raw_query()`. A session-scoped setting is refused here; each backend sets it for itself with `ducklake.raw_query('SET ...')`.
+
+Validation happens in two steps. Setting the parameter fails on a malformed list, an unknown setting name, or a session-scoped DuckDB setting. A value DuckDB refuses, and the scope of an extension's setting, are only found when the worker starts: the worker then does not start, and every statement that needs it fails with `duckdb worker failed to start: ducklake.worker_duckdb_settings: cannot set "<name>": <reason>` until the parameter is corrected. Settings DuckDB only accepts before the engine is created (such as `allow_unsigned_extensions = true`) cannot be set this way.
+
+`lock_configuration = true` is applied last, whatever its position. Backends can then no longer change any DuckDB setting, session-scoped ones included, except `schema`, `search_path` and the names listed in `allowed_configs`; the worker itself keeps applying each backend's time zone and default table path.
+
+- **Default**: `""` (empty string)
+- **Access**: Superuser-only (`ALTER DATABASE ... SET`, `ALTER SYSTEM` or `postgresql.conf`); its value is hidden from other roles. Applied when the worker starts.
 
 ### `ducklake.worker_page_size`
 

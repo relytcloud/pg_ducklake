@@ -120,6 +120,7 @@ struct WorkerEntry {
 	uint32 mailbox_head;
 	uint32 mailbox_count;
 	MailboxEntry mailbox[MAILBOX_CAP];
+	char start_error[512]; // why the worker claimed for this entry could not start
 };
 
 struct WorkerShmem {
@@ -486,11 +487,18 @@ BackendSession::EnsureWorker() {
 			if (stopped && entry->state == WORKER_STARTING && entry->starter_pid == MyProcPid) {
 				entry->state = WORKER_EMPTY;
 			}
+			char start_error[sizeof(entry->start_error)] = "";
+			if (stopped && !running && entry->claim == claim) {
+				strlcpy(start_error, entry->start_error, sizeof(start_error));
+			}
 			SpinLockRelease(&g_shmem->lock);
 			if (running) {
 				return;
 			}
 			if (stopped) {
+				if (start_error[0]) {
+					throw duckdb::IOException("duckdb worker failed to start: %s", start_error);
+				}
 				throw duckdb::IOException("duckdb worker for database %u failed to start; see the server log", dboid_);
 			}
 			if (spawn_ms > SPAWN_TIMEOUT_MS) {
@@ -1515,7 +1523,11 @@ WorkerMainLoop(DuckdbWorker &worker, Oid dboid) {
 	try {
 		g_db = &WorkerInternals::Prime(worker);
 	} catch (std::exception &ex) {
-		ereport(FATAL, (errmsg("duckdb worker failed to initialize: %s", duckdb::ErrorData(ex).Message().c_str())));
+		auto message = duckdb::ErrorData(ex).Message();
+		SpinLockAcquire(&g_shmem->lock);
+		strlcpy(entry->start_error, message.c_str(), sizeof(entry->start_error));
+		SpinLockRelease(&g_shmem->lock);
+		ereport(FATAL, (errmsg("duckdb worker failed to initialize: %s", message.c_str())));
 	}
 	PopActiveSnapshot();
 	CommitTransactionCommand();

@@ -55,15 +55,15 @@ SELECT ducklake.raw_query($$ SELECT CASE WHEN getvariable('sws_v') = 43 THEN 'ke
 DROP TABLE sws_t;
 -- Settings without a session scope would change every backend's queries.
 SELECT ducklake.raw_query($$ SET threads = 1 $$);
-ERROR:  Not implemented Error: DuckDB setting "threads" has no session scope: in the shared DuckDB worker it would change the queries of every backend, so it cannot be changed with ducklake.use_shared_worker = on
+ERROR:  Not implemented Error: DuckDB setting "threads" is engine-wide: the shared DuckDB worker serves every backend, so a backend cannot change it. Set it for the whole database with ALTER DATABASE ... SET ducklake.worker_duckdb_settings = 'threads = ...' and terminate the worker
 SELECT ducklake.raw_query($$ RESET threads $$);
-ERROR:  Not implemented Error: DuckDB setting "threads" has no session scope: in the shared DuckDB worker it would change the queries of every backend, so it cannot be changed with ducklake.use_shared_worker = on
+ERROR:  Not implemented Error: DuckDB setting "threads" is engine-wide: the shared DuckDB worker serves every backend, so a backend cannot change it. Set it for the whole database with ALTER DATABASE ... SET ducklake.worker_duckdb_settings = 'threads = ...' and terminate the worker
 SELECT ducklake.raw_query($$ PRAGMA threads = 1 $$);
-ERROR:  Not implemented Error: DuckDB setting "threads" has no session scope: in the shared DuckDB worker it would change the queries of every backend, so it cannot be changed with ducklake.use_shared_worker = on
+ERROR:  Not implemented Error: DuckDB setting "threads" is engine-wide: the shared DuckDB worker serves every backend, so a backend cannot change it. Set it for the whole database with ALTER DATABASE ... SET ducklake.worker_duckdb_settings = 'threads = ...' and terminate the worker
 SELECT ducklake.raw_query($$ SET GLOBAL memory_limit = '1GB' $$);
-ERROR:  Not implemented Error: DuckDB setting "memory_limit" has no session scope: in the shared DuckDB worker it would change the queries of every backend, so it cannot be changed with ducklake.use_shared_worker = on
+ERROR:  Not implemented Error: DuckDB setting "memory_limit" is engine-wide: the shared DuckDB worker serves every backend, so a backend cannot change it. Set it for the whole database with ALTER DATABASE ... SET ducklake.worker_duckdb_settings = 'memory_limit = ...' and terminate the worker
 SELECT ducklake.raw_query($$ SET lock_configuration = true $$);
-ERROR:  Not implemented Error: DuckDB setting "lock_configuration" has no session scope: in the shared DuckDB worker it would change the queries of every backend, so it cannot be changed with ducklake.use_shared_worker = on
+ERROR:  Not implemented Error: DuckDB setting "lock_configuration" is engine-wide: the shared DuckDB worker serves every backend, so a backend cannot change it. Set it for the whole database with ALTER DATABASE ... SET ducklake.worker_duckdb_settings = 'lock_configuration = ...' and terminate the worker
 -- So would replacing the catalogs backends query.
 SELECT ducklake.raw_query($$ DETACH pgducklake $$);
 ERROR:  Not implemented Error: cannot detach database "pgducklake": the shared DuckDB worker manages it (ducklake.use_shared_worker = on)

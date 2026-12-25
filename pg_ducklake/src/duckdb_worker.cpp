@@ -25,6 +25,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "pgddb/catalog/pgddb_table.hpp"
 #include "pgddb/pg/guc.hpp"
@@ -33,6 +34,7 @@
 #include "pgddb/pgddb_process_lock.hpp"
 #include "pgddb/scan/order_pushdown_optimizer.hpp"
 #include "pgddb/scan/postgres_scan.hpp"
+#include "pgddb/utility/signal_guard.hpp"
 #include "pgddb/worker/worker_protocol.hpp"
 
 #include <duckdb/common/error_data.hpp>
@@ -47,6 +49,10 @@
 #include <duckdb/main/config.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/database_manager.hpp>
+#include <duckdb/main/extension_entries.hpp>
+#include <duckdb/main/extension_helper.hpp>
+#include <duckdb/main/settings.hpp>
+#include <duckdb/parser/parser.hpp>
 #include <duckdb/parser/expression/constant_expression.hpp>
 #include <duckdb/parser/expression/function_expression.hpp>
 #include <duckdb/parser/keyword_helper.hpp>
@@ -56,6 +62,7 @@
 #include <duckdb/main/query_result.hpp>
 #include <duckdb/parser/statement/attach_statement.hpp>
 #include <duckdb/parser/statement/detach_statement.hpp>
+#include <duckdb/parser/statement/pragma_statement.hpp>
 #include <duckdb/parser/statement/prepare_statement.hpp>
 #include <duckdb/parser/statement/set_statement.hpp>
 #include <duckdb/transaction/transaction_context.hpp>
@@ -584,14 +591,46 @@ IsSharedCatalogName(const std::string &name) {
 	       (lower.size() == strlen(PGDUCKLAKE_DUCKDB_CATALOG) && duckdb::StringUtil::StartsWith(lower, "pgdl"));
 }
 
+/* Settable per session in DuckDB, but the engine only reads the global value
+ * (a session value would do nothing) or setting one changes the whole process. */
+const char *const ENGINE_READ_SETTINGS[] = {"allocator_background_threads",
+                                            "allocator_flush_threshold",
+                                            "debug_checkpoint_abort",
+                                            "debug_checkpoint_scan_sleep_ms",
+                                            "debug_checkpoint_sleep_ms",
+                                            "debug_force_commit_failure",
+                                            "debug_force_commit_revert_failure",
+                                            "debug_force_flush_append_failure",
+                                            "debug_skip_checkpoint_on_commit",
+                                            "debug_verify_blocks",
+                                            "initial_column_segment_size",
+                                            "vacuum_rebuild_indexes",
+                                            "wal_autocheckpoint_entries"};
+
+/* The worker's own SETs, which a locked configuration must still allow. */
+const char *const WORKER_OWN_SETTINGS[] = {"TimeZone", "ducklake_default_table_path", "azure_transport_option_type"};
+
+/* Own settings a user may not change once the configuration is locked. Written while the worker starts. */
+duckdb::identifier_set_t g_locked_own_settings;
+
+bool
+IsEngineWideSetting(const duckdb::ConfigurationOption &option) {
+	if (option.default_value ? option.scope == duckdb::SettingScopeTarget::GLOBAL_ONLY : option.set_local == nullptr) {
+		return true;
+	}
+	for (auto name : ENGINE_READ_SETTINGS) {
+		if (duckdb::StringUtil::CIEquals(option.name, name)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool
 SettingHasSessionScope(duckdb::ClientContext &context, const duckdb::Identifier &name) {
 	auto option = duckdb::DBConfig::GetOptionByName(name);
 	if (option) {
-		if (option->default_value) {
-			return option->scope != duckdb::SettingScopeTarget::GLOBAL_ONLY;
-		}
-		return option->set_local != nullptr;
+		return !IsEngineWideSetting(*option);
 	}
 	duckdb::ExtensionOption extension_option;
 	if (duckdb::DBConfig::GetConfig(context).TryGetExtensionOption(name, extension_option)) {
@@ -601,13 +640,141 @@ SettingHasSessionScope(duckdb::ClientContext &context, const duckdb::Identifier 
 	return true;
 }
 
+/* "name = value; ..." with values in DuckDB syntax; a ';' inside quotes does not separate. */
+std::vector<std::pair<std::string, std::string>>
+ParseWorkerDuckdbSettings(const std::string &text) {
+	std::vector<std::string> items(1);
+	char quote = 0;
+	for (char c : text) {
+		if (quote) {
+			quote = c == quote ? 0 : quote;
+		} else if (c == '\'' || c == '"') {
+			quote = c;
+		} else if (c == ';') {
+			items.emplace_back();
+			continue;
+		}
+		items.back() += c;
+	}
+	if (quote) {
+		throw duckdb::InvalidInputException("unterminated quote");
+	}
+	std::vector<std::pair<std::string, std::string>> settings;
+	for (auto &item : items) {
+		duckdb::StringUtil::Trim(item);
+		if (item.empty()) {
+			continue;
+		}
+		auto equals = item.find('=');
+		auto name = item.substr(0, equals);
+		auto value = equals == std::string::npos ? "" : item.substr(equals + 1);
+		duckdb::StringUtil::Trim(name);
+		duckdb::StringUtil::Trim(value);
+		bool is_name = !name.empty() && !isdigit((unsigned char)name[0]);
+		for (char c : name) {
+			is_name &= isalnum((unsigned char)c) || c == '_';
+		}
+		if (!is_name || value.empty()) {
+			throw duckdb::InvalidInputException("expected \"name = value\" but found \"%s\"", item);
+		}
+		settings.emplace_back(name, value);
+	}
+	return settings;
+}
+
+[[noreturn]] void
+ThrowSessionSetting(const std::string &name) {
+	throw duckdb::InvalidInputException(
+	    "DuckDB setting \"%s\" is a session setting: each backend sets it with ducklake.raw_query('SET %s = ...')",
+	    name, name);
+}
+
+/* What a backend can tell without an engine: syntax, and the scope of DuckDB's built-in settings. */
+void
+CheckWorkerDuckdbSettingName(const std::string &name) {
+	auto option = duckdb::DBConfig::GetOptionByName(duckdb::Identifier(name));
+	if (option) {
+		if (!IsEngineWideSetting(*option)) {
+			ThrowSessionSetting(name);
+		}
+		return;
+	}
+	// A setting of an extension the worker may load: checked when it starts.
+	if (duckdb::ExtensionHelper::FindExtensionInEntries(duckdb::Identifier(name), duckdb::EXTENSION_SETTINGS).empty()) {
+		throw duckdb::InvalidInputException("unknown DuckDB setting \"%s\"", name);
+	}
+}
+
+/* Worker start: SET GLOBAL every entry of ducklake.worker_duckdb_settings; any failure keeps the worker from
+ * starting. lock_configuration goes last and leaves the worker's own SETs allowed. */
+void
+ApplyWorkerDuckdbSettings(duckdb::Connection &con) {
+	// New scheduler threads inherit this thread's signal mask.
+	pgddb::ThreadSignalBlockGuard guard;
+	auto &config = duckdb::DBConfig::GetConfig(*con.context);
+	std::string lock;
+	std::string name;
+	try {
+		for (auto &setting : ParseWorkerDuckdbSettings(worker_duckdb_settings)) {
+			name = setting.first;
+			CheckWorkerDuckdbSettingName(name);
+			auto sql = "SET GLOBAL " + name + " = " + setting.second;
+			duckdb::Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			if (parser.statements.size() != 1 || parser.statements[0]->type != duckdb::StatementType::SET_STATEMENT) {
+				throw duckdb::InvalidInputException("not a value: %s", setting.second);
+			}
+			duckdb::ExtensionOption extension_option;
+			if (config.TryGetExtensionOption(duckdb::Identifier(name), extension_option) &&
+			    extension_option.supports_session) {
+				ThrowSessionSetting(name);
+			}
+			if (duckdb::StringUtil::CIEquals(name, "lock_configuration")) {
+				lock = sql;
+				continue;
+			}
+			RunOrThrow(con, sql);
+		}
+		if (lock.empty()) {
+			return;
+		}
+		name = "lock_configuration";
+		auto user_allowed = config.GetAllowedConfigs();
+		RunOrThrow(con, lock);
+		if (!duckdb::Settings::Get<duckdb::LockConfigurationSetting>(config)) {
+			return;
+		}
+		for (auto own : WORKER_OWN_SETTINGS) {
+			if (!user_allowed.count(duckdb::Identifier(own))) {
+				g_locked_own_settings.insert(duckdb::Identifier(own));
+				config.AddAllowedConfig(duckdb::Identifier(own));
+			}
+		}
+	} catch (std::exception &ex) {
+		throw duckdb::InvalidInputException("ducklake.worker_duckdb_settings: cannot set \"%s\": %s", name,
+		                                    duckdb::ErrorData(ex).RawMessage());
+	}
+}
+
 } // namespace
+
+std::string
+CheckWorkerDuckdbSettings(const char *value) {
+	try {
+		for (auto &setting : ParseWorkerDuckdbSettings(value)) {
+			CheckWorkerDuckdbSettingName(setting.first);
+		}
+	} catch (std::exception &ex) {
+		return duckdb::ErrorData(ex).RawMessage();
+	}
+	return "";
+}
 
 /*
  * The engine is shared, so a statement a user wrote may only change the state
  * of its backend's connection: SET and RESET are forced to the session scope
- * and refused for settings that have none, and the catalogs backends rely on
- * cannot be attached or detached.
+ * and refused for engine-wide settings (ducklake.worker_duckdb_settings sets
+ * those), and the catalogs backends rely on cannot be attached or detached.
  */
 void
 DuckLakeWorker::VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &frame, duckdb::SQLStatement &statement) {
@@ -622,9 +789,14 @@ DuckLakeWorker::VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &f
 		}
 		if (!SettingHasSessionScope(*con.context, set.name)) {
 			throw duckdb::NotImplementedException(
-			    "DuckDB setting \"%s\" has no session scope: in the shared DuckDB worker it would change the "
-			    "queries of every backend, so it cannot be changed with ducklake.use_shared_worker = on",
-			    set.name.GetIdentifierName());
+			    "DuckDB setting \"%s\" is engine-wide: the shared DuckDB worker serves every backend, so a "
+			    "backend cannot change it. Set it for the whole database with ALTER DATABASE ... SET "
+			    "ducklake.worker_duckdb_settings = '%s = ...' and terminate the worker",
+			    set.name.GetIdentifierName(), set.name.GetIdentifierName());
+		}
+		if (g_locked_own_settings.count(set.name)) {
+			throw duckdb::InvalidInputException(
+			    "Cannot change configuration option %s - the configuration has been locked", set.name);
 		}
 		set.scope = duckdb::SetScope::SESSION;
 		return;
@@ -638,6 +810,15 @@ DuckLakeWorker::VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &f
 			throw duckdb::NotImplementedException(
 			    "cannot %s database \"%s\": the shared DuckDB worker manages it (ducklake.use_shared_worker = on)",
 			    attaches ? "attach" : "detach", name.GetIdentifierName());
+		}
+		return;
+	}
+	case duckdb::StatementType::PRAGMA_STATEMENT: {
+		auto name = duckdb::StringUtil::Lower(statement.Cast<duckdb::PragmaStatement>().info->name.GetIdentifierName());
+		if (name == "force_checkpoint" || name == "enable_checkpoint_on_shutdown" ||
+		    name == "disable_checkpoint_on_shutdown") {
+			throw duckdb::NotImplementedException(
+			    "PRAGMA %s changes the shared DuckDB worker for every backend, so a backend cannot run it", name);
 		}
 		return;
 	}
@@ -701,6 +882,7 @@ DuckLakeWorker::Prime() {
 	manager.GetConnection();
 	RegisterBackendRowsFunction(*manager.GetDatabase().instance);
 	OverrideQueryFunction(*manager.GetDatabase().instance);
+	ApplyWorkerDuckdbSettings(*manager.GetConnection());
 	return manager.GetDatabase();
 }
 

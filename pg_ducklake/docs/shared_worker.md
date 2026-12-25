@@ -91,6 +91,7 @@ options). Secrets are still shared by the whole engine.
 | [`ducklake.worker_threads`](settings.md#ducklakeworker_threads) | DuckDB threads of the worker's engine |
 | [`ducklake.worker_memory_limit`](settings.md#ducklakeworker_memory_limit) | Memory limit of the worker's engine |
 | [`ducklake.worker_temp_directory`](settings.md#ducklakeworker_temp_directory) | Spill directory for the worker's engine |
+| [`ducklake.worker_duckdb_settings`](settings.md#ducklakeworker_duckdb_settings) | Engine-wide DuckDB settings, per database |
 | [`ducklake.worker_page_size`](settings.md#ducklakeworker_page_size) | Size of one result page |
 | [`ducklake.worker_arena_pages`](settings.md#ducklakeworker_arena_pages) | Result pages shared by all dispatched queries |
 | [`ducklake.worker_reserved_pages`](settings.md#ducklakeworker_reserved_pages) | Pages reserved for each dispatched query |
@@ -109,6 +110,37 @@ it and always makes progress on them, so a stalled client never blocks the
 others; the pages beyond `max_worker_sessions` times `worker_reserved_pages`
 are a shared overflow. Nested result types and
 rows larger than a page are sent through the message queue instead.
+
+## DuckDB settings
+
+DuckDB statements a user writes with `ducklake.raw_query()` run on a worker
+connection that is kept for the backend, and the rule for settings is:
+settings that are local to a session are set by the backend, engine-wide
+settings are set for the database.
+
+- **Session settings and variables.** `SET`, `RESET` and `SET VARIABLE` apply
+  to the calling backend only and last until it disconnects or calls
+  `ducklake.recycle_ddb()`. The scope is always the session, also for
+  `SET GLOBAL` and for settings whose default scope in DuckDB is global
+  (`default_order`, `preserve_insertion_order`, the `ducklake_*` settings,
+  ...). `TimeZone` and `ducklake_default_table_path` follow the backend's
+  PostgreSQL settings with every statement.
+- **Engine-wide settings.** A setting DuckDB can only set globally (`threads`,
+  `memory_limit`, `disabled_optimizers`, `lock_configuration`, ...), or whose
+  session value the engine would ignore or apply to the whole process
+  (`allocator_background_threads`, `wal_autocheckpoint_entries`, ...), is
+  refused from a backend, as are the checkpoint pragmas. A superuser sets
+  these per database:
+
+  ```sql
+  ALTER DATABASE mydb SET ducklake.worker_duckdb_settings = $$threads = 8; memory_limit = '16GB'$$;
+  SELECT pg_terminate_backend(worker_pid) FROM ducklake.worker_stats();
+  ```
+
+  The worker applies the list when it starts and does not start if DuckDB
+  refuses an entry; see
+  [`ducklake.worker_duckdb_settings`](settings.md#ducklakeworker_duckdb_settings)
+  for the format, validation and `lock_configuration`.
 
 ## Observing dispatch
 
@@ -133,8 +165,8 @@ A query that did not change `total_sessions` ran in-process.
   PostgreSQL tables are not dispatched (see above); a backend that runs one
   creates its own DuckDB instance, and a transaction block cannot run one after
   it wrote in the worker.
-- DuckDB session state set through `ducklake.raw_query()` lives in the
-  backend's instance and does not reach the worker.
+- A backend cannot change engine-wide DuckDB settings (see
+  [DuckDB settings](#duckdb-settings)).
   `ducklake.last_committed_snapshot()` does not report commits made in the
   worker.
 - Planning costs one extra round trip to the worker per plan.

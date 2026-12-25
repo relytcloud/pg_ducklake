@@ -1,3 +1,4 @@
+#include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/maintenance_worker.hpp"
 
@@ -59,9 +60,20 @@ int max_worker_sessions = 8;
 int worker_threads = -1;
 int worker_memory_limit = 0;
 char *worker_temp_directory = strdup("");
+char *worker_duckdb_settings = strdup("");
 int worker_page_size = 1024;
 int worker_arena_pages = 64;
 int worker_reserved_pages = 1;
+
+static bool
+CheckWorkerDuckdbSettingsHook(char **newval, void **, GucSource) {
+	auto problem = CheckWorkerDuckdbSettings(*newval);
+	if (problem.empty()) {
+		return true;
+	}
+	GUC_check_errdetail("%s", problem.c_str());
+	return false;
+}
 
 void
 InitGUCs() {
@@ -215,6 +227,12 @@ InitGUCs() {
 	                           "memory limit (empty = no spilling).",
 	                           "Applied when the worker starts.", &worker_temp_directory, "", PGC_SIGHUP, 0, NULL, NULL,
 	                           NULL);
+
+	DefineCustomStringVariable("ducklake.worker_duckdb_settings",
+	                           "Engine-wide DuckDB settings of the shared worker, as \"name = value; ...\".",
+	                           "Usually set per database with ALTER DATABASE. Applied when the worker starts.",
+	                           &worker_duckdb_settings, "", PGC_SUSET, GUC_SUPERUSER_ONLY,
+	                           CheckWorkerDuckdbSettingsHook, NULL, NULL);
 
 	DefineCustomIntVariable("ducklake.worker_page_size", "Size of one result page of the shared worker's arena.",
 	                        "Result chunks are written into arena pages and read in place by the dispatching "

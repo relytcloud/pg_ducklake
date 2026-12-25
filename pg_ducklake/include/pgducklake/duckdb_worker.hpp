@@ -70,6 +70,9 @@ void ResetWorkerSession();
 // Backend: its own engine ran, so the worker's attach for this backend may hold stale catalog options.
 void InvalidateWorkerCatalog();
 
+// Why `value` cannot be ducklake.worker_duckdb_settings, as far as that shows without an engine; empty if it can.
+std::string CheckWorkerDuckdbSettings(const char *value);
+
 // _PG_init: construct the singleton, register its hooks and install the dispatch gate.
 void InitDuckdbWorker();
 
