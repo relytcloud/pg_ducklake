@@ -1,7 +1,6 @@
 -- DuckDB settings with the shared worker: a backend sets session-scoped ones for
 -- itself, engine-wide ones come from ducklake.worker_duckdb_settings, which is
 -- set per database and applied when the worker starts.
-SET ducklake.use_shared_worker = on;
 CREATE PROCEDURE sws_restart_worker() LANGUAGE plpgsql AS $$
 BEGIN
 	PERFORM pg_terminate_backend(worker_pid) FROM ducklake.worker_stats();
@@ -34,7 +33,6 @@ ALTER DATABASE :"DBNAME" SET ducklake.worker_duckdb_settings =
 	$$threads = 3; disabled_optimizers = 'top_n,late_materialization'; allocator_flush_threshold = '64MiB';$$;
 CALL sws_restart_worker();
 \c -
-SET ducklake.use_shared_worker = on;
 SELECT ducklake.raw_query($$
 	SELECT CASE WHEN current_setting('threads') = 3
 	                 AND current_setting('disabled_optimizers') = 'top_n,late_materialization'
@@ -44,7 +42,6 @@ SELECT ducklake.raw_query($$
 SELECT ducklake.raw_query($$ SET preserve_insertion_order = false $$);
 SELECT ducklake.raw_query($$ SET ducklake_max_retry_count = 3 $$);
 \c -
-SET ducklake.use_shared_worker = on;
 SELECT ducklake.raw_query($$
 	SELECT CASE WHEN current_setting('preserve_insertion_order') AND current_setting('ducklake_max_retry_count') = 10
 	                 AND current_setting('threads') = 3
@@ -56,7 +53,6 @@ ALTER DATABASE :"DBNAME" SET ducklake.worker_duckdb_settings =
 	$$lock_configuration = true; allowed_configs = ['default_order']; threads = 2$$;
 CALL sws_restart_worker();
 \c -
-SET ducklake.use_shared_worker = on;
 SET TimeZone = 'Asia/Tokyo';
 SELECT ducklake.raw_query($$
 	SELECT CASE WHEN current_setting('lock_configuration') AND current_setting('threads') = 2
@@ -76,7 +72,6 @@ DROP TABLE sws_locked;
 ALTER DATABASE :"DBNAME" SET ducklake.worker_duckdb_settings = 'threads = 0';
 CALL sws_restart_worker();
 \c -
-SET ducklake.use_shared_worker = on;
 SELECT ducklake.raw_query($$ SELECT 1 $$);
 -- Extension settings are only known to the worker.
 ALTER DATABASE :"DBNAME" SET ducklake.worker_duckdb_settings = 'ducklake_max_retry_count = 3';
@@ -84,7 +79,6 @@ SELECT ducklake.raw_query($$ SELECT 1 $$);
 
 ALTER DATABASE :"DBNAME" RESET ducklake.worker_duckdb_settings;
 \c -
-SET ducklake.use_shared_worker = on;
 SELECT ducklake.raw_query($$
 	SELECT CASE WHEN NOT current_setting('lock_configuration') AND current_setting('disabled_optimizers') = ''
 	            THEN 'reset' ELSE error('database settings kept') END $$);

@@ -1,5 +1,5 @@
--- Verify DuckLake works after ducklake.recycle_ddb() destroys and
--- recreates the DuckDB instance (GitHub issue #81).
+-- Verify DuckLake works after ducklake.recycle_ddb() discards the backend's
+-- connection and DuckLake attach in the shared worker (GitHub issue #81).
 
 CREATE TABLE t (a int, b text) USING ducklake;
 INSERT INTO t VALUES (1, 'before');
@@ -7,15 +7,13 @@ SELECT * FROM t;
 
 CALL ducklake.recycle_ddb();
 
--- The metadata manager factory is registered in a process-global static
--- map, so it survives the recycle. The catalog must be re-attached.
+-- The next statement attaches the catalog again.
 SELECT * FROM t;
 INSERT INTO t VALUES (2, 'after');
 SELECT * FROM t ORDER BY a;
 
--- A failed catalog attach must not outlive its transaction. Inside a SAVEPOINT
--- the attach on a fresh instance always fails; after the transaction ends, the
--- next statement must create a new instance and attach the catalog again.
+-- The attach runs outside the backend's transaction, so a subtransaction does
+-- not get in its way.
 CALL ducklake.recycle_ddb();
 BEGIN;
 SAVEPOINT s;

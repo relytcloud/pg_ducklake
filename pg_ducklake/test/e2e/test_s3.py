@@ -48,7 +48,7 @@ async def test_parquet_objects_land_in_bucket(s3lake, s3conn, s3):
     assert any(name.endswith(".parquet") for name in objects)
     # rows read back from s3, not from any local cache of the insert
     await s3conn.execute("CALL ducklake.recycle_ddb()")
-    await s3lake.configure_s3(s3conn)  # recycle dropped the secret
+    await s3lake.configure_s3(s3conn)
     rows = await s3conn.fetch("SELECT id, name FROM t ORDER BY id")
     assert [tuple(r) for r in rows] == [(1, "alice"), (2, "bob")]
 
@@ -74,37 +74,25 @@ async def test_metadata_reports_s3_paths(s3lake, s3conn):
     assert out.strip().splitlines()[-1] == "t"
 
 
-async def test_fresh_backend_needs_secret(s3lake, s3conn):
+async def test_secret_is_shared_by_backends(s3lake, s3conn):
     await s3conn.execute("CREATE TABLE t (id int) USING ducklake")
     await s3conn.execute("INSERT INTO t VALUES (1), (2)")
 
-    # A brand-new backend has a brand-new DuckDB instance with no S3
-    # secret: reading s3-backed data must fail rather than silently
-    # succeed off some cache (AWS_* env is scrubbed by the harness).
+    # Secrets live in the database's shared DuckDB worker: a backend that
+    # never created one reads s3-backed data with the secret of another.
     bare = await s3lake.connect(configure=False)
     try:
-        # match the bucket name so an unrelated error cannot satisfy the
-        # test: the failure must come from the s3 data-file access
-        with pytest.raises(asyncpg.PostgresError, match=s3lake.s3.bucket):
-            await bare.fetch("SELECT * FROM t")
-        await s3lake.configure_s3(bare)
         assert await bare.fetchval("SELECT count(*) FROM t") == 2
     finally:
         await bare.close()
 
 
-async def test_recycle_ddb_drops_secret(s3lake, s3conn):
+async def test_recycle_ddb_keeps_secret(s3lake, s3conn):
     await s3conn.execute("CREATE TABLE t (id int) USING ducklake")
     await s3conn.execute("INSERT INTO t VALUES (1)")
-    assert await s3conn.fetchval("SELECT count(*) FROM t") == 1
 
-    # recycle_ddb tears down the per-backend DuckDB instance; plain
-    # (non-persistent) secrets die with it
+    # recycle_ddb replaces the backend's worker connection, not the engine
     await s3conn.execute("CALL ducklake.recycle_ddb()")
-    with pytest.raises(asyncpg.PostgresError, match=s3lake.s3.bucket):
-        await s3conn.fetch("SELECT * FROM t")
-
-    await s3lake.configure_s3(s3conn)
     assert await s3conn.fetchval("SELECT count(*) FROM t") == 1
 
 
@@ -428,7 +416,7 @@ async def test_merge_adjacent_files_on_s3(s3conn):
 
 
 async def test_wrong_creds_fail_at_s3_access(cluster, db, s3, s3_wrong_creds):
-    # create_s3_secret validates shape only (on a throwaway connection); bad
+    # create_s3_secret validates shape only; bad
     # credentials must surface at S3 access time, not at creation.
     lake = Lake(cluster, db, s3)
     conn = await lake.connect(configure=False)

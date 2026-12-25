@@ -6,6 +6,7 @@
  */
 
 #include "pgducklake/duckdb_manager.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/ducklake_fdw.hpp"
 #include "pgducklake/ducklake_secret.hpp"
 #include "pgducklake/guc.hpp"
@@ -199,16 +200,6 @@ GetDucklakeForeignTableName(Oid relid) {
 	                quote_identifier(table_name));
 }
 
-/* Runs where this backend's queries on foreign tables run: its own engine if it may have one, else the shared worker.
- */
-static duckdb::unique_ptr<duckdb::QueryResult>
-FdwQuery(const duckdb::string &query) {
-	if (pgducklake::backend_duckdb) {
-		return pgducklake::DuckDBQueryOrThrow(*pgducklake::DuckDBManager::Get().GetConnection(), query);
-	}
-	return pgducklake::DuckDBQueryOrThrow(query);
-}
-
 /* In the shared worker the attach is visible to every backend of the database. */
 static void
 AttachDucklakeDatabase(ForeignServer *server) {
@@ -218,7 +209,7 @@ AttachDucklakeDatabase(ForeignServer *server) {
 	elog(DEBUG1, "ducklake_fdw: %s", query.c_str());
 
 	try {
-		FdwQuery(query);
+		pgducklake::QueryInWorker(query);
 	} catch (const std::exception &e) {
 		elog(ERROR, "ducklake_fdw: ATTACH failed: %s", pgducklake::DuckDBErrorMessage(e).c_str());
 	}
@@ -334,7 +325,7 @@ DescribeRemoteTable(const duckdb::string &db_alias, const char *schema_name, con
 	                               duckdb::KeywordHelper::WriteOptionallyQuoted(table_name).c_str());
 	duckdb::string error;
 	try {
-		auto result = FdwQuery(select_query);
+		auto result = pgducklake::QueryInWorker(select_query);
 		for (auto &name : result->GetNames()) {
 			names.push_back(name.GetIdentifierName());
 		}
@@ -396,7 +387,7 @@ DucklakeImportForeignSchema(ImportForeignSchemaStmt *stmt, Oid serverOid) {
 	duckdb::string error;
 	bool listed = false;
 	try {
-		auto list_result = FdwQuery(list_query);
+		auto list_result = pgducklake::QueryInWorker(list_query);
 		for (auto &list_row : *list_result) {
 			all_tables.push_back(list_row.GetValue<duckdb::string>(0));
 		}

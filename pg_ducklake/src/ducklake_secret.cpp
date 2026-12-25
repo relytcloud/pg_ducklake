@@ -3,9 +3,9 @@
  *
  * Credentials live in the PostgreSQL catalog as a FOREIGN SERVER (public
  * options, e.g. endpoint/region) plus a USER MAPPING (secret options, hidden
- * from other roles by PG ACLs) on the dedicated "ducklake_secret" FDW. On each
- * DuckDB connection, DuckDBManager drops and re-emits matching DuckDB
- * CREATE SECRET statements. This mirrors pg_duckdb's secret model, kept separate
+ * from other roles by PG ACLs) on the dedicated "ducklake_secret" FDW. Before
+ * a session, the shared worker's DuckDBManager drops and re-emits matching DuckDB
+ * CREATE SECRET statements when they changed. This mirrors pg_duckdb's secret model, kept separate
  * from the unrelated "ducklake_fdw" (which attaches DuckLake databases).
  */
 
@@ -213,67 +213,15 @@ ReadOptions(FunctionCallInfo fcinfo, int start, const std::vector<std::string> &
 }
 
 /*
- * Create the secret on a throwaway connection and roll back, so the main
- * connection's transaction state is untouched. Returns an error string (palloc'd)
- * or nullptr if the secret is valid. Also rejects redact_keys placed on the
- * SERVER instead of the USER MAPPING (they would be world-readable).
+ * Create the secret in the shared worker to validate it. Returns an error
+ * string (palloc'd) or nullptr if the secret is valid. Also rejects
+ * redact_keys placed on the SERVER instead of the USER MAPPING (they would be
+ * world-readable). Outside a transaction block the worker rolls back the
+ * transaction this opens when the statement ends; inside one the secret is
+ * dropped again before the backend's worker transaction commits.
  */
 const char *
 GetQueryError(const char *query, List *server_options) {
-	auto con = pgducklake::DuckDBManager::Get().CreateConnection();
-
-	auto tx_query = duckdb::StringUtil::Format("BEGIN; %s", query);
-	auto res = con->Query(tx_query);
-	if (res->HasError()) {
-		con->Query("ROLLBACK;");
-		return pstrdup(res->GetErrorObject().RawMessage().c_str());
-	}
-
-	auto &secret_manager = duckdb::SecretManager::Get(*con->context);
-	auto transaction = duckdb::CatalogTransaction::GetSystemCatalogTransaction(*con->context);
-	auto secret_entry = secret_manager.GetSecretByName(transaction, "pgducklake_secret_validation");
-	if (!secret_entry) {
-		return "FATAL: Failed to get secret";
-	} else if (!secret_entry->secret) {
-		return "FATAL: No secret attached to the entry";
-	}
-
-	auto kv_secret = dynamic_cast<const duckdb::KeyValueSecret *>(secret_entry->secret.get());
-	if (!kv_secret) {
-		return "FATAL: Secret is not a duckdb::KeyValueSecret";
-	}
-
-	std::vector<std::string> restricted_options_in_server;
-	for (const auto &k : kv_secret->redact_keys) {
-		if (FindOption(server_options, k.c_str()) != nullptr) {
-			restricted_options_in_server.push_back(k.GetIdentifierName());
-		}
-	}
-	if (restricted_options_in_server.empty()) {
-		return nullptr;
-	}
-
-	std::ostringstream oss;
-	oss << (restricted_options_in_server.size() == 1 ? "Option " : "Options ");
-	for (size_t i = 0; i < restricted_options_in_server.size(); ++i) {
-		oss << "'" << restricted_options_in_server[i] << "'";
-		if (i != restricted_options_in_server.size() - 1) {
-			oss << ", ";
-		}
-	}
-	oss << " cannot be used in the SERVER's OPTIONS, please move it to the USER MAPPING";
-
-	con->Query("ROLLBACK;");
-	return pstrdup(oss.str().c_str());
-}
-
-/*
- * The same check in the shared worker. Outside a transaction block the worker
- * rolls back the transaction this opens when the statement ends; inside one
- * the secret is dropped again before the backend's worker transaction commits.
- */
-const char *
-GetQueryErrorInWorker(const char *query, List *server_options) {
 	bool in_block = WorkerTransactionOpen() || IsInTransactionBlock(true);
 	std::vector<std::string> redacted_keys;
 	try {
@@ -388,8 +336,7 @@ ValidateSecret(const char *type, List *server_options, List *mapping_options) {
 		elog(ERROR, "Missing required option: 'type'");
 	}
 	auto query = MakeCreateSecretQuery("validation", type, server_options, mapping_options);
-	auto err = RunsInWorker() ? InvokeCPPFunc(GetQueryErrorInWorker, query, server_options)
-	                          : InvokeCPPFunc(GetQueryError, query, server_options);
+	auto err = InvokeCPPFunc(GetQueryError, query, server_options);
 	if (err != nullptr) {
 		elog(ERROR, "%s", err);
 	}

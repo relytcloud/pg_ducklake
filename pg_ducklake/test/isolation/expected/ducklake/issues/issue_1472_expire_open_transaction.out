@@ -1,6 +1,6 @@
 Parsed test spec with 2 sessions
 
-starting permutation: s1_warm s1_begin s1_count s2_insert3 s2_merge s2_other1 s2_expire s1_delete1 s1_commit s1_rollback s2_insert4 s1_begin s1_count s2_insert5 s2_merge s2_other2 s2_expire s1_delete4 s1_commit s1_rollback s2_rows s1_begin s1_count s2_create s2_insert7 s2_expire s1_create s1_commit s2_created
+starting permutation: s1_warm s1_begin s1_pin s1_count s2_insert3 s2_merge s2_other1 s2_expire s1_delete1 s1_commit s1_rollback s2_insert4 s1_begin s1_pin s1_count s2_insert5 s2_merge s2_other2 s2_expire s1_delete4 s1_commit s1_rollback s2_rows s1_begin s1_pin s1_count s2_create s2_insert7 s2_expire s1_create s1_commit s2_created
 step s1_warm: SELECT count(*) FROM upstream_iso_1472_other;
 count
 -----
@@ -8,6 +8,12 @@ count
 (1 row)
 
 step s1_begin: BEGIN;
+step s1_pin: SELECT count(*) > 0 AS pinned FROM ducklake.snapshots();
+pinned
+------
+t     
+(1 row)
+
 step s1_count: SELECT count(*) FROM upstream_iso_1472_t;
 count
 -----
@@ -37,6 +43,12 @@ Transaction conflict - attempting to delete from table - but another transaction
 step s1_rollback: ROLLBACK;
 step s2_insert4: INSERT INTO upstream_iso_1472_t VALUES (4);
 step s1_begin: BEGIN;
+step s1_pin: SELECT count(*) > 0 AS pinned FROM ducklake.snapshots();
+pinned
+------
+t     
+(1 row)
+
 step s1_count: SELECT count(*) FROM upstream_iso_1472_t;
 count
 -----
@@ -75,6 +87,12 @@ id
 (5 rows)
 
 step s1_begin: BEGIN;
+step s1_pin: SELECT count(*) > 0 AS pinned FROM ducklake.snapshots();
+pinned
+------
+t     
+(1 row)
+
 step s1_count: SELECT count(*) FROM upstream_iso_1472_t;
 count
 -----

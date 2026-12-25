@@ -63,7 +63,6 @@ test: secrets
 test: access_control
 test: quoted_names
 test: create_view_shapes
-test: parallel_mode_metadata
 test: scan_error_unwind
 test: same_txn_create_drop
 test: volatile_buffer

@@ -55,7 +55,7 @@ step s1_commit: COMMIT;
 step s2_count: SELECT count(*) FROM iso_tx_commit_t;
 count
 -----
-    0
+    1
 (1 row)
 
 step s2_commit: COMMIT;

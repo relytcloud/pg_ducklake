@@ -2,10 +2,10 @@ Parsed test spec with 2 sessions
 
 starting permutation: s1_begin s1_pin s1_flush s1_commit s1_count s1_inlined s1_files
 step s1_begin: BEGIN;
-step s1_pin: SELECT count(*) FROM iso_inline_flush_t;
-count
------
-    3
+step s1_pin: SELECT count(*) > 0 AS pinned FROM ducklake.snapshots();
+pinned
+------
+t     
 (1 row)
 
 step s1_flush: SELECT * FROM ducklake.flush_inlined_data('iso_inline_flush_t'::regclass);
@@ -43,10 +43,10 @@ record_count|live
 
 starting permutation: s1_begin s1_pin s2_insert s1_flush s1_commit s1_count s2_count s1_inlined s1_files
 step s1_begin: BEGIN;
-step s1_pin: SELECT count(*) FROM iso_inline_flush_t;
-count
------
-    3
+step s1_pin: SELECT count(*) > 0 AS pinned FROM ducklake.snapshots();
+pinned
+------
+t     
 (1 row)
 
 step s2_insert: INSERT INTO iso_inline_flush_t VALUES (4, 'd');

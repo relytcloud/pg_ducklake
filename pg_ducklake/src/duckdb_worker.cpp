@@ -93,6 +93,9 @@ namespace pgducklake {
 
 namespace {
 
+/* Session setting of the worker's engine: see SessionConnection. */
+constexpr const char *CONNECTION_ID_SETTING = "pgducklake_connection_id";
+
 /*
  * Worker: the rows of a SELECT that the session's backend runs through a
  * cursor, read batch by batch; one batch is held at a time.
@@ -357,7 +360,7 @@ BackendTableScan(duckdb::ClientContext &, duckdb::TableFunctionInput &input, duc
 	state.uncounted -= count;
 }
 
-/* The in-process scan's name: the order pushdown and EXPLAIN treat both alike. */
+/* The name of the kernel's in-process scan: the order pushdown and EXPLAIN treat both alike. */
 constexpr const char *kBackendTableFunction = "pgduckdb_postgres_scan";
 
 /* The deparser names PostgreSQL relations pgduckdb.<schema>.<table>; the worker attaches no such catalog. */
@@ -414,6 +417,8 @@ RegisterBackendRowsFunction(duckdb::DatabaseInstance &db) {
 	duckdb::CreateTableFunctionInfo table_info(table);
 	catalog.CreateTableFunction(transaction, table_info);
 	auto &config = duckdb::DBConfig::GetConfig(db);
+	config.AddExtensionOption(duckdb::Identifier(CONNECTION_ID_SETTING), "Connection that runs the backend's queries",
+	                          duckdb::LogicalType::UBIGINT);
 	config.replacement_scans.emplace_back(BackendTableReplacementScan);
 	duckdb::OptimizerExtension::Register(config, pgddb::PostgresOrderPushdownOptimizer());
 }
@@ -545,12 +550,61 @@ namespace {
 struct BackendCatalog {
 	int pid;
 	std::string generation;
-	// The connection running the backend's current query.
-	duckdb::weak_ptr<duckdb::ClientContext> session;
 };
 
 std::mutex g_backend_catalogs_mutex;
 std::unordered_map<std::string, BackendCatalog> g_backend_catalogs;
+
+/*
+ * Worker: a connection that runs a backend's queries. It carries its id as a
+ * session setting, and DuckLake copies a connection's extension settings to
+ * the connections it opens on its behalf, so those name the connection whose
+ * session their metadata requests go through.
+ */
+struct SessionConnection {
+	duckdb::weak_ptr<duckdb::ClientContext> context;
+	// The attach of the connection's backend.
+	std::string catalog;
+};
+
+std::mutex g_session_connections_mutex;
+std::unordered_map<uint64_t, SessionConnection> g_session_connections;
+uint64_t g_next_connection_id = 0;
+
+/* The id `context` carries: its own if it runs a backend's queries, else the one of the connection it was opened for.
+ */
+uint64_t
+ConnectionId(duckdb::ClientContext &context) {
+	duckdb::Value id;
+	if (!context.TryGetCurrentSetting(duckdb::Identifier(CONNECTION_ID_SETTING), id) || id.IsNull()) {
+		return 0;
+	}
+	return id.GetValue<uint64_t>();
+}
+
+void
+SetConnectionId(duckdb::ClientContext &context, uint64_t id) {
+	duckdb::ExtensionOption option;
+	duckdb::DBConfig::GetConfig(context).TryGetExtensionOption(duckdb::Identifier(CONNECTION_ID_SETTING), option);
+	context.config.user_settings.SetUserSetting(option.setting_index.GetIndex(), duckdb::Value::UBIGINT(id));
+}
+
+/* Session thread: before the connection runs anything of the session. */
+void
+RegisterSessionConnection(duckdb::ClientContext &context, const std::string &catalog) {
+	uint64_t id = ConnectionId(context);
+	std::lock_guard<std::mutex> lock(g_session_connections_mutex);
+	if (id != 0) {
+		g_session_connections[id].catalog = catalog;
+		return;
+	}
+	for (auto entry = g_session_connections.begin(); entry != g_session_connections.end();) {
+		entry = entry->second.context.expired() ? g_session_connections.erase(entry) : std::next(entry);
+	}
+	id = ++g_next_connection_id;
+	g_session_connections[id] = {context.shared_from_this(), catalog};
+	SetConnectionId(context, id);
+}
 
 /* A backend tag is "<catalog>:<pid>:<generation>:<attach options>"; the backend changes the generation to ask
  * for a fresh attach. */
@@ -592,7 +646,6 @@ EnsureBackendCatalog(duckdb::Connection &con, const BackendTag &tag) {
 		std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
 		auto &entry = g_backend_catalogs[tag.catalog];
 		entry.pid = tag.pid;
-		entry.session = con.context;
 		if (entry.generation == tag.generation) {
 			return;
 		}
@@ -601,9 +654,10 @@ EnsureBackendCatalog(duckdb::Connection &con, const BackendTag &tag) {
 	}
 	// Not on the session's connection: its transaction could roll the attach back.
 	duckdb::Connection attach(*con.context->db);
+	SetConnectionId(*attach.context, ConnectionId(*con.context));
 	auto name = duckdb::SQLIdentifier::ToString(tag.catalog);
 	RunOrThrow(attach, "DETACH DATABASE IF EXISTS " + name);
-	// Its own metadata catalog, like the in-process attach: no session touches another attach.
+	// Its own metadata catalog: no session touches another attach.
 	RunOrThrow(attach, "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " + name +
 	                       " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED ", METADATA_CATALOG " + name +
 	                       tag.attach_options + ")");
@@ -638,32 +692,33 @@ DetachDeadBackendCatalogs() {
 } // namespace
 
 duckdb::shared_ptr<duckdb::ClientContext>
-BackendSessionContext(const std::string &catalog) {
-	std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
-	auto entry = g_backend_catalogs.find(catalog);
-	if (entry == g_backend_catalogs.end()) {
+WorkerSessionContext(duckdb::ClientContext &context) {
+	if (pgddb::HasWorkerSession(context)) {
+		return context.shared_from_this();
+	}
+	uint64_t id = ConnectionId(context);
+	std::lock_guard<std::mutex> lock(g_session_connections_mutex);
+	auto entry = g_session_connections.find(id);
+	if (entry == g_session_connections.end()) {
 		return nullptr;
 	}
-	auto context = entry->second.session.lock();
-	return context && pgddb::HasWorkerSession(*context) ? context : nullptr;
+	auto session = entry->second.context.lock();
+	return session && pgddb::HasWorkerSession(*session) ? session : nullptr;
 }
 
 std::string
 SessionCatalogName(duckdb::ClientContext &context) {
-	if (pgddb::InDuckdbWorker()) {
-		std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
-		for (auto &entry : g_backend_catalogs) {
-			if (entry.second.session.lock().get() == &context) {
-				return entry.first;
-			}
-		}
-	}
-	return PGDUCKLAKE_DUCKDB_CATALOG;
+	uint64_t id = ConnectionId(context);
+	std::lock_guard<std::mutex> lock(g_session_connections_mutex);
+	auto entry = g_session_connections.find(id);
+	return entry == g_session_connections.end() ? PGDUCKLAKE_DUCKDB_CATALOG : entry->second.catalog;
 }
 
 void
 DuckLakeWorker::ConfigureSession(duckdb::Connection &con, const pgddb::QueryFrame &frame) {
-	EnsureBackendCatalog(con, ParseBackendTag(frame.backend_tag));
+	auto tag = ParseBackendTag(frame.backend_tag);
+	RegisterSessionConnection(*con.context, tag.catalog);
+	EnsureBackendCatalog(con, tag);
 	// The connection outlives the statement; a table path it was given earlier must not.
 	bool has_table_path = false;
 	for (auto &setting : frame.settings) {
@@ -701,7 +756,8 @@ const char *const ENGINE_READ_SETTINGS[] = {"allocator_background_threads",
                                             "wal_autocheckpoint_entries"};
 
 /* The worker's own SETs, which a locked configuration must still allow. */
-const char *const WORKER_OWN_SETTINGS[] = {"TimeZone", "ducklake_default_table_path", "azure_transport_option_type"};
+const char *const WORKER_OWN_SETTINGS[] = {"TimeZone", "ducklake_default_table_path", "azure_transport_option_type",
+                                           CONNECTION_ID_SETTING};
 
 /* Own settings a user may not change once the configuration is locked. Written while the worker starts. */
 duckdb::identifier_set_t g_locked_own_settings;
@@ -880,6 +936,10 @@ DuckLakeWorker::VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &f
 		if (set.scope == duckdb::SetScope::VARIABLE) {
 			return;
 		}
+		if (duckdb::StringUtil::CIEquals(set.name.GetIdentifierName(), CONNECTION_ID_SETTING)) {
+			throw duckdb::InvalidInputException("DuckDB setting \"%s\" belongs to the shared DuckDB worker",
+			                                    CONNECTION_ID_SETTING);
+		}
 		if (!SettingHasSessionScope(*con.context, set.name)) {
 			throw duckdb::NotImplementedException(
 			    "DuckDB setting \"%s\" is engine-wide: the shared DuckDB worker serves every backend, so a "
@@ -900,9 +960,8 @@ DuckLakeWorker::VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &f
 		auto &name = attaches ? statement.Cast<duckdb::AttachStatement>().info->name
 		                      : statement.Cast<duckdb::DetachStatement>().info->name;
 		if (IsSharedCatalogName(name.GetIdentifierName())) {
-			throw duckdb::NotImplementedException(
-			    "cannot %s database \"%s\": the shared DuckDB worker manages it (ducklake.use_shared_worker = on)",
-			    attaches ? "attach" : "detach", name.GetIdentifierName());
+			throw duckdb::NotImplementedException("cannot %s database \"%s\": the shared DuckDB worker manages it",
+			                                      attaches ? "attach" : "detach", name.GetIdentifierName());
 		}
 		return;
 	}
@@ -923,7 +982,7 @@ DuckLakeWorker::VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &f
 	}
 }
 
-/* Messages name the DuckLake like in-process ones; both names have the same length, so error carets stay put. */
+/* Messages name the DuckLake as backends do; both names have the same length, so error carets stay put. */
 void
 DuckLakeWorker::RewriteText(const pgddb::QueryFrame &frame, std::string &message) {
 	const std::string catalog = ParseBackendTag(frame.backend_tag).catalog;
@@ -968,7 +1027,7 @@ DuckLakeWorker::Get() {
 
 duckdb::DuckDB &
 DuckLakeWorker::Prime() {
-	// GetConnection runs RefreshConnectionState: secrets and the table path.
+	// GetConnection runs RefreshConnectionState, which loads the secrets.
 	auto &manager = DuckDBManager::Get();
 	manager.GetConnection();
 	RegisterBackendRowsFunction(*manager.GetDatabase().instance);
@@ -984,7 +1043,7 @@ RefreshWorkerConnection() {
 	// The worker may have started before its database had a DuckLake.
 	if (!duckdb::DatabaseManager::Get(*manager.GetDatabase().instance).GetDatabase(PGDUCKLAKE_DUCKDB_CATALOG) &&
 	    PgDuckLakeMetadataManager::IsInitialized()) {
-		ducklake_attach_catalog();
+		manager.AttachDuckLake();
 	}
 	DetachDeadBackendCatalogs();
 }
@@ -1074,7 +1133,7 @@ ServeCursor(uint64_t dispatch, uint64_t cursor, const duckdb::string &sql, bool 
 }
 
 /* Backend, inside the dispatching statement: run the worker's metadata SQL over
- * SPI exactly like the in-process path and ship back the result. */
+ * SPI and ship back the result. */
 std::string
 DuckLakeWorker::ServeRequest(uint64_t dispatch, const std::string &request) {
 	if (request.empty()) {
@@ -1129,7 +1188,7 @@ DuckLakeWorker::ServeRequest(uint64_t dispatch, const std::string &request) {
 	return reply;
 }
 
-/* Set by the transaction's first dispatched write; from then on all its DuckDB statements run in the worker. */
+/* Set by the transaction's first dispatched write: the worker holds a DuckDB transaction for it. */
 static bool worker_transaction_open = false;
 
 bool
@@ -1147,34 +1206,23 @@ CheckWorkerTransactionFree() {
 	}
 }
 
-/* Only statements that need nothing from this backend except DuckLake metadata go to the worker. */
-static bool
-ShouldDispatch(const Query *query) {
-	if (!use_shared_worker || pgddb::InDuckdbWorker()) {
-		return false;
-	}
+/* Every DuckDB statement runs in the worker; one it cannot run fails here. */
+static void
+CheckDispatchable(const Query *query) {
 	if (query->hasModifyingCTE) {
-		return false;
+		throw duckdb::NotImplementedException(
+		    "a query on DuckLake tables cannot have a data-modifying statement in WITH");
 	}
-	if (IsInParallelMode() || RecoveryInProgress()) {
-		return false;
+	if (IsInParallelMode()) {
+		throw duckdb::NotImplementedException("a query on DuckLake tables cannot run in parallel mode");
 	}
-	// A transaction this backend's engine has open pins its own DuckLake snapshot.
-	if (DuckDBManager::IsInitialized()) {
-		auto *connection = DuckDBManager::Get().GetConnectionUnsafe();
-		if (connection && connection->context->transaction.HasActiveTransaction()) {
-			return false;
-		}
+	if (RecoveryInProgress()) {
+		throw duckdb::NotImplementedException(
+		    "DuckLake tables cannot be queried during recovery: the shared DuckDB worker starts once recovery ends");
 	}
-	// With an engine of its own the backend scans PostgreSQL tables in place and runs ducklake-only functions.
-	if (backend_duckdb &&
-	    (QueryReferencesDucklakeOnlyFunc(query) || pgddb::ContainsPostgresTable((Node *)query, NULL))) {
-		return false;
-	}
-	return true;
 }
 
-/* This backend's attach in the worker. Same length as the in-process catalog name (see RewriteText). */
+/* This backend's attach in the worker. Same length as PGDUCKLAKE_DUCKDB_CATALOG (see RewriteText). */
 static const char *
 BackendCatalogName() {
 	static char name[sizeof(PGDUCKLAKE_DUCKDB_CATALOG)];
@@ -1194,11 +1242,6 @@ BackendCatalogName() {
 
 static uint64 backend_catalog_generation = 0;
 static bool worker_catalog_stale = false;
-
-void
-InvalidateWorkerCatalog() {
-	worker_catalog_stale = true;
-}
 
 static uint32 worker_connection_epoch = 0;
 
@@ -1229,21 +1272,6 @@ WorkerFrame(std::string sql) {
 		frame.settings.emplace_back("ducklake_default_table_path", duckdb::Value(table_path));
 	}
 	return frame;
-}
-
-static bool
-BackendEngineInTransaction() {
-	if (!DuckDBManager::IsInitialized()) {
-		return false;
-	}
-	auto *connection = DuckDBManager::Get().GetConnectionUnsafe();
-	return connection && connection->context->transaction.HasActiveTransaction();
-}
-
-bool
-RunsInWorker() {
-	return use_shared_worker && (!creating_extension || !backend_duckdb) && !pgddb::InDuckdbWorker() &&
-	       !BackendEngineInTransaction();
 }
 
 duckdb::unique_ptr<duckdb::QueryResult>
@@ -1362,18 +1390,10 @@ DeparseForWorker(const Query *query) {
 	return sql;
 }
 
-/* pgddb_dispatch_hook; nullptr = in-process. */
+/* pgddb_dispatch_hook: every query the planner routes to DuckDB runs in the worker. */
 static duckdb::unique_ptr<pgddb::RemoteResult>
 DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefix, bool describe_only) {
-	if (!ShouldDispatch(query)) {
-		if (worker_transaction_open) {
-			throw duckdb::NotImplementedException(
-			    "this transaction already wrote DuckLake tables in the shared worker, and this statement needs "
-			    "DuckDB in the backend; set ducklake.use_shared_worker = off before the transaction's first "
-			    "DuckLake write");
-		}
-		return nullptr;
-	}
+	CheckDispatchable(query);
 	CheckWorkerTransactionFree();
 	CloseDroppedCursors();
 	bool explains = sql_prefix && sql_prefix[0] != '\0';
@@ -1381,8 +1401,8 @@ DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefi
 	if (writes && IsSubTransaction()) {
 		throw duckdb::NotImplementedException("SAVEPOINT and subtransactions are not supported in DuckDB");
 	}
-	// Like in-process: a ducklake-only function (it may write, even while it is bound) is planned and run
-	// in a transaction that ends with this one.
+	// A ducklake-only function (it may write, even while it is bound) is planned and run in a
+	// transaction that ends with this one.
 	bool forces_transaction = QueryReferencesDucklakeOnlyFunc(query);
 
 	std::string sql = DeparseForWorker(query);
@@ -1392,7 +1412,7 @@ DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefi
 	if (TransactionIdIsValid(GetTopTransactionIdIfAny())) {
 		dispatched_after_write = true;
 	}
-	/* Like in-process: a write outside a transaction block commits with its statement. */
+	/* A write outside a transaction block commits with its statement. */
 	bool begins = !worker_transaction_open && (forces_transaction || (writes && IsInTransactionBlock(true)));
 	worker_transaction_open |= begins;
 
@@ -1430,7 +1450,7 @@ pgducklake_duckdb_worker_main(Datum main_arg) {
 	}
 }
 
-/* ducklake.worker_stats(): one row; the worker columns are NULL while none is registered for this database. */
+/* ducklake.worker_stats(): one row; the columns are NULL while no worker is registered for this database. */
 DECLARE_PG_FUNCTION(ducklake_worker_stats) {
 	ReturnSetInfo *rsinfo = (ReturnSetInfo *)fcinfo->resultinfo;
 	if (!rsinfo || !IsA(rsinfo, ReturnSetInfo) || !(rsinfo->allowedModes & SFRM_Materialize)) {
@@ -1452,10 +1472,9 @@ DECLARE_PG_FUNCTION(ducklake_worker_stats) {
 
 	pgddb::DuckdbWorker::Stats stats = {};
 	bool registered = pgducklake::DuckLakeWorker::Get().GetStats(stats);
-	Datum values[4] = {Int32GetDatum(stats.pid), Int32GetDatum(stats.active_sessions),
-	                   Int64GetDatum((int64)stats.total_sessions),
-	                   BoolGetDatum(pgducklake::DuckDBManager::IsInitialized())};
-	bool nulls[4] = {!registered, !registered, !registered, false};
+	Datum values[3] = {Int32GetDatum(stats.pid), Int32GetDatum(stats.active_sessions),
+	                   Int64GetDatum((int64)stats.total_sessions)};
+	bool nulls[3] = {!registered, !registered, !registered};
 	tuplestore_putvalues(tupstore, rsinfo->setDesc, values, nulls);
 	return (Datum)0;
 }

@@ -58,15 +58,31 @@ CREATE PROCEDURE ducklake.flush_volatile_buffer(tbl regclass)
     AS 'MODULE_PATHNAME', 'ducklake_flush_volatile_buffer'
     LANGUAGE C;
 
--- native SRF: diagnostics for the shared per-database DuckDB worker (see
--- docs/shared_worker.md): the worker's pid, the number of dispatched queries
--- it is serving right now, the number it has served since it started (planning
--- a query and running it count separately), and whether the calling backend
--- has created a DuckDB instance of its own. One row; the first three columns
--- are NULL while no worker is registered for this database.
+-- ============================================================
+-- Shared DuckDB worker
+-- ============================================================
+-- Backends no longer run DuckDB themselves: one background worker per database
+-- hosts the DuckDB engine and runs every DuckDB statement of that database's
+-- backends (see docs/shared_worker.md). pg_ducklake must therefore be listed
+-- in shared_preload_libraries. Two functions of earlier versions keep their
+-- definition and now act on the worker:
+--   ducklake.recycle_ddb() discards the calling backend's connection in the
+--     worker (session-local DuckDB settings, variables, temporary objects) and
+--     its DuckLake attach with the catalog cached there; the next statement
+--     gets fresh ones. Other backends and the engine itself are not affected.
+--   ducklake.raw_query(text) runs the statement on the calling backend's
+--     connection in the worker; statements that would change the engine for
+--     other backends (engine-wide SET, ATTACH or DETACH of the catalogs
+--     backends share, checkpoint PRAGMAs) are refused.
+
+-- native SRF: diagnostics for the shared per-database DuckDB worker: the
+-- worker's pid, the number of dispatched queries it is serving right now, and
+-- the number it has served since it started (planning a query and running it
+-- count separately). One row; the columns are NULL while no worker is
+-- registered for this database.
 -- Diagnostic API: granted to the superuser role only (below).
 CREATE FUNCTION ducklake.worker_stats()
-    RETURNS TABLE (worker_pid int, active_sessions int, total_sessions bigint, backend_has_engine boolean)
+    RETURNS TABLE (worker_pid int, active_sessions int, total_sessions bigint)
     LANGUAGE C VOLATILE PARALLEL RESTRICTED ROWS 1
     AS 'MODULE_PATHNAME', 'ducklake_worker_stats';
 REVOKE ALL ON FUNCTION ducklake.worker_stats() FROM PUBLIC;

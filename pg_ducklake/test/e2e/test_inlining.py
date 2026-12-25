@@ -51,7 +51,7 @@ async def test_insert_delete_inline_file_matrix(inlining_lake, insert_mode, dele
         await set_inlining(conn, INLINE_LIMIT)
         await conn.execute("CALL ducklake.recycle_ddb()")
         if inlining_lake.s3:
-            await inlining_lake.configure_s3(conn)  # recycle dropped the secret
+            await inlining_lake.configure_s3(conn)
         rows2 = await conn.fetch("SELECT id, v FROM t ORDER BY id")
         assert [tuple(r) for r in rows2] == expected
     finally:

@@ -509,14 +509,12 @@ class Lake:
         if inlining is not None:
             await set_inlining(conn, inlining)
             await conn.execute("CALL ducklake.recycle_ddb()")
-            if configure and self.s3:
-                await self.configure_s3(conn)  # recycle dropped the secret
         return conn
 
     async def configure_s3(self, conn):
-        """Configure this backend's DuckDB for the S3 bucket. Secrets are
-        per-DuckDB-instance and non-persistent: rerun on every new PG
-        connection and again after ducklake.recycle_ddb()."""
+        """Configure the database's DuckDB worker for the S3 bucket and this
+        connection's default table path. Secrets are non-persistent and
+        shared by the backends of the database."""
         # httpfs is not bundled into pg_ducklake; INSTALL downloads it on
         # first use (cached in the duckdb extension dir afterwards).
         try:

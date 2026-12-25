@@ -1,8 +1,6 @@
 -- A backend without a DuckDB instance: the shared worker runs its queries and
 -- asks it for the rows of the PostgreSQL tables they read, so those rows are
 -- the ones the backend's user, snapshot and transaction see.
-SET ducklake.use_shared_worker = on;
-SET ducklake.backend_duckdb = off;
 
 CREATE TABLE swp_lake (id int, v text) USING ducklake;
 INSERT INTO swp_lake VALUES (1, 'one'), (2, 'two'), (3, 'three');
@@ -93,12 +91,8 @@ SELECT ducklake.rowid() IS NULL AS buffered, * FROM swp_buffered ORDER BY id;
 ALTER TABLE swp_buffered ADD COLUMN extra int;
 SELECT ducklake.rowid() IS NULL AS buffered, * FROM swp_buffered ORDER BY id;
 
-SELECT backend_has_engine FROM ducklake.worker_stats();
-
 DROP TABLE swp_buffered, swp_sink, swp_secret, swp_part, swp_lake;
 DROP VIEW swp_view;
 DROP TABLE swp_heap;
 DROP OWNED BY swp_user;
 DROP USER swp_user;
-RESET ducklake.backend_duckdb;
-RESET ducklake.use_shared_worker;

@@ -27,6 +27,8 @@ session s1
 # Attach the lake before the transactions under test.
 setup { SELECT count(*) >= 0 AS attached FROM ducklake.snapshots(); }
 step s1_begin    { BEGIN; }
+# A ducklake function opens the transaction in the worker, which pins its DuckLake snapshot.
+step s1_pin      { SELECT count(*) > 0 AS pinned FROM ducklake.snapshots(); }
 step s1_rollback { ROLLBACK; }
 step s1_count    { SELECT count(*) FROM upstream_iso_newer_snapshot; }
 step s1_visible {
@@ -60,4 +62,4 @@ teardown {
   DROP FUNCTION IF EXISTS upstream_iso_newer_snapshot_query(text);
 }
 
-permutation s1_begin s1_visible s2_insert1 s1_visible s2_mark s1_at_time s1_changes_time s1_rollback s1_begin s1_count s2_insert2 s1_visible s1_rollback s1_changes_newer_version s1_visible
+permutation s1_begin s1_visible s2_insert1 s1_visible s2_mark s1_at_time s1_changes_time s1_rollback s1_begin s1_pin s1_count s2_insert2 s1_visible s1_rollback s1_changes_newer_version s1_visible

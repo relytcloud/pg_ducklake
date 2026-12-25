@@ -40,8 +40,6 @@ static const struct config_enum_entry native_writer_test_fault_options[] = {
 
 bool enable_metadata_sync = true;
 
-int threads = -1;
-
 char *superuser_role = strdup("ducklake_superuser");
 char *writer_role = strdup("ducklake_writer");
 char *reader_role = strdup("ducklake_reader");
@@ -54,8 +52,6 @@ bool maintenance_flush_volatile_buffer = true;
 bool maintenance_expire_snapshots = true;
 bool maintenance_cleanup_old_files = false;
 
-bool use_shared_worker = false;
-bool backend_duckdb = true;
 int max_worker_sessions = 8;
 int worker_threads = -1;
 int worker_memory_limit = 0;
@@ -141,12 +137,6 @@ InitGUCs() {
 	                         &native_writer_test_fault, NATIVE_WRITER_TEST_FAULT_OFF, native_writer_test_fault_options,
 	                         PGC_SUSET, GUC_NO_SHOW_ALL | GUC_NOT_IN_SAMPLE, NULL, NULL, NULL);
 
-	DefineCustomIntVariable(
-	    "ducklake.threads", "Maximum number of DuckDB threads per Postgres backend (-1 = DuckDB default, all cores).",
-	    "Takes effect when the DuckDB instance initializes; SET before the first DuckLake query in a "
-	    "session, or call ducklake.recycle_ddb() to re-apply.",
-	    &threads, -1, -1, 1024, PGC_USERSET, 0, NULL, NULL, NULL);
-
 	DefineCustomBoolVariable("ducklake.enable_metadata_sync",
 	                         "Enable reverse metadata sync from DuckDB to PostgreSQL. "
 	                         "When enabled (default), a snapshot trigger detects tables "
@@ -198,16 +188,6 @@ InitGUCs() {
 	DefineCustomBoolVariable("ducklake.maintenance_cleanup_old_files",
 	                         "Clean up unreferenced data files during maintenance.", NULL,
 	                         &maintenance_cleanup_old_files, false, PGC_SIGHUP, 0, NULL, NULL, NULL);
-
-	DefineCustomBoolVariable("ducklake.backend_duckdb",
-	                         "Experimental: off forbids a DuckDB instance in backends; everything goes to the "
-	                         "shared worker or fails.",
-	                         NULL, &backend_duckdb, true, PGC_USERSET, 0, NULL, NULL, NULL);
-
-	DefineCustomBoolVariable("ducklake.use_shared_worker",
-	                         "Plan and run eligible queries and writes in the shared per-database DuckDB worker "
-	                         "instead of this backend's own DuckDB instance.",
-	                         NULL, &use_shared_worker, false, PGC_USERSET, 0, NULL, NULL, NULL);
 
 	DefineCustomIntVariable("ducklake.max_worker_sessions",
 	                        "Maximum number of dispatched queries the shared DuckDB worker serves concurrently.",
