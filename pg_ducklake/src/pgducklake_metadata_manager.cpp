@@ -375,7 +375,8 @@ PgDuckLakeMetadataManager::WorkerSessionContext() {
 	if (context && pgddb::HasWorkerSession(*context)) {
 		return context;
 	}
-	return nullptr;
+	// A connection the engine opened on the session's behalf: its attach names the backend.
+	return BackendSessionContext(transaction.GetCatalog().GetName().GetIdentifierName());
 }
 
 /* In a worker session the dispatching backend runs the SQL, inside its own transaction and snapshot. */
@@ -492,8 +493,6 @@ PgDuckLakeMetadataManager::QueryInlinedDataInWorker(duckdb::ClientContext &sessi
 		return rows;
 	}
 	BackendRows backend_rows(*rows);
-	// Binding on the metadata connection opens its own DuckLake transaction, which needs the backend too.
-	pgddb::WorkerSessionAlias alias(session, *transaction.GetConnection().context);
 	query = duckdb::StringUtil::Replace(query, table_ref, backend_rows.TableExpression());
 	SubstituteTransactionPlaceholders(snapshot, query);
 	return transaction.ExecuteRaw(query);

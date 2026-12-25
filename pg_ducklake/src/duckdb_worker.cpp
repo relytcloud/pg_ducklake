@@ -398,6 +398,8 @@ namespace {
 struct BackendCatalog {
 	int pid;
 	std::string generation;
+	// The connection running the backend's current query.
+	duckdb::weak_ptr<duckdb::ClientContext> session;
 };
 
 std::mutex g_backend_catalogs_mutex;
@@ -441,23 +443,25 @@ void
 EnsureBackendCatalog(duckdb::Connection &con, const BackendTag &tag) {
 	{
 		std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
-		auto entry = g_backend_catalogs.find(tag.catalog);
-		if (entry != g_backend_catalogs.end() && entry->second.generation == tag.generation) {
+		auto &entry = g_backend_catalogs[tag.catalog];
+		entry.pid = tag.pid;
+		entry.session = con.context;
+		if (entry.generation == tag.generation) {
 			return;
 		}
 		// Kept with its pid so a failed attach is still cleaned up.
-		g_backend_catalogs[tag.catalog] = {tag.pid, ""};
+		entry.generation.clear();
 	}
 	// Not on the session's connection: its transaction could roll the attach back.
 	duckdb::Connection attach(*con.context->db);
-	pgddb::WorkerSessionAlias alias(*con.context, *attach.context);
 	auto name = duckdb::SQLIdentifier::ToString(tag.catalog);
 	RunOrThrow(attach, "DETACH DATABASE IF EXISTS " + name);
+	// Its own metadata catalog, like the in-process attach: no session touches another attach.
 	RunOrThrow(attach, "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " + name +
 	                       " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED ", METADATA_CATALOG " + name +
 	                       tag.attach_options + ")");
 	std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
-	g_backend_catalogs[tag.catalog] = {tag.pid, tag.generation};
+	g_backend_catalogs[tag.catalog].generation = tag.generation;
 }
 
 /* Main thread, inside a transaction: drop the attaches of backends that exited. */
@@ -485,6 +489,30 @@ DetachDeadBackendCatalogs() {
 }
 
 } // namespace
+
+duckdb::shared_ptr<duckdb::ClientContext>
+BackendSessionContext(const std::string &catalog) {
+	std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
+	auto entry = g_backend_catalogs.find(catalog);
+	if (entry == g_backend_catalogs.end()) {
+		return nullptr;
+	}
+	auto context = entry->second.session.lock();
+	return context && pgddb::HasWorkerSession(*context) ? context : nullptr;
+}
+
+std::string
+SessionCatalogName(duckdb::ClientContext &context) {
+	if (pgddb::InDuckdbWorker()) {
+		std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
+		for (auto &entry : g_backend_catalogs) {
+			if (entry.second.session.lock().get() == &context) {
+				return entry.first;
+			}
+		}
+	}
+	return PGDUCKLAKE_DUCKDB_CATALOG;
+}
 
 void
 DuckLakeWorker::ConfigureSession(duckdb::Connection &con, const pgddb::QueryFrame &frame) {
@@ -577,8 +605,14 @@ DuckLakeWorker::VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &f
 /* Messages name the DuckLake like in-process ones; both names have the same length, so error carets stay put. */
 void
 DuckLakeWorker::RewriteText(const pgddb::QueryFrame &frame, std::string &message) {
-	message =
-	    duckdb::StringUtil::Replace(message, ParseBackendTag(frame.backend_tag).catalog, PGDUCKLAKE_DUCKDB_CATALOG);
+	const std::string name = PGDUCKLAKE_DUCKDB_CATALOG;
+	auto catalog = ParseBackendTag(frame.backend_tag).catalog;
+	message = duckdb::StringUtil::Replace(message, catalog, name);
+	// The query excerpt of an error may cut the name short.
+	for (size_t length = name.size() - 1; length > 3; length--) {
+		message =
+		    duckdb::StringUtil::Replace(message, catalog.substr(0, length) + "...", name.substr(0, length) + "...");
+	}
 }
 
 BackendRows::BackendRows(duckdb::QueryResult &result) {
@@ -669,6 +703,8 @@ DuckLakeWorker::BeforeSession() {
 
 /* A reply is one shm_mq message, which the worker receives into a single allocation of at most 1 GB. */
 static constexpr size_t MAX_TABLE_REPLY = 512 * 1024 * 1024;
+/* The attach may have cached metadata this transaction wrote; it is replaced when such a transaction aborts. */
+static bool dispatched_after_write = false;
 
 /* Backend, inside the dispatching statement: run the worker's metadata SQL over
  * SPI exactly like the in-process path and ship back the materialized result. */
@@ -707,6 +743,9 @@ DuckLakeWorker::ServeRequest(const std::string &request) {
 		break;
 	default:
 		throw duckdb::IOException("unknown duckdb worker request kind %d", (int)request[0]);
+	}
+	if (TransactionIdIsValid(GetTopTransactionIdIfAny())) {
+		dispatched_after_write = true;
 	}
 	return pgddb::EncodeQueryResult(*result);
 }
@@ -764,9 +803,7 @@ BackendCatalogName() {
 	return name;
 }
 
-/* The attach may have cached metadata this transaction wrote; bumped when such a transaction aborts. */
 static uint64 backend_catalog_generation = 0;
-static bool dispatched_after_write = false;
 static bool worker_catalog_stale = false;
 
 void

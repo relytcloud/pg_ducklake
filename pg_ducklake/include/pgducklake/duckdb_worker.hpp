@@ -40,6 +40,12 @@ private:
 	uint64_t token_;
 };
 
+// Worker: the session running the current query of the backend that `catalog` serves, if any.
+duckdb::shared_ptr<duckdb::ClientContext> BackendSessionContext(const std::string &catalog);
+
+// The DuckLake attach a query on `context` works on: in the worker, the one of the session's backend.
+std::string SessionCatalogName(duckdb::ClientContext &context);
+
 // Backend: the worker holds a DuckDB transaction with this transaction's DuckLake writes.
 bool WorkerTransactionOpen();
 void CommitWorkerTransaction();
