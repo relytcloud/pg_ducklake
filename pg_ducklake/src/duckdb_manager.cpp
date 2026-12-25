@@ -4,6 +4,7 @@
 #include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/functions.hpp"
 #include "pgducklake/guc.hpp"
+#include "pgducklake/pgducklake_metadata_manager.hpp"
 
 #include <cstring>
 #include <filesystem>
@@ -61,11 +62,9 @@ ducklake_attach_catalog(bool migrate) {
 	 * pgducklake catalog itself, since pg_ducklake keeps metadata in PostgreSQL
 	 * rather than a separate DuckDB database, so DuckDB-native queries resolve
 	 * system functions through normal catalog search. */
-	duckdb::string query =
-	    "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " PGDUCKLAKE_DUCKDB_CATALOG
-	    "(METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG;
+	duckdb::string options;
 	if (migrate) {
-		query += ", DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION true";
+		options += ", DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION true";
 	} else if (creating_extension) {
 		/* First-time init: pass DATA_PATH so DuckLake stores it in catalog metadata. */
 		auto data_path = duckdb::StringUtil::Format("%s/pg_ducklake", DataDir);
@@ -75,18 +74,25 @@ ducklake_attach_catalog(bool migrate) {
 			ereport(ERROR, (errcode(ERRCODE_IO_ERROR), errmsg("failed to create DuckLake data directory \"%s\": %s",
 			                                                  data_path.c_str(), e.what())));
 		}
-		query += ", DATA_PATH '" + data_path + "'";
+		options += ", DATA_PATH '" + data_path + "'";
 		/* The base install script creates a 1.0-format lake; the 1.1.0 upgrade script migrates it. */
-		query += ", DUCKLAKE_VERSION '1.0'";
+		options += ", DUCKLAKE_VERSION '1.0'";
 	}
 	/* Subsequent ATTACHes omit DATA_PATH so DuckLake reads it from stored
 	 * metadata, avoiding mismatch if the path was changed (e.g. to an S3 bucket). */
-	query += ")";
+	duckdb::string query = "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " PGDUCKLAKE_DUCKDB_CATALOG
+	                       "(METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED
+	                       ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG +
+	                       options + ")";
 
 	elog(DEBUG1, "Executing query: %s", query.c_str());
 
 	try {
-		pgducklake::DuckDBQueryOrThrow(query);
+		if (pgducklake::RunsInWorker()) {
+			pgducklake::ReattachWorkerCatalog(options);
+		} else {
+			pgducklake::DuckDBQueryOrThrow(query);
+		}
 	} catch (const std::exception &e) {
 		elog(ERROR, "Failed to attach DuckLake catalog: %s", pgducklake::DuckDBErrorMessage(e).c_str());
 	}
@@ -127,7 +133,10 @@ DuckDBManager::OnPostInit(duckdb::ClientContext &context) {
 	// One-shot: an error below must not leave later attaches migrating.
 	bool migrate = migrate_catalog_on_attach;
 	migrate_catalog_on_attach = false;
-	ducklake_attach_catalog(migrate);
+	// The worker can start before its database has a DuckLake; it attaches once there is one.
+	if (!pgddb::InDuckdbWorker() || PgDuckLakeMetadataManager::IsInitialized()) {
+		ducklake_attach_catalog(migrate);
+	}
 	post_init_done_ = true;
 }
 
@@ -265,7 +274,7 @@ DuckDBManager::Get() {
 			}
 			instance_->attach_postgres_catalog = false;
 		} else {
-			if (!backend_duckdb && !creating_extension) {
+			if (!backend_duckdb) {
 				throw duckdb::NotImplementedException(
 				    "this needs DuckDB in the backend (ducklake.backend_duckdb = off)");
 			}
@@ -408,7 +417,8 @@ DuckLakeXactCallback_Cpp(XactEvent event) {
 	}
 	// A rolled-back or failed DuckDB transaction also undoes an ATTACH it ran,
 	// e.g. for the session's first DuckDB use; rebuild the instance on next use.
-	if (aborted && !duckdb::DatabaseManager::Get(*context.db).GetDatabase(PGDUCKLAKE_DUCKDB_CATALOG)) {
+	if (aborted && !pgddb::InDuckdbWorker() &&
+	    !duckdb::DatabaseManager::Get(*context.db).GetDatabase(PGDUCKLAKE_DUCKDB_CATALOG)) {
 		pgducklake::DuckDBManager::Reset();
 	}
 }

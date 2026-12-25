@@ -50,6 +50,9 @@ bool RunsInWorker();
 // `user_sql`: text a user wrote (ducklake.raw_query), kept from changing what backends share.
 duckdb::unique_ptr<duckdb::QueryResult> QueryInWorker(const std::string &sql, bool user_sql = false);
 
+// Backend: attach this backend's DuckLake in the worker again, once with these extra ATTACH options.
+void ReattachWorkerCatalog(const std::string &attach_options);
+
 // Backend: start over with a fresh connection and DuckLake attach in the worker.
 void ResetWorkerSession();
 

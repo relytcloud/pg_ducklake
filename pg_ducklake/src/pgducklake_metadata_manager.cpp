@@ -649,9 +649,19 @@ PgDuckLakeMetadataManager::EnsureSnapshotTrigger() {
 
 bool
 PgDuckLakeMetadataManager::MetadataExists() {
-	// A worker session attaches a backend's catalog: the worker's own attach has checked already.
-	if (WorkerSessionContext()) {
-		return true;
+	// A worker session attaches a backend's catalog, which only that backend may see yet.
+	if (auto context = WorkerSessionContext()) {
+		auto result =
+		    pgddb::DecodeQueryResult(pgddb::WorkerSessionRequest(*context, WorkerRequest(WORKER_REQUEST_QUERY, R"(
+		SELECT 1 FROM pg_catalog.pg_class c
+		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'ducklake' AND c.relkind = 'r' AND starts_with(c.relname, 'ducklake_')
+		LIMIT 1
+		)")));
+		if (result->HasError()) {
+			result->ThrowError();
+		}
+		return result->Fetch() != nullptr;
 	}
 	// Base MetadataExists probes ducklake_metadata, aborting the PG txn when absent; scan pg_class instead.
 	bool initialized = IsInitialized();
@@ -669,6 +679,19 @@ PgDuckLakeMetadataManager::AttachMetadata(const duckdb::string & /*attach_query*
 void
 PgDuckLakeMetadataManager::InitializeDuckLake(bool has_explicit_schema, duckdb::DuckLakeEncryption encryption) {
 	DuckLakeMetadataManager::InitializeDuckLake(has_explicit_schema, encryption);
+	if (auto context = WorkerSessionContext()) {
+		auto result =
+		    pgddb::DecodeQueryResult(pgddb::WorkerSessionRequest(*context, WorkerRequest(WORKER_REQUEST_QUERY, R"(
+		CREATE OR REPLACE TRIGGER ducklake_snapshot_sync_trigger
+		AFTER INSERT ON ducklake.ducklake_snapshot
+		FOR EACH ROW
+		EXECUTE FUNCTION ducklake._snapshot_trigger()
+		)")));
+		if (result->HasError()) {
+			throw duckdb::IOException("EnsureSnapshotTrigger failed: %s", result->GetError());
+		}
+		return;
+	}
 	EnsureSnapshotTrigger();
 }
 

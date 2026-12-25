@@ -4,6 +4,7 @@
 
 #include "pgducklake/constants.hpp"
 #include "pgducklake/duckdb_manager.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/direct_insert/native_inline_writer.hpp"
 #include "pgducklake/direct_insert/native_writer_queue.hpp"
 #include "pgducklake/pgducklake_metadata_manager.hpp"
@@ -101,6 +102,11 @@ DECLARE_PG_FUNCTION(ducklake_initialize) {
 	// re-run and we must re-attach (the catalog was detached during DROP).
 	bool duckdb_already_initialized = pgducklake::DuckDBManager::IsInitialized();
 
+	if (pgducklake::RunsInWorker()) {
+		ducklake_attach_catalog();
+		PG_RETURN_VOID();
+	}
+
 	pgducklake::DuckDBQueryOrThrow("SELECT 1");
 
 	if (duckdb_already_initialized) {
@@ -144,7 +150,9 @@ DECLARE_PG_FUNCTION(ducklake_upgrade_ducklake_1_0_to_1_1) {
 		}
 	} migrate_scope;
 
-	if (pgducklake::DuckDBManager::IsInitialized()) {
+	if (pgducklake::RunsInWorker()) {
+		ducklake_attach_catalog(true);
+	} else if (pgducklake::DuckDBManager::IsInitialized()) {
 		ducklake_detach_catalog();
 		ducklake_attach_catalog(true);
 	} else {

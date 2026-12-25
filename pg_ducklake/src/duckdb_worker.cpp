@@ -38,6 +38,7 @@
 #include <duckdb/function/table_function.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/config.hpp>
+#include <duckdb/main/database_manager.hpp>
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
 #include <duckdb/main/query_result.hpp>
 #include <duckdb/parser/statement/attach_statement.hpp>
@@ -162,20 +163,25 @@ struct BackendCatalog {
 std::mutex g_backend_catalogs_mutex;
 std::unordered_map<std::string, BackendCatalog> g_backend_catalogs;
 
-/* A backend tag is "<catalog>:<pid>:<generation>"; the backend changes the generation to ask for a fresh attach. */
+/* A backend tag is "<catalog>:<pid>:<generation>:<attach options>"; the backend changes the generation to ask
+ * for a fresh attach. */
 struct BackendTag {
 	std::string catalog;
 	int pid;
 	std::string generation;
+	std::string attach_options;
 };
 
 BackendTag
 ParseBackendTag(const std::string &tag) {
-	auto parts = duckdb::StringUtil::Split(tag, ':');
-	if (parts.size() != 3) {
+	auto catalog_end = tag.find(':');
+	auto pid_end = tag.find(':', catalog_end + 1);
+	auto generation_end = tag.find(':', pid_end + 1);
+	if (catalog_end == std::string::npos || pid_end == std::string::npos || generation_end == std::string::npos) {
 		throw duckdb::IOException("malformed duckdb worker backend tag");
 	}
-	return {parts[0], std::stoi(parts[1]), parts[2]};
+	return {tag.substr(0, catalog_end), std::stoi(tag.substr(catalog_end + 1, pid_end - catalog_end - 1)),
+	        tag.substr(pid_end + 1, generation_end - pid_end - 1), tag.substr(generation_end + 1)};
 }
 
 void
@@ -208,8 +214,8 @@ EnsureBackendCatalog(duckdb::Connection &con, const BackendTag &tag) {
 	auto name = duckdb::SQLIdentifier::ToString(tag.catalog);
 	RunOrThrow(attach, "DETACH DATABASE IF EXISTS " + name);
 	RunOrThrow(attach, "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " + name +
-	                       " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED
-	                       ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG ")");
+	                       " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED ", METADATA_CATALOG " + name +
+	                       tag.attach_options + ")");
 	std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
 	g_backend_catalogs[tag.catalog] = {tag.pid, tag.generation};
 }
@@ -371,7 +377,13 @@ DuckLakeWorker::Prime() {
 
 static void
 RefreshWorkerConnection() {
-	DuckDBManager::Get().GetConnection();
+	auto &manager = DuckDBManager::Get();
+	manager.GetConnection();
+	// The worker may have started before its database had a DuckLake.
+	if (!duckdb::DatabaseManager::Get(*manager.GetDatabase().instance).GetDatabase(PGDUCKLAKE_DUCKDB_CATALOG) &&
+	    PgDuckLakeMetadataManager::IsInitialized()) {
+		ducklake_attach_catalog();
+	}
 	DetachDeadBackendCatalogs();
 }
 
@@ -510,6 +522,8 @@ ResetWorkerSession() {
 	worker_catalog_stale = true;
 }
 
+static std::string backend_attach_options;
+
 static pgddb::QueryFrame
 WorkerFrame(std::string sql) {
 	if (worker_catalog_stale) {
@@ -518,9 +532,9 @@ WorkerFrame(std::string sql) {
 	}
 	pgddb::QueryFrame frame;
 	frame.sql = std::move(sql);
-	frame.backend_tag =
-	    duckdb::StringUtil::Format("%s:%d:%lld.%llu", BackendCatalogName(), (int)MyProcPid, (long long)MyStartTimestamp,
-	                               (unsigned long long)backend_catalog_generation);
+	frame.backend_tag = duckdb::StringUtil::Format(
+	    "%s:%d:%lld.%llu:%s", BackendCatalogName(), (int)MyProcPid, (long long)MyStartTimestamp,
+	    (unsigned long long)backend_catalog_generation, backend_attach_options);
 	frame.in_transaction = worker_transaction_open;
 	frame.connection_epoch = worker_connection_epoch;
 	frame.settings.emplace_back("TimeZone", duckdb::Value(pgddb::pg::GetConfigOption("TimeZone")));
@@ -542,7 +556,8 @@ BackendEngineInTransaction() {
 
 bool
 RunsInWorker() {
-	return use_shared_worker && !creating_extension && !pgddb::InDuckdbWorker() && !BackendEngineInTransaction();
+	return use_shared_worker && (!creating_extension || !backend_duckdb) && !pgddb::InDuckdbWorker() &&
+	       !BackendEngineInTransaction();
 }
 
 static bool
@@ -583,6 +598,22 @@ QueryInWorker(const std::string &sql, bool user_sql) {
 	return duckdb::make_uniq<duckdb::QueryResult>(duckdb::StatementType::SELECT_STATEMENT,
 	                                              duckdb::StatementProperties(), std::move(names),
 	                                              std::move(collection), duckdb::ClientProperties());
+}
+
+void
+ReattachWorkerCatalog(const std::string &attach_options) {
+	worker_catalog_stale = true;
+	// The attach is undone with the transaction that made it.
+	dispatched_after_write = true;
+	backend_attach_options = attach_options;
+	try {
+		QueryInWorker("SELECT 1");
+	} catch (...) {
+		backend_attach_options.clear();
+		worker_catalog_stale = true;
+		throw;
+	}
+	backend_attach_options.clear();
 }
 
 /* The worker commits; DuckLake's metadata writes come back and join this transaction. */
