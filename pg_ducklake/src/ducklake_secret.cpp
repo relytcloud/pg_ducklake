@@ -11,6 +11,7 @@
 
 #include "pgducklake/ducklake_secret.hpp"
 #include "pgducklake/duckdb_manager.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 
 #include <sstream>
 #include <string>
@@ -28,6 +29,7 @@ extern "C" {
 #include "postgres.h"
 
 #include "access/reloptions.h"
+#include "access/xact.h"
 #include "catalog/pg_foreign_data_wrapper.h"
 #include "catalog/pg_foreign_server.h"
 #include "catalog/pg_foreign_table.h"
@@ -265,6 +267,49 @@ GetQueryError(const char *query, List *server_options) {
 	return pstrdup(oss.str().c_str());
 }
 
+/*
+ * The same check in the shared worker. Outside a transaction block the worker
+ * rolls back the transaction this opens when the statement ends; inside one
+ * the secret is dropped again before the backend's worker transaction commits.
+ */
+const char *
+GetQueryErrorInWorker(const char *query, List *server_options) {
+	bool in_block = WorkerTransactionOpen() || IsInTransactionBlock(true);
+	std::vector<std::string> redacted_keys;
+	try {
+		auto result = QueryInWorker(duckdb::StringUtil::Format(
+		    "%s%s; SELECT secret_string FROM duckdb_secrets() WHERE name = 'pgducklake_secret_validation'",
+		    in_block ? "" : "BEGIN; ", query));
+		for (auto &row : *result) {
+			for (auto &entry : duckdb::StringUtil::Split(row.GetValue<std::string>(0), ';')) {
+				auto separator = entry.find('=');
+				if (separator != std::string::npos && entry.substr(separator + 1) == "redacted") {
+					redacted_keys.push_back(entry.substr(0, separator));
+				}
+			}
+		}
+		if (in_block) {
+			QueryInWorker("DROP SECRET pgducklake_secret_validation");
+		}
+	} catch (const std::exception &e) {
+		return pstrdup(duckdb::ErrorData(e.what()).RawMessage().c_str());
+	}
+
+	std::ostringstream restricted;
+	int count = 0;
+	for (auto &key : redacted_keys) {
+		if (FindOption(server_options, key.c_str()) != nullptr) {
+			restricted << (count++ ? ", '" : "'") << key << "'";
+		}
+	}
+	if (count == 0) {
+		return nullptr;
+	}
+	auto message = std::string(count == 1 ? "Option " : "Options ") + restricted.str() +
+	               " cannot be used in the SERVER's OPTIONS, please move it to the USER MAPPING";
+	return pstrdup(message.c_str());
+}
+
 // Set by the ProcessUtility hook so the FDW validator (which only receives
 // options) can reach the target server's TYPE / oid.
 const char *CurrentSecretServerType = nullptr;
@@ -343,7 +388,8 @@ ValidateSecret(const char *type, List *server_options, List *mapping_options) {
 		elog(ERROR, "Missing required option: 'type'");
 	}
 	auto query = MakeCreateSecretQuery("validation", type, server_options, mapping_options);
-	auto err = InvokeCPPFunc(GetQueryError, query, server_options);
+	auto err = RunsInWorker() ? InvokeCPPFunc(GetQueryErrorInWorker, query, server_options)
+	                          : InvokeCPPFunc(GetQueryError, query, server_options);
 	if (err != nullptr) {
 		elog(ERROR, "%s", err);
 	}
