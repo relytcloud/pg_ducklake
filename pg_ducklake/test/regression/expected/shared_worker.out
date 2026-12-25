@@ -665,7 +665,6 @@ ROLLBACK;
 BEGIN;
 INSERT INTO sw_w VALUES (33, 'x');
 ALTER TABLE sw_w ADD COLUMN extra int;
-ERROR:  Failed to attach DuckLake catalog: Not implemented Error: this transaction already wrote DuckLake tables in the shared worker and cannot use DuckDB in the backend
 ROLLBACK;
 -- The other way around works: the transaction stays in this backend.
 BEGIN;
