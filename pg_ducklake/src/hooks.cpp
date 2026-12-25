@@ -510,7 +510,7 @@ DucklakePlannerHook(Query *parse, const char *query_string, int cursor_options, 
 	parse = RewriteVariantOperators(parse);
 	parse = RewriteRegclassFunctions(parse);
 
-	if (pgducklake::DuckDBManager::IsInitialized()) {
+	if (pgducklake::DuckDBManager::IsInitialized() || !pgducklake::backend_duckdb) {
 		/* ATTACH databases for any ducklake FDW tables before planning. */
 		pgducklake::RegisterForeignTablesInQuery(parse);
 	}

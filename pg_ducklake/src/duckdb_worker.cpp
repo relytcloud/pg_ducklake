@@ -15,6 +15,7 @@
 #include "pgducklake/direct_insert/direct_insert.hpp"
 #include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/duckdb_worker.hpp"
+#include "pgducklake/ducklake_fdw.hpp"
 #include "pgducklake/functions.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/pgducklake_metadata_manager.hpp"
@@ -443,7 +444,9 @@ ShouldDispatch(const Query *query) {
 	if (backend_duckdb && QueryReferencesDucklakeOnlyFunc(query)) {
 		return false;
 	}
-	return !pgddb::ContainsPostgresTable((Node *)query, NULL);
+	// Without an engine here, the worker also reads the DuckLakes that foreign servers name.
+	pgddb::RelationPredicate in_worker = IsDucklakeForeignTable;
+	return !pgddb::ContainsPostgresTable((Node *)query, backend_duckdb ? nullptr : &in_worker);
 }
 
 /* This backend's attach in the worker. Same length as the in-process catalog name (see RewriteText). */
