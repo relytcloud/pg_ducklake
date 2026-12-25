@@ -34,9 +34,15 @@
 #include <duckdb/common/exception.hpp>
 #include <duckdb/common/string_util.hpp>
 #include <duckdb/common/types/column/column_data_collection.hpp>
+#include <duckdb/function/replacement_scan.hpp>
 #include <duckdb/function/table_function.hpp>
+#include <duckdb/main/config.hpp>
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/parser/expression/constant_expression.hpp>
+#include <duckdb/parser/expression/function_expression.hpp>
+#include <duckdb/parser/keyword_helper.hpp>
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
+#include <duckdb/parser/tableref/table_function_ref.hpp>
 #include <duckdb/main/query_result.hpp>
 #include <duckdb/transaction/transaction_context.hpp>
 
@@ -112,13 +118,100 @@ BackendRowsScan(duckdb::ClientContext &, duckdb::TableFunctionInput &input, duck
 	rows.Scan(input.global_state->Cast<BackendRowsScanState>().scan, output);
 }
 
+/*
+ * A PostgreSQL relation read by a worker session. The dispatching backend runs
+ * the SELECT over SPI, so the rows are those its user, snapshot and
+ * transaction see; the worker holds the projected columns in memory.
+ */
+struct BackendTableBindData : public duckdb::TableFunctionData {
+	std::string relation;
+	duckdb::vector<duckdb::Identifier> names;
+};
+
+struct BackendTableScanState : public duckdb::GlobalTableFunctionState {
+	duckdb::unique_ptr<duckdb::ColumnDataCollection> rows;
+	duckdb::ColumnDataScanState scan;
+};
+
+duckdb::unique_ptr<duckdb::QueryResult>
+QueryBackendTable(duckdb::ClientContext &context, const std::string &sql) {
+	auto result = pgddb::DecodeQueryResult(
+	    pgddb::WorkerSessionRequest(context, std::string(1, WORKER_REQUEST_TABLE) + sql));
+	if (result->HasError()) {
+		result->ThrowError();
+	}
+	return result;
+}
+
+duckdb::unique_ptr<duckdb::FunctionData>
+BackendTableBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput &input,
+                 duckdb::vector<duckdb::LogicalType> &return_types, duckdb::vector<duckdb::Identifier> &names) {
+	auto bind_data = duckdb::make_uniq<BackendTableBindData>();
+	bind_data->relation = duckdb::KeywordHelper::WriteQuoted(input.inputs[0].GetValue<std::string>(), '"') + "." +
+	                      duckdb::KeywordHelper::WriteQuoted(input.inputs[1].GetValue<std::string>(), '"');
+	auto result = QueryBackendTable(context, "SELECT * FROM " + bind_data->relation + " LIMIT 0");
+	return_types = result->GetTypes();
+	names = result->GetNames();
+	bind_data->names = names;
+	return std::move(bind_data);
+}
+
+duckdb::unique_ptr<duckdb::GlobalTableFunctionState>
+BackendTableInit(duckdb::ClientContext &context, duckdb::TableFunctionInitInput &input) {
+	auto &bind_data = input.bind_data->Cast<BackendTableBindData>();
+	std::string columns;
+	for (auto column_id : input.column_ids) {
+		if (!columns.empty()) {
+			columns += ", ";
+		}
+		// count(*) asks for the row id only.
+		columns += column_id < bind_data.names.size()
+		               ? duckdb::KeywordHelper::WriteQuoted(bind_data.names[column_id].GetIdentifierName(), '"')
+		               : std::string("0::bigint");
+	}
+	auto state = duckdb::make_uniq<BackendTableScanState>();
+	state->rows = QueryBackendTable(context, "SELECT " + columns + " FROM " + bind_data.relation)->TakeCollection();
+	state->rows->InitializeScan(state->scan);
+	return std::move(state);
+}
+
+void
+BackendTableScan(duckdb::ClientContext &, duckdb::TableFunctionInput &input, duckdb::DataChunk &output) {
+	auto &state = input.global_state->Cast<BackendTableScanState>();
+	state.rows->Scan(state.scan, output);
+}
+
+/* The deparser names PostgreSQL relations pgduckdb.<schema>.<table>; the worker attaches no such catalog. */
+duckdb::unique_ptr<duckdb::TableRef>
+BackendTableReplacementScan(duckdb::ClientContext &context, duckdb::ReplacementScanInput &input,
+                            duckdb::optional_ptr<duckdb::ReplacementScanData>) {
+	if (input.catalog_name != "pgduckdb" || !pgddb::HasWorkerSession(context)) {
+		return nullptr;
+	}
+	duckdb::vector<duckdb::unique_ptr<duckdb::ParsedExpression>> arguments;
+	arguments.push_back(duckdb::ConstantExpression::String(input.schema_name));
+	arguments.push_back(duckdb::ConstantExpression::String(input.table_name));
+	auto table = duckdb::make_uniq<duckdb::TableFunctionRef>();
+	table->function = duckdb::make_uniq<duckdb::FunctionExpression>("pgducklake_backend_table", std::move(arguments));
+	return std::move(table);
+}
+
 void
 RegisterBackendRowsFunction(duckdb::DatabaseInstance &db) {
+	auto &catalog = duckdb::Catalog::GetSystemCatalog(db);
+	auto transaction = duckdb::CatalogTransaction::GetSystemTransaction(db);
+
 	duckdb::TableFunction function("pgducklake_backend_rows", {duckdb::LogicalType::UBIGINT}, BackendRowsScan,
 	                               BackendRowsBind, BackendRowsInit);
 	duckdb::CreateTableFunctionInfo info(function);
-	duckdb::Catalog::GetSystemCatalog(db).CreateTableFunction(duckdb::CatalogTransaction::GetSystemTransaction(db),
-	                                                          info);
+	catalog.CreateTableFunction(transaction, info);
+
+	duckdb::TableFunction table("pgducklake_backend_table", {duckdb::LogicalType::VARCHAR, duckdb::LogicalType::VARCHAR},
+	                            BackendTableScan, BackendTableBind, BackendTableInit);
+	table.projection_pushdown = true;
+	duckdb::CreateTableFunctionInfo table_info(table);
+	catalog.CreateTableFunction(transaction, table_info);
+	duckdb::DBConfig::GetConfig(db).replacement_scans.emplace_back(BackendTableReplacementScan);
 }
 
 } // namespace
@@ -318,6 +411,9 @@ DuckLakeWorker::ServeRequest(const std::string &request) {
 	case WORKER_REQUEST_QUERY:
 		result = ExecuteMetadataQueryLocally(sql);
 		break;
+	case WORKER_REQUEST_TABLE:
+		result = ExecuteTableQueryLocally(sql);
+		break;
 	case WORKER_REQUEST_COMMIT:
 		try {
 			result = ExecuteMetadataCommitLocally(sql);
@@ -358,11 +454,11 @@ ShouldDispatch(const Query *query) {
 			return false;
 		}
 	}
-	// Heap, temp and ducklake FDW tables and ducklake-only functions need this backend's engine.
-	if (backend_duckdb && QueryReferencesDucklakeOnlyFunc(query)) {
+	// With an engine of its own the backend scans PostgreSQL tables in place and runs ducklake-only functions.
+	if (backend_duckdb && (QueryReferencesDucklakeOnlyFunc(query) || pgddb::ContainsPostgresTable((Node *)query, NULL))) {
 		return false;
 	}
-	return !pgddb::ContainsPostgresTable((Node *)query, NULL);
+	return true;
 }
 
 /* This backend's attach in the worker. Same length as the in-process catalog name (see RewriteText). */
