@@ -9,7 +9,7 @@ step s1_delete { DELETE FROM upstream_iso_del_visibility WHERE a < 5; }
 step s1_read { SELECT count(*), sum(a) FROM upstream_iso_del_visibility; }
 
 session s2
-step s2_begin { BEGIN; }
+step s2_begin { BEGIN ISOLATION LEVEL REPEATABLE READ; }
 step s2_read { SELECT count(*), sum(a) FROM upstream_iso_del_visibility; }
 step s2_commit { COMMIT; }
 step s2_delete { DELETE FROM upstream_iso_del_visibility WHERE a >= 5 AND a < 10; }

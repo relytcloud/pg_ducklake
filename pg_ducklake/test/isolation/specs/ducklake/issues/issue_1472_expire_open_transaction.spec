@@ -10,6 +10,8 @@ session s1
 # The session attaches the catalog before its first explicit transaction.
 step s1_warm     { SELECT count(*) FROM upstream_iso_1472_other; }
 step s1_begin    { BEGIN; }
+# A ducklake function opens the transaction in the worker, which pins its DuckLake snapshot.
+step s1_pin      { SELECT count(*) > 0 AS pinned FROM ducklake.snapshots(); }
 step s1_count    { SELECT count(*) FROM upstream_iso_1472_t; }
 step s1_delete1  { DELETE FROM upstream_iso_1472_t WHERE id = 1; }
 step s1_delete4  { DELETE FROM upstream_iso_1472_t WHERE id = 4; }
@@ -37,4 +39,4 @@ teardown {
   DROP TABLE IF EXISTS upstream_iso_1472_t, upstream_iso_1472_other, upstream_iso_1472_created, upstream_iso_1472_y;
 }
 
-permutation s1_warm s1_begin s1_count s2_insert3 s2_merge s2_other1 s2_expire s1_delete1 s1_commit s1_rollback s2_insert4 s1_begin s1_count s2_insert5 s2_merge s2_other2 s2_expire s1_delete4 s1_commit s1_rollback s2_rows s1_begin s1_count s2_create s2_insert7 s2_expire s1_create s1_commit s2_created
+permutation s1_warm s1_begin s1_pin s1_count s2_insert3 s2_merge s2_other1 s2_expire s1_delete1 s1_commit s1_rollback s2_insert4 s1_begin s1_pin s1_count s2_insert5 s2_merge s2_other2 s2_expire s1_delete4 s1_commit s1_rollback s2_rows s1_begin s1_pin s1_count s2_create s2_insert7 s2_expire s1_create s1_commit s2_created
