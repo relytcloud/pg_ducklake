@@ -4,9 +4,11 @@
 // One background worker per database hosts one DuckDB instance and prepares
 // and executes the queries that backends dispatch to it, one session thread
 // per query, so a backend that only dispatches never creates a DuckDB instance
-// of its own: the planner asks the worker for the result schema, the CustomScan
-// node for the rows. Only the
-// worker's main thread touches PostgreSQL (registry, dsm, shm_mq, latch);
+// of its own. A backend's queries run on one connection the worker keeps for
+// it, so session-local DuckDB state (SET, variables, temporary objects) stays
+// with that backend; a query dispatched while the backend still reads another
+// result gets a connection of its own without that state. In short: the planner asks the worker for the result schema,
+// the CustomScan node for the rows. Only the worker's main thread touches PostgreSQL (registry, dsm, shm_mq, latch);
 // session threads and DuckDB scheduler threads reach it through in-process
 // queues, and anything the query needs from PostgreSQL (for pg_ducklake: the
 // DuckLake metadata SQL) is an RPC back to the dispatching backend, executed
@@ -95,6 +97,10 @@ protected:
 	}
 	// Worker session thread: apply the shipped settings to the session's connection.
 	virtual void ConfigureSession(duckdb::Connection &con, const QueryFrame &frame);
+	// Worker session thread: each statement of the frame before it runs; may change it or throw to refuse it.
+	virtual void
+	VetStatement(duckdb::Connection &, const QueryFrame &, duckdb::SQLStatement &) {
+	}
 	// Worker session thread: an error message, or result text of a frame with rewrite_output, before it is sent.
 	virtual void
 	RewriteText(const QueryFrame &, std::string &) {

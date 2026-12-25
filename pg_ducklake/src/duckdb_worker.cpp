@@ -36,8 +36,13 @@
 #include <duckdb/common/types/column/column_data_collection.hpp>
 #include <duckdb/function/table_function.hpp>
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/main/config.hpp>
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
 #include <duckdb/main/query_result.hpp>
+#include <duckdb/parser/statement/attach_statement.hpp>
+#include <duckdb/parser/statement/detach_statement.hpp>
+#include <duckdb/parser/statement/prepare_statement.hpp>
+#include <duckdb/parser/statement/set_statement.hpp>
 #include <duckdb/transaction/transaction_context.hpp>
 
 extern "C" {
@@ -215,7 +220,83 @@ DetachDeadBackendCatalogs() {
 void
 DuckLakeWorker::ConfigureSession(duckdb::Connection &con, const pgddb::QueryFrame &frame) {
 	EnsureBackendCatalog(con, ParseBackendTag(frame.backend_tag));
+	// The connection outlives the statement; a table path it was given earlier must not.
+	RunOrThrow(con, "RESET SESSION ducklake_default_table_path");
 	pgddb::DuckdbWorker::ConfigureSession(con, frame);
+}
+
+namespace {
+
+bool
+IsSharedCatalogName(const std::string &name) {
+	auto lower = duckdb::StringUtil::Lower(name);
+	return lower == PGDUCKLAKE_DUCKDB_CATALOG || lower == "pgduckdb" || lower == "system" || lower == "temp" ||
+	       (lower.size() == strlen(PGDUCKLAKE_DUCKDB_CATALOG) && duckdb::StringUtil::StartsWith(lower, "pgdl"));
+}
+
+bool
+SettingHasSessionScope(duckdb::ClientContext &context, const duckdb::Identifier &name) {
+	auto option = duckdb::DBConfig::GetOptionByName(name);
+	if (option) {
+		if (option->default_value) {
+			return option->scope != duckdb::SettingScopeTarget::GLOBAL_ONLY;
+		}
+		return option->set_local != nullptr;
+	}
+	duckdb::ExtensionOption extension_option;
+	if (duckdb::DBConfig::GetConfig(context).TryGetExtensionOption(name, extension_option)) {
+		return extension_option.supports_session;
+	}
+	// Unknown here: DuckDB resolves it (or fails) at the session scope forced below.
+	return true;
+}
+
+} // namespace
+
+/*
+ * The engine is shared, so a statement a user wrote may only change the state
+ * of its backend's connection: SET and RESET are forced to the session scope
+ * and refused for settings that have none, and the catalogs backends rely on
+ * cannot be attached or detached.
+ */
+void
+DuckLakeWorker::VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &frame, duckdb::SQLStatement &statement) {
+	if (!frame.user_sql) {
+		return;
+	}
+	switch (statement.type) {
+	case duckdb::StatementType::SET_STATEMENT: {
+		auto &set = statement.Cast<duckdb::SetStatement>();
+		if (set.scope == duckdb::SetScope::VARIABLE) {
+			return;
+		}
+		if (!SettingHasSessionScope(*con.context, set.name)) {
+			throw duckdb::NotImplementedException(
+			    "DuckDB setting \"%s\" has no session scope: in the shared DuckDB worker it would change the "
+			    "queries of every backend, so it cannot be changed with ducklake.use_shared_worker = on",
+			    set.name.GetIdentifierName());
+		}
+		set.scope = duckdb::SetScope::SESSION;
+		return;
+	}
+	case duckdb::StatementType::ATTACH_STATEMENT:
+	case duckdb::StatementType::DETACH_STATEMENT: {
+		bool attaches = statement.type == duckdb::StatementType::ATTACH_STATEMENT;
+		auto &name = attaches ? statement.Cast<duckdb::AttachStatement>().info->name
+		                      : statement.Cast<duckdb::DetachStatement>().info->name;
+		if (IsSharedCatalogName(name.GetIdentifierName())) {
+			throw duckdb::NotImplementedException(
+			    "cannot %s database \"%s\": the shared DuckDB worker manages it (ducklake.use_shared_worker = on)",
+			    attaches ? "attach" : "detach", name.GetIdentifierName());
+		}
+		return;
+	}
+	case duckdb::StatementType::PREPARE_STATEMENT:
+		VetStatement(con, frame, *statement.Cast<duckdb::PrepareStatement>().statement);
+		return;
+	default:
+		return;
+	}
 }
 
 /* Messages name the DuckLake like in-process ones; both names have the same length, so error carets stay put. */
@@ -393,6 +474,14 @@ InvalidateWorkerCatalog() {
 	worker_catalog_stale = true;
 }
 
+static uint32 worker_connection_epoch = 0;
+
+void
+ResetWorkerSession() {
+	worker_connection_epoch++;
+	worker_catalog_stale = true;
+}
+
 static pgddb::QueryFrame
 WorkerFrame(std::string sql) {
 	if (worker_catalog_stale) {
@@ -405,6 +494,7 @@ WorkerFrame(std::string sql) {
 	    duckdb::StringUtil::Format("%s:%d:%lld.%llu", BackendCatalogName(), (int)MyProcPid, (long long)MyStartTimestamp,
 	                               (unsigned long long)backend_catalog_generation);
 	frame.in_transaction = worker_transaction_open;
+	frame.connection_epoch = worker_connection_epoch;
 	frame.settings.emplace_back("TimeZone", duckdb::Value(pgddb::pg::GetConfigOption("TimeZone")));
 	auto table_path = DuckDBManager::DesiredTablePath();
 	if (!table_path.empty()) {
@@ -433,7 +523,7 @@ IsIdentifierChar(char c) {
 }
 
 duckdb::unique_ptr<duckdb::QueryResult>
-QueryInWorker(const std::string &sql) {
+QueryInWorker(const std::string &sql, bool user_sql) {
 	const std::string name = PGDUCKLAKE_DUCKDB_CATALOG;
 	std::string text;
 	for (size_t i = 0; i < sql.size();) {
@@ -449,6 +539,7 @@ QueryInWorker(const std::string &sql) {
 	worker_transaction_open |= begins;
 	pgddb::QueryFrame frame = WorkerFrame(std::move(text));
 	frame.begins_transaction = begins;
+	frame.user_sql = user_sql;
 
 	auto remote = DuckLakeWorker::Get().Dispatch(std::move(frame));
 	auto &schema = remote->Schema();

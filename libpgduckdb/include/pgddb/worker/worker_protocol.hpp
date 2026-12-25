@@ -44,6 +44,11 @@ struct QueryFrame {
 	// it, and the worker rolls it back once the backend's transaction is gone.
 	bool in_transaction = false;
 	bool begins_transaction = false;
+	// The text was written by a user: every statement goes through DuckdbWorker::VetStatement.
+	bool user_sql = false;
+	// The worker keeps one connection per backend, with its session-local
+	// settings, variables and temporary objects; a new epoch asks for a fresh one.
+	uint32_t connection_epoch = 0;
 	// Filled in by Dispatch: identify the backend's transaction.
 	int64_t backend_start = 0;
 	uint32_t local_transaction_id = 0;

@@ -15,6 +15,8 @@ protected:
 	duckdb::DuckDB &Prime() override;
 	void BeforeSession() override;
 	void ConfigureSession(duckdb::Connection &con, const pgddb::QueryFrame &frame) override;
+	void VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &frame,
+	                  duckdb::SQLStatement &statement) override;
 	void RewriteText(const pgddb::QueryFrame &frame, std::string &message) override;
 	std::string ServeRequest(const std::string &request) override;
 
@@ -45,7 +47,11 @@ void CommitWorkerTransaction();
 // Backend: a DuckDB statement issued by the extension itself (DDL, CALL) goes to the worker.
 bool RunsInWorker();
 // `sql` names the DuckLake as PGDUCKLAKE_DUCKDB_CATALOG; the result is materialized.
-duckdb::unique_ptr<duckdb::QueryResult> QueryInWorker(const std::string &sql);
+// `user_sql`: text a user wrote (ducklake.raw_query), kept from changing what backends share.
+duckdb::unique_ptr<duckdb::QueryResult> QueryInWorker(const std::string &sql, bool user_sql = false);
+
+// Backend: start over with a fresh connection and DuckLake attach in the worker.
+void ResetWorkerSession();
 
 // Backend: its own engine ran, so the worker's attach for this backend may hold stale catalog options.
 void InvalidateWorkerCatalog();

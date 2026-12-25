@@ -48,6 +48,7 @@ extern "C" {
 #include "utils/guc.h"
 #include "utils/memutils.h"
 #include "utils/snapmgr.h"
+#include "utils/timestamp.h"
 #if PG_VERSION_NUM >= 180000
 #include "storage/waiteventset.h"
 #endif
@@ -74,6 +75,10 @@ struct WorkerInternals {
 	static void
 	ConfigureSession(DuckdbWorker &w, duckdb::Connection &con, const QueryFrame &frame) {
 		w.ConfigureSession(con, frame);
+	}
+	static void
+	VetStatement(DuckdbWorker &w, duckdb::Connection &con, const QueryFrame &frame, duckdb::SQLStatement &statement) {
+		w.VetStatement(con, frame, statement);
 	}
 	static void
 	RewriteText(DuckdbWorker &w, const QueryFrame &frame, std::string &message) {
@@ -726,6 +731,7 @@ struct WorkerSession {
 	int backend_pid = 0;
 	duckdb::shared_ptr<duckdb::Connection> con; // guarded by g_transactions_mu once started
 	bool in_transaction = false;                // con is the backend transaction's; same guard
+	bool on_backend_connection = false;         // con is the backend's kept connection; same guard
 	QueryFrame frame;
 	std::thread thread;
 	bool started = false;  // main thread only
@@ -774,10 +780,19 @@ struct BackendTransaction {
 	WorkerSession *runner = nullptr; // the session whose query the connection runs
 };
 
+// The connection kept for a backend: it carries the backend's session-local state.
+struct BackendConnection {
+	int64_t backend_start;
+	uint32_t epoch;
+	duckdb::shared_ptr<duckdb::Connection> con;
+	WorkerSession *runner = nullptr; // the session whose query the connection runs
+};
+
 std::vector<std::unique_ptr<WorkerSession>> g_sessions;
 std::mutex g_transactions_mu;
 std::condition_variable g_transactions_cv;
-std::unordered_map<int, BackendTransaction> g_transactions; // by backend pid
+std::unordered_map<int, BackendTransaction> g_transactions;       // by backend pid
+std::unordered_map<int, BackendConnection> g_backend_connections; // by backend pid; guarded by g_transactions_mu
 std::mutex g_ctx_mutex;
 // The last entry answers: sessions of one transaction share a connection.
 std::unordered_map<duckdb::ClientContext *, std::vector<WorkerSession *>> g_ctx_sessions;
@@ -810,33 +825,51 @@ RollbackTransaction(BackendTransaction &transaction) {
 }
 
 // Session thread: picks the session's connection. A transaction of the same
-// backend that the frame does not continue has ended without a commit.
+// backend that the frame does not continue has ended without a commit. Outside
+// a transaction the backend's kept connection serves, unless it still streams
+// another result to the same backend (a nested dispatch).
 void
 AcquireConnection(WorkerSession &s) {
 	auto &frame = s.frame;
 	std::unique_lock<std::mutex> lock(g_transactions_mu);
 	for (;;) {
 		auto it = g_transactions.find(s.backend_pid);
-		if (it == g_transactions.end()) {
-			break;
-		}
-		auto &transaction = it->second;
-		if (frame.in_transaction && !frame.begins_transaction && transaction.backend_start == frame.backend_start &&
-		    transaction.local_transaction_id == frame.local_transaction_id) {
-			transaction.users++;
-			s.con = transaction.con;
-			s.in_transaction = true;
-			return;
-		}
-		if (transaction.users == 0) {
-			RollbackTransaction(transaction);
-			g_transactions.erase(it);
-			break;
+		if (it != g_transactions.end()) {
+			auto &transaction = it->second;
+			if (frame.in_transaction && !frame.begins_transaction && transaction.backend_start == frame.backend_start &&
+			    transaction.local_transaction_id == frame.local_transaction_id) {
+				transaction.users++;
+				s.con = transaction.con;
+				s.in_transaction = true;
+				return;
+			}
+			if (transaction.users == 0) {
+				RollbackTransaction(transaction);
+				g_transactions.erase(it);
+				continue;
+			}
+		} else {
+			auto kept = g_backend_connections.find(s.backend_pid);
+			// A cancelled runner is about to let go of the connection.
+			if (kept == g_backend_connections.end() || !kept->second.runner || !kept->second.runner->cancelled) {
+				break;
+			}
 		}
 		g_transactions_cv.wait(lock);
 		if (s.cancelled) {
 			throw duckdb::InterruptException();
 		}
+	}
+	auto &kept = g_backend_connections[s.backend_pid];
+	if (!kept.runner) {
+		if (!kept.con || kept.backend_start != frame.backend_start || kept.epoch != frame.connection_epoch) {
+			kept.backend_start = frame.backend_start;
+			kept.epoch = frame.connection_epoch;
+			kept.con = s.con;
+		}
+		kept.runner = &s;
+		s.con = kept.con;
+		s.on_backend_connection = true;
 	}
 	if (!frame.in_transaction) {
 		return;
@@ -852,7 +885,20 @@ AcquireConnection(WorkerSession &s) {
 // Session thread: a transaction that is no longer open (committed) goes away with its last session.
 void
 ReleaseConnection(WorkerSession &s) {
+	// A transaction the statement itself opened does not outlive it.
+	if (s.con && !s.in_transaction && s.con->context->transaction.HasActiveTransaction()) {
+		try {
+			s.con->Rollback();
+		} catch (std::exception &) {
+		}
+	}
 	std::lock_guard<std::mutex> lock(g_transactions_mu);
+	if (s.on_backend_connection) {
+		auto kept = g_backend_connections.find(s.backend_pid);
+		if (kept != g_backend_connections.end() && kept->second.runner == &s) {
+			kept->second.runner = nullptr;
+		}
+	}
 	if (s.in_transaction) {
 		auto it = g_transactions.find(s.backend_pid);
 		auto &transaction = it->second;
@@ -866,10 +912,23 @@ ReleaseConnection(WorkerSession &s) {
 	g_transactions_cv.notify_all();
 }
 
-// Main thread: roll back the transactions whose backend transaction is gone.
+// Main thread: roll back the transactions whose backend transaction is gone
+// and drop the connections of backends that exited.
 void
 RollbackEndedTransactions() {
 	std::lock_guard<std::mutex> lock(g_transactions_mu);
+	static TimestampTz last_sweep = 0;
+	TimestampTz now = GetCurrentTimestamp();
+	if (TimestampDifferenceExceeds(last_sweep, now, 1000)) {
+		last_sweep = now;
+		for (auto it = g_backend_connections.begin(); it != g_backend_connections.end();) {
+			if (it->second.runner || BackendPidGetProc(it->first)) {
+				++it;
+			} else {
+				it = g_backend_connections.erase(it);
+			}
+		}
+	}
 	for (auto it = g_transactions.begin(); it != g_transactions.end();) {
 		auto &transaction = it->second;
 		PGPROC *proc = transaction.users == 0 ? BackendPidGetProc(it->first) : nullptr;
@@ -1010,7 +1069,9 @@ RewriteChunkText(WorkerSession &s, duckdb::DataChunk &chunk) {
 	}
 }
 
-void
+// Returns the frames that end the session; the caller sends them once the
+// connection is released, so the backend's next query finds it free.
+std::vector<std::string>
 RunSessionQuery(WorkerSession &s) {
 	auto &con = *s.con;
 	WorkerInternals::ConfigureSession(*g_worker, con, s.frame);
@@ -1021,6 +1082,9 @@ RunSessionQuery(WorkerSession &s) {
 
 	// Of several statements, the last one produces the session's result.
 	auto statements = con.ExtractStatements(s.frame.sql);
+	for (auto &statement : statements) {
+		WorkerInternals::VetStatement(*g_worker, con, s.frame, *statement);
+	}
 	for (idx_t i = 0; i + 1 < statements.size(); i++) {
 		auto result = con.Query(std::move(statements[i]));
 		if (result->HasError()) {
@@ -1037,11 +1101,10 @@ RunSessionQuery(WorkerSession &s) {
 	for (auto &name : prepared->GetNames()) {
 		schema.names.push_back(name.GetIdentifierName());
 	}
-	PushFrame(s, EncodeSchemaFrame(schema));
 	if (s.frame.describe_only) {
-		PushFrame(s, EncodeDoneFrame());
-		return;
+		return {EncodeSchemaFrame(schema), EncodeDoneFrame()};
 	}
+	PushFrame(s, EncodeSchemaFrame(schema));
 
 	duckdb::identifier_map_t<duckdb::BoundParameterData> named_values;
 	for (auto &param : s.frame.params) {
@@ -1090,12 +1153,13 @@ RunSessionQuery(WorkerSession &s) {
 	if (stream.HasError()) {
 		stream.GetErrorObject().Throw();
 	}
-	PushFrame(s, EncodeDoneFrame());
+	return {EncodeDoneFrame()};
 }
 
 void
 SessionThreadMain(WorkerSession *s) {
 	duckdb::ClientContext *context = nullptr;
+	std::vector<std::string> last_frames;
 	try {
 		AcquireConnection(*s);
 		context = s->con->context.get();
@@ -1103,12 +1167,12 @@ SessionThreadMain(WorkerSession *s) {
 			std::lock_guard<std::mutex> lock(g_ctx_mutex);
 			g_ctx_sessions[context].push_back(s);
 		}
-		RunSessionQuery(*s);
+		last_frames = RunSessionQuery(*s);
 	} catch (std::exception &ex) {
 		duckdb::ErrorData error(ex);
 		std::string message = error.RawMessage().empty() ? error.Message() : error.RawMessage();
 		WorkerInternals::RewriteText(*g_worker, s->frame, message);
-		PushFrame(*s, EncodeErrorFrame(ErrorWithMessage(error, message)));
+		last_frames = {EncodeErrorFrame(ErrorWithMessage(error, message))};
 	}
 	if (duckdb::ValidChecker::IsInvalidated(*g_db->instance)) {
 		g_engine_invalidated = true;
@@ -1122,6 +1186,9 @@ SessionThreadMain(WorkerSession *s) {
 		}
 	}
 	ReleaseConnection(*s);
+	for (auto &frame : last_frames) {
+		PushFrame(*s, std::move(frame));
+	}
 	s->done = true;
 	SetLatch(MyLatch);
 }
@@ -1159,8 +1226,15 @@ DetachSession(WorkerSession &s) {
 	if (s.started) {
 		// A transaction's connection may be running another session's query by now.
 		std::lock_guard<std::mutex> lock(g_transactions_mu);
-		auto it = g_transactions.find(s.backend_pid);
-		if (!s.in_transaction || (it != g_transactions.end() && it->second.runner == &s)) {
+		bool runs = true;
+		if (s.in_transaction) {
+			auto it = g_transactions.find(s.backend_pid);
+			runs = it != g_transactions.end() && it->second.runner == &s;
+		} else if (s.on_backend_connection) {
+			auto it = g_backend_connections.find(s.backend_pid);
+			runs = it != g_backend_connections.end() && it->second.runner == &s;
+		}
+		if (runs) {
 			s.con->Interrupt();
 		}
 		g_transactions_cv.notify_all();
@@ -1392,6 +1466,7 @@ void
 WorkerExitCallback(int, Datum) {
 	DrainSessions();
 	g_transactions.clear();
+	g_backend_connections.clear();
 	SpinLockAcquire(&g_shmem->lock);
 	WorkerEntry *entry = FindEntry(g_worker_dboid);
 	if (entry && entry->pid == MyProcPid) {
@@ -1509,8 +1584,8 @@ DuckdbWorker::Dispatch(QueryFrame frame) {
 	if (!g_shmem) {
 		throw duckdb::IOException("the duckdb worker needs the extension in shared_preload_libraries");
 	}
+	frame.backend_start = MyStartTimestamp;
 	if (frame.in_transaction) {
-		frame.backend_start = MyStartTimestamp;
 #if PG_VERSION_NUM >= 170000
 		frame.local_transaction_id = MyProc->vxid.lxid;
 #else

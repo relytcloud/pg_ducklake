@@ -542,6 +542,7 @@ ducklake_recycle_ddb(PG_FUNCTION_ARGS) {
 	// to the current PG transaction.
 	::pgddb::pg::PreventInTransactionBlock(true, "ducklake.recycle_ddb()");
 	pgducklake::DuckDBManager::Reset();
+	pgducklake::ResetWorkerSession();
 	PG_RETURN_VOID();
 }
 
@@ -552,7 +553,11 @@ ducklake_duckdb_raw_query(PG_FUNCTION_ARGS) {
 		ereport(ERROR, (errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED), errmsg("query must not be NULL")));
 	const char *query = text_to_cstring(PG_GETARG_TEXT_PP(0));
 	try {
-		pgducklake::DuckDBQueryOrThrow(query);
+		if (pgducklake::RunsInWorker()) {
+			pgducklake::QueryInWorker(query, true);
+		} else {
+			pgducklake::DuckDBQueryOrThrow(query);
+		}
 	} catch (const std::exception &e) {
 		ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR), errmsg("%s", pgducklake::DuckDBErrorMessage(e).c_str())));
 	}
