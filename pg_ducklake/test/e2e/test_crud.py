@@ -297,7 +297,7 @@ async def test_copy_from_stdin(conn, lake):
     await conn.execute("CALL ducklake.set_option('data_inlining_row_limit', 1000)")
     await conn.execute("CALL ducklake.recycle_ddb()")
     if lake.s3:
-        await lake.configure_s3(conn)  # recycle dropped the secret
+        await lake.configure_s3(conn)
     await conn.execute(
         "CREATE TABLE t (id int, name text, val double precision) USING ducklake"
     )
