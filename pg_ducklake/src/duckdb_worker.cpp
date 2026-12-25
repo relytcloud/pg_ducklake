@@ -275,7 +275,8 @@ DuckLakeWorker::RewriteText(const pgddb::QueryFrame &frame, std::string &message
 	message = duckdb::StringUtil::Replace(message, catalog, name);
 	// A query excerpt may start or end inside the name.
 	for (size_t cut = 1; cut < name.size(); cut++) {
-		message = duckdb::StringUtil::Replace(message, "..." + catalog.substr(cut) + ".", "..." + name.substr(cut) + ".");
+		message =
+		    duckdb::StringUtil::Replace(message, "..." + catalog.substr(cut) + ".", "..." + name.substr(cut) + ".");
 		message = duckdb::StringUtil::Replace(message, catalog.substr(0, cut) + "...", name.substr(0, cut) + "...");
 	}
 }
