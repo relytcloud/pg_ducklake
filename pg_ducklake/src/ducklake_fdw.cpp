@@ -286,7 +286,7 @@ pgducklake::RegisterForeignTablesInQuery(Query *query) {
 			pgducklake::RegisterForeignTablesInQuery(castNode(Query, cte->ctequery));
 	}
 
-	/* Block DML on non-updatable FDW tables; writable ones go through pg_duckdb's planner. */
+	/* Block DML on non-updatable FDW tables; writable ones go through the DuckDB planner path. */
 	if (query->commandType != CMD_SELECT && query->resultRelation > 0) {
 		RangeTblEntry *result_rte = list_nth_node(RangeTblEntry, query->rtable, query->resultRelation - 1);
 		if (result_rte->relid != InvalidOid && pgducklake::IsDucklakeForeignTable(result_rte->relid)) {

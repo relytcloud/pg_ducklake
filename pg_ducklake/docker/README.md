@@ -15,8 +15,8 @@ Environment variables:
 - `REPO` (default: `pgducklake/pgducklake`)
 - `PUSH=1` to push instead of loading locally
 
-The build context is the repo root (the image compiles the libpgddb kernel
-and the duckdb submodule); see `docker-bake.hcl` and `Dockerfile`.
+The build context is the repo root (the image compiles the duckdb
+submodule); see `docker-bake.hcl` and `Dockerfile`.
 
 ## Usage
 

@@ -73,13 +73,6 @@ export VCPKG_TARGET_TRIPLET=x64-linux
 Keep these environment variables set when running `make`. For Ubuntu on
 ARM64, use `arm64-linux` instead of `x64-linux`.
 
-### (Optional) Build and Install pg_duckdb
-
-```sh
-make -j$(nproc) pg_duckdb/all
-sudo make pg_duckdb/install
-```
-
 ### Build and Install pg_ducklake
 
 ```sh

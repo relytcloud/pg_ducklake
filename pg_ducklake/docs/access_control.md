@@ -24,12 +24,12 @@ for multi-role environments. See also the upstream
 
 | Gap | Root Cause |
 |---|---|
-| SELECT/UPDATE/DELETE table-level permissions | the libpgddb planner sets `permInfos = NULL`, skipping executor-level checks |
+| SELECT/UPDATE/DELETE table-level permissions | the pgddb planner sets `permInfos = NULL`, skipping executor-level checks |
 | Column-level SELECT restrictions | Same as above |
 | `ducklake.time_travel()` bypasses table-level checks | Table name is a text argument, not an RTE |
-| Non-superusers cannot use local file storage without explicit grants | libpgddb disables `LocalFileSystem` for users without `pg_read_server_files` + `pg_write_server_files`, blocking DuckLake catalog attach, reads, and writes ([#164](https://github.com/relytcloud/pg_ducklake/issues/164)) |
+| Non-superusers cannot use local file storage without explicit grants | the pgddb kernel disables `LocalFileSystem` for users without `pg_read_server_files` + `pg_write_server_files`, blocking DuckLake catalog attach, reads, and writes ([#164](https://github.com/relytcloud/pg_ducklake/issues/164)) |
 
-These remaining gaps exist because libpgddb's `pgddb::PlanNode()` sets
+These remaining gaps exist because the kernel's `pgddb::PlanNode()` sets
 `result->permInfos = NULL` in the `PlannedStmt`, causing the executor to skip
 relation-level permission checks. pg_ducklake separately validates INSERT
 permissions before planning and again at execution for cached plans.
@@ -71,7 +71,7 @@ GRANT pg_read_server_files, pg_write_server_files TO lake_admin, lake_writer, la
 ```
 Permission Error: File system LocalFileSystem has been disabled by configuration
 ```
-This happens because the libpgddb kernel disables DuckDB's `LocalFileSystem` for
+This happens because the pgddb kernel disables DuckDB's `LocalFileSystem` for
 users not in both `pg_read_server_files` and `pg_write_server_files`. The
 restriction affects all local storage operations -- catalog attach, reads
 (SELECT), and writes (INSERT). See [#164](https://github.com/relytcloud/pg_ducklake/issues/164).
@@ -87,7 +87,7 @@ GRANT SELECT ON TABLE my_table TO ducklake_reader;
 ```
 
 > **Note:** INSERT grants are enforced. SELECT, UPDATE, and DELETE grants remain
-> defense-in-depth until the libpgddb kernel preserves their permission metadata.
+> defense-in-depth until the pgddb kernel preserves their permission metadata.
 
 ## Regression Test
 
@@ -97,4 +97,4 @@ verifies INSERT enforcement and the remaining known gaps.
 ## References
 
 - [DuckLake Access Control guide](https://ducklake.select/docs/stable/duckdb/guides/access_control) -- DuckLake's native ACL model
-- `libpgduckdb/pgddb_planner.cpp` (repo root) -- `check_view_perms_recursive()` and `pgddb::PlanNode()`
+- `pg_ducklake/src/pgddb/pgddb_planner.cpp` -- `check_view_perms_recursive()` and `pgddb::PlanNode()`

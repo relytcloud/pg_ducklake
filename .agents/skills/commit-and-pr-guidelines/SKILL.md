@@ -104,7 +104,7 @@ command line tools requirements.
 ### Chore/maintenance
 
 ```
-chore: update pg_duckdb submodule to v0.3.0
+chore: update duckdb submodule to v1.2.0
 
 Pulls in upstream fixes for DuckDB 1.2 compatibility.
 ```

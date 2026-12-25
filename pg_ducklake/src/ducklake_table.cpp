@@ -170,7 +170,7 @@ duckdb_tuple_insert(Relation /*relation*/, TupleTableSlot * /*slot*/, CommandId 
 duckdb_tuple_insert(Relation /*relation*/, TupleTableSlot * /*slot*/, CommandId /*cid*/, int /*options*/,
                     BulkInsertState /*bistate*/) {
 #endif
-	/* No-op: CTAS data goes through the DDL trigger, INSERTs through pg_duckdb's path. */
+	/* No-op: CTAS data goes through the DDL trigger, INSERTs through the DuckDB planner path. */
 }
 
 static void

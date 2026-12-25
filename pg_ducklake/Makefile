@@ -11,13 +11,10 @@ MODULE_big = pg_ducklake
 EXTENSION = pg_ducklake
 DATA = pg_ducklake.control $(wildcard sql/pg_ducklake--*.sql)
 
-SRCS = $(wildcard src/*.cpp src/*/*.cpp)
+SRCS = $(wildcard src/*.cpp src/*/*.cpp src/*/*/*.cpp)
 OBJS = $(SRCS:.cpp=.o)
-C_SRCS = $(wildcard src/*.c src/*/*.c)
+C_SRCS = $(wildcard src/*.c src/*/*.c src/*/*/*.c)
 OBJS += $(C_SRCS:.c=.o)
-
-# Kernel objects compiled in-place at $(ROOT_DIR)/libpgduckdb/.
-OBJS += $(PGDDB_OBJS)
 
 # Vendored ducklake: pristine community submodule + ordered patches
 # (third_party/ducklake-NNN-*.patch) applied at build time, stamp-guarded.
@@ -27,7 +24,7 @@ DUCKLAKE_STAMP := $(DUCKLAKE_DIR)/.patched
 DUCKLAKE_SUBMODULE_HEAD := $(ROOT_DIR)/.git/modules/pg_ducklake/third_party/ducklake/HEAD
 DUCKLAKE_INCLUDE = -I$(DUCKLAKE_DIR)/src/include
 
-override PG_CPPFLAGS += -Iinclude $(PGDDB_INCLUDE) $(PGDDB_DUCKDB_INCLUDE) $(DUCKLAKE_INCLUDE) -isystem $(INCLUDEDIR_SERVER)
+override PG_CPPFLAGS += -Iinclude $(DUCKDB_INCLUDE) $(DUCKLAKE_INCLUDE) -isystem $(INCLUDEDIR_SERVER)
 override PG_CXXFLAGS += -std=c++17 -Wno-register
 
 DUCKLAKE_EXT_LIB := $(DUCKDB_BUILD_DIR)/extension/ducklake/libducklake_extension.a
@@ -122,7 +119,7 @@ $(DUCKLAKE_STAMP): $(DUCKLAKE_PATCHES) $(DUCKLAKE_SUBMODULE_HEAD)
 	touch $@
 
 # Extension .o files and the duckdb build both consume patched ducklake source.
-$(OBJS): $(PGDDB_DIR)/.git/modules/duckdb/HEAD $(DUCKLAKE_STAMP)
+$(OBJS): $(REPO_DIR)/.git/modules/duckdb/HEAD $(DUCKLAKE_STAMP)
 $(FULL_DUCKDB_LIB): $(DUCKLAKE_STAMP)
 
 ifneq ($(ROARING_LIB_DIR),)
@@ -148,7 +145,7 @@ $(DUCKLAKE_EXT_LIB) $(POSTGRES_SCANNER_EXT_LIB): $(FULL_DUCKDB_LIB)
 
 $(shlib): $(FULL_DUCKDB_LIB) $(DUCKLAKE_EXT_LIB) $(POSTGRES_SCANNER_EXT_LIB) $(OBJS)
 
-FORMAT_FILES = $(shell find src/ include/ -name '*.cpp' -o -name '*.hpp' -o -name '*.h')
+FORMAT_FILES = $(shell find src/ include/ \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -not -path '*/vendor/*')
 
 .PHONY: format check-format check-regression clean-regression check-isolation clean-isolation check-e2e clean-all
 

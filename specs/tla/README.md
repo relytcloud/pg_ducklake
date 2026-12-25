@@ -1,8 +1,8 @@
 # TLA+ models of the shared DuckDB worker
 
 Models of the two concurrency cores of the per-database DuckDB worker
-(`libpgduckdb/worker/pgddb_worker.cpp`, overview in
-`libpgduckdb/include/pgddb/worker/duckdb_worker.hpp`). Each action is
+(`pg_ducklake/src/pgddb/worker/pgddb_worker.cpp`, overview in
+`pg_ducklake/include/pgddb/worker/duckdb_worker.hpp`). Each action is
 commented with the code it stands for. Constants are small enough that every
 config finishes in minutes.
 

@@ -133,7 +133,7 @@ RunInSubtransaction(void (*run)(void *), void *arg, duckdb::string &error_messag
 	bool had_error = false;
 
 	/* GUC_ACTION_SAVE, not SetConfigOption()'s GUC_ACTION_SET: a metadata query can be issued while a
-	 * libpgduckdb PostgresTableReader has put the backend in PG parallel mode, and guc.c rejects
+	 * pgddb PostgresTableReader has put the backend in PG parallel mode, and guc.c rejects
 	 * GUC_ACTION_SET there. SAVE is exempt because a parallel worker pops it too; PG itself relies on
 	 * that in execute_extension_script(). */
 	/* Suppress NOTICEs: DuckLake re-runs CREATE TABLE IF NOT EXISTS, whose NOTICE would leak to the client. */

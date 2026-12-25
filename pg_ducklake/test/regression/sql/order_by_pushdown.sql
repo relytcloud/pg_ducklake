@@ -1,5 +1,5 @@
--- The ORDER BY / Top-N -> Postgres-scan pushdown optimizer lives in the shared
--- libpgduckdb kernel, so it is active in pg_ducklake too. A query that touches a
+-- The ORDER BY / Top-N -> Postgres-scan pushdown optimizer lives in the
+-- pgddb kernel. A query that touches a
 -- DuckLake table is offloaded to DuckDB as a whole; when that plan also scans a
 -- regular PG heap table with a matching btree index, the Top-N over that heap
 -- scan is pushed into Postgres (ORDER BY + LIMIT appear inside

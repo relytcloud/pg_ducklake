@@ -1,6 +1,6 @@
 # pg_ducklake image: the official postgres image + the pg_ducklake extension.
-# Build context is the REPO ROOT (the build needs the libpgddb kernel and the
-# duckdb submodule); ignore rules live in Dockerfile.dockerignore.
+# Build context is the REPO ROOT (the build needs the duckdb
+# submodule); ignore rules live in Dockerfile.dockerignore.
 FROM postgres_base AS base
 
 ###
@@ -61,7 +61,6 @@ RUN --mount=type=cache,target=/ccache/,uid=999,gid=999 \
     VCPKG_TARGET_TRIPLET="$(cat /vcpkg/triplet)" make -j$(nproc) -C pg_ducklake duckdb
 
 ### extension layer
-COPY --chown=postgres:postgres libpgduckdb libpgduckdb
 COPY --chown=postgres:postgres pg_ducklake/pg_ducklake.control pg_ducklake/
 COPY --chown=postgres:postgres pg_ducklake/sql pg_ducklake/sql
 COPY --chown=postgres:postgres pg_ducklake/src pg_ducklake/src
@@ -81,8 +80,7 @@ FROM builder AS checker
 
 USER postgres
 COPY --chown=postgres:postgres pg_ducklake/test pg_ducklake/test
-# Regression schedule only: the isolation suite loads pg_duckdb, which this
-# image intentionally does not ship.
+# Regression schedule only.
 RUN make -C pg_ducklake check-regression
 
 ###

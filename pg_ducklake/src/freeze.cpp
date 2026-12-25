@@ -98,7 +98,7 @@ DECLARE_PG_FUNCTION(ducklake_freeze) {
 	char *output_path = text_to_cstring(PG_GETARG_TEXT_PP(0));
 
 	// Caller must flush inlined data (ducklake.flush_inlined_data()) in a separate
-	// top-level statement first, so pg_duckdb's catalog cache refreshes before this copy.
+	// top-level statement first, so the catalog cache refreshes before this copy.
 	std::string batch;
 	auto frozen_db = pgducklake::FrozenDB();
 	batch += duckdb::StringUtil::Format("ATTACH %s AS %s;\n", duckdb::KeywordHelper::WriteQuoted(output_path).c_str(),
