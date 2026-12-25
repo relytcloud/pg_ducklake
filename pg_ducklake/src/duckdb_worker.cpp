@@ -262,6 +262,8 @@ DetachDeadBackendCatalogs() {
 void
 DuckLakeWorker::ConfigureSession(duckdb::Connection &con, const pgddb::QueryFrame &frame) {
 	EnsureBackendCatalog(con, ParseBackendTag(frame.backend_tag));
+	// The connection is the backend's: a table path set for an earlier statement must not last.
+	RunOrThrow(con, "RESET ducklake_default_table_path");
 	pgddb::DuckdbWorker::ConfigureSession(con, frame);
 }
 
