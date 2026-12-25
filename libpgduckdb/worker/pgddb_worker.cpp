@@ -774,10 +774,19 @@ struct BackendTransaction {
 	WorkerSession *runner = nullptr; // the session whose query the connection runs
 };
 
+// The connection a backend's sessions run on one at a time, so that variables,
+// settings and temporary objects last as long as on a connection of its own.
+struct BackendConnection {
+	int64_t backend_start;
+	duckdb::shared_ptr<duckdb::Connection> con;
+	WorkerSession *user = nullptr; // the session whose thread runs on it
+};
+
 std::vector<std::unique_ptr<WorkerSession>> g_sessions;
 std::mutex g_transactions_mu;
 std::condition_variable g_transactions_cv;
 std::unordered_map<int, BackendTransaction> g_transactions; // by backend pid
+std::unordered_map<int, BackendConnection> g_connections;   // by backend pid; guarded by g_transactions_mu
 std::mutex g_ctx_mutex;
 // The last entry answers: sessions of one transaction share a connection.
 std::unordered_map<duckdb::ClientContext *, std::vector<WorkerSession *>> g_ctx_sessions;
@@ -838,11 +847,21 @@ AcquireConnection(WorkerSession &s) {
 			throw duckdb::InterruptException();
 		}
 	}
+	if (frame.in_transaction && !frame.begins_transaction) {
+		throw duckdb::IOException("the duckdb worker no longer holds this transaction");
+	}
+	// A session that overlaps another of its backend keeps the connection it was admitted with.
+	auto &connection = g_connections[s.backend_pid];
+	if (!connection.user) {
+		if (!connection.con || connection.backend_start != frame.backend_start) {
+			connection.backend_start = frame.backend_start;
+			connection.con = s.con;
+		}
+		connection.user = &s;
+		s.con = connection.con;
+	}
 	if (!frame.in_transaction) {
 		return;
-	}
-	if (!frame.begins_transaction) {
-		throw duckdb::IOException("the duckdb worker no longer holds this transaction");
 	}
 	s.con->BeginTransaction();
 	g_transactions[s.backend_pid] = {frame.backend_start, frame.local_transaction_id, s.con, 1, nullptr};
@@ -853,6 +872,10 @@ AcquireConnection(WorkerSession &s) {
 void
 ReleaseConnection(WorkerSession &s) {
 	std::lock_guard<std::mutex> lock(g_transactions_mu);
+	auto connection = g_connections.find(s.backend_pid);
+	if (connection != g_connections.end() && connection->second.user == &s) {
+		connection->second.user = nullptr;
+	}
 	if (s.in_transaction) {
 		auto it = g_transactions.find(s.backend_pid);
 		auto &transaction = it->second;
@@ -879,6 +902,10 @@ RollbackEndedTransactions() {
 		}
 		RollbackTransaction(transaction);
 		it = g_transactions.erase(it);
+	}
+	for (auto it = g_connections.begin(); it != g_connections.end();) {
+		bool gone = !it->second.user && !g_transactions.count(it->first) && !BackendPidGetProc(it->first);
+		it = gone ? g_connections.erase(it) : std::next(it);
 	}
 }
 
@@ -1157,10 +1184,13 @@ DetachSession(WorkerSession &s) {
 	}
 	g_arena.cv.notify_all();
 	if (s.started) {
-		// A transaction's connection may be running another session's query by now.
+		// The connection may be running another session's query by now.
 		std::lock_guard<std::mutex> lock(g_transactions_mu);
 		auto it = g_transactions.find(s.backend_pid);
-		if (!s.in_transaction || (it != g_transactions.end() && it->second.runner == &s)) {
+		auto connection = g_connections.find(s.backend_pid);
+		bool shared = connection != g_connections.end() && connection->second.con == s.con;
+		if (s.in_transaction ? it != g_transactions.end() && it->second.runner == &s
+		                     : !shared || connection->second.user == &s) {
 			s.con->Interrupt();
 		}
 		g_transactions_cv.notify_all();
@@ -1392,6 +1422,7 @@ void
 WorkerExitCallback(int, Datum) {
 	DrainSessions();
 	g_transactions.clear();
+	g_connections.clear();
 	SpinLockAcquire(&g_shmem->lock);
 	WorkerEntry *entry = FindEntry(g_worker_dboid);
 	if (entry && entry->pid == MyProcPid) {
@@ -1509,8 +1540,8 @@ DuckdbWorker::Dispatch(QueryFrame frame) {
 	if (!g_shmem) {
 		throw duckdb::IOException("the duckdb worker needs the extension in shared_preload_libraries");
 	}
+	frame.backend_start = MyStartTimestamp;
 	if (frame.in_transaction) {
-		frame.backend_start = MyStartTimestamp;
 #if PG_VERSION_NUM >= 170000
 		frame.local_transaction_id = MyProc->vxid.lxid;
 #else
