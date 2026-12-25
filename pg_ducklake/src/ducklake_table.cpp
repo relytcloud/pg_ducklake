@@ -658,6 +658,10 @@ DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
  */
 static bool
 DropTargetLivesInDuckDBCatalog(const char *schema_name, const char *table_name) {
+	// DuckLake's own metadata tables, dropped on the worker's request, are never in its catalog.
+	if (pgducklake::ServingWorkerRequest())
+		return false;
+
 	if (pgducklake::WorkerTransactionOpen()) {
 		auto result = pgducklake::QueryInWorker(duckdb::StringUtil::Format(
 		    R"(SELECT 1 FROM duckdb_tables()

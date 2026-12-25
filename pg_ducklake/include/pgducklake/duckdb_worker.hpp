@@ -43,6 +43,8 @@ std::string SessionCatalogName(duckdb::ClientContext &context);
 
 // Backend: the worker holds a DuckDB transaction with this transaction's DuckLake writes.
 bool WorkerTransactionOpen();
+// Backend: answering a request of the worker, which runs this backend's statement meanwhile.
+bool ServingWorkerRequest();
 void CommitWorkerTransaction();
 
 // Backend: a DuckDB statement issued by the extension itself (DDL, CALL) goes to the worker.

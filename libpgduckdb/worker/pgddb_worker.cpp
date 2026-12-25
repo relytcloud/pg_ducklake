@@ -1259,6 +1259,16 @@ PumpSession(WorkerSession &s) {
 }
 
 bool
+FramesDelivered(const std::unique_ptr<WorkerSession> &session) {
+	auto &s = *session;
+	if (s.detached) {
+		return true;
+	}
+	std::lock_guard<std::mutex> lock(s.mu);
+	return s.inflight.empty() && s.outbox.empty();
+}
+
+bool
 SessionFinished(WorkerSession &s) {
 	if (s.started && !s.done) {
 		return false;
@@ -1495,15 +1505,16 @@ WorkerMainLoop(DuckdbWorker &worker, Oid dboid) {
 			ConfigReloadPending = false;
 			ProcessConfigFile(PGC_SIGHUP);
 		}
-		if (g_engine_invalidated) {
-			ereport(FATAL, (errmsg("duckdb worker engine was invalidated, restarting")));
-		}
 		for (auto &s : g_sessions) {
 			try {
 				PumpSession(*s);
 			} catch (std::exception &) {
 				DetachSession(*s); // a malformed frame ends that session only
 			}
+		}
+		// Restart once the sessions that ended have delivered their error.
+		if (g_engine_invalidated && std::all_of(g_sessions.begin(), g_sessions.end(), FramesDelivered)) {
+			ereport(FATAL, (errmsg("duckdb worker engine was invalidated, restarting")));
 		}
 		ReapSessions();
 		RollbackEndedTransactions();

@@ -367,6 +367,14 @@ DuckLakeWorker::BeforeSession() {
 
 /* Backend, inside the dispatching statement: run the worker's metadata SQL over
  * SPI exactly like the in-process path and ship back the materialized result. */
+/* The worker waits for this backend's reply; a statement dispatched now would wait for the worker. */
+static bool serving_request = false;
+
+bool
+ServingWorkerRequest() {
+	return serving_request;
+}
+
 std::string
 DuckLakeWorker::ServeRequest(const std::string &request) {
 	if (request.empty()) {
@@ -374,6 +382,12 @@ DuckLakeWorker::ServeRequest(const std::string &request) {
 	}
 	duckdb::string sql = request.substr(1);
 	duckdb::unique_ptr<duckdb::QueryResult> result;
+	serving_request = true;
+	struct Served {
+		~Served() {
+			serving_request = false;
+		}
+	} served;
 	switch (request[0]) {
 	case WORKER_REQUEST_QUERY:
 		result = ExecuteMetadataQueryLocally(sql);
@@ -542,6 +556,7 @@ BackendCatalogXactCallback(XactEvent event, void *) {
 		backend_catalog_generation++;
 	}
 	if (event == XACT_EVENT_ABORT || event == XACT_EVENT_COMMIT) {
+		serving_request = false;
 		dispatched_after_write = false;
 		worker_transaction_open = false;
 	}
@@ -583,13 +598,13 @@ DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefi
 		return nullptr;
 	}
 	bool explains = sql_prefix && sql_prefix[0] != '\0';
-	bool executes = !describe_only && (!explains || strstr(sql_prefix, "ANALYZE"));
-	bool writes = query->commandType != CMD_SELECT && executes;
+	bool writes = query->commandType != CMD_SELECT && !describe_only && (!explains || strstr(sql_prefix, "ANALYZE"));
 	if (writes && IsSubTransaction()) {
 		throw duckdb::NotImplementedException("SAVEPOINT and subtransactions are not supported in DuckDB");
 	}
-	// A ducklake-only function may write (compaction, flush), so its query joins the transaction too.
-	writes |= executes && QueryReferencesDucklakeOnlyFunc(query);
+	// Like in-process: a ducklake-only function (it may write, even while it is bound) is planned and run
+	// in a transaction that ends with this one.
+	bool forces_transaction = QueryReferencesDucklakeOnlyFunc(query);
 
 	std::string sql = DeparseForWorker(query);
 	if (explains) {
@@ -599,7 +614,7 @@ DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefi
 		dispatched_after_write = true;
 	}
 	/* Like in-process: a write outside a transaction block commits with its statement. */
-	bool begins = writes && !worker_transaction_open && IsInTransactionBlock(true);
+	bool begins = !worker_transaction_open && (forces_transaction || (writes && IsInTransactionBlock(true)));
 	worker_transaction_open |= begins;
 
 	pgddb::QueryFrame frame = WorkerFrame(std::move(sql));
