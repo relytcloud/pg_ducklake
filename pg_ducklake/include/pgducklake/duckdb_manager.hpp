@@ -24,8 +24,10 @@ public:
 	// takes precedence over the ducklake.default_table_path session GUC in
 	// RefreshConnectionState (which would otherwise re-push the default on the
 	// next GetConnection and clobber the override before the CREATE runs).
-	void SetTablePathOverride(const std::string &path);
-	void ClearTablePathOverride();
+	static void SetTablePathOverride(const std::string &path);
+	static void ClearTablePathOverride();
+	// The per-table override if one is set, else ducklake.default_table_path.
+	static std::string DesiredTablePath();
 
 protected:
 	void OnPostInit(duckdb::ClientContext &context) override;
@@ -49,8 +51,6 @@ private:
 	// that counts as initialized but has no "pgducklake" catalog, and nothing
 	// would ever attach it.
 	bool post_init_done_ = false;
-	bool has_table_path_override_ = false;
-	std::string table_path_override_;
 	// Last value pushed to DuckDB's ducklake_default_table_path, so
 	// RefreshConnectionState only issues SET/RESET when it actually changes
 	// (and self-corrects after an override is cleared, even on the error path).

@@ -1019,7 +1019,15 @@ RunSessionQuery(WorkerSession &s) {
 		g_transactions.find(s.backend_pid)->second.runner = &s;
 	}
 
-	auto prepared = con.Prepare(s.frame.sql);
+	// Of several statements, the last one produces the session's result.
+	auto statements = con.ExtractStatements(s.frame.sql);
+	for (idx_t i = 0; i + 1 < statements.size(); i++) {
+		auto result = con.Query(std::move(statements[i]));
+		if (result->HasError()) {
+			result->ThrowError();
+		}
+	}
+	auto prepared = statements.empty() ? con.Prepare(s.frame.sql) : con.Prepare(std::move(statements.back()));
 	if (prepared->HasError()) {
 		prepared->GetErrorObject().Throw();
 	}

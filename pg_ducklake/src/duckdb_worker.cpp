@@ -48,6 +48,7 @@ extern "C" {
 #include "funcapi.h"
 #include "miscadmin.h"
 #include "nodes/parsenodes.h"
+#include "commands/extension.h"
 #include "postmaster/bgworker.h"
 #include "postmaster/interrupt.h"
 #include "storage/procarray.h"
@@ -358,7 +359,10 @@ ShouldDispatch(const Query *query) {
 		}
 	}
 	// Heap, temp and ducklake FDW tables and ducklake-only functions need this backend's engine.
-	return !pgddb::ContainsPostgresTable((Node *)query, NULL) && !QueryReferencesDucklakeOnlyFunc(query);
+	if (backend_duckdb && QueryReferencesDucklakeOnlyFunc(query)) {
+		return false;
+	}
+	return !pgddb::ContainsPostgresTable((Node *)query, NULL);
 }
 
 /* This backend's attach in the worker. Same length as the in-process catalog name (see RewriteText). */
@@ -402,10 +406,64 @@ WorkerFrame(std::string sql) {
 	                               (unsigned long long)backend_catalog_generation);
 	frame.in_transaction = worker_transaction_open;
 	frame.settings.emplace_back("TimeZone", duckdb::Value(pgddb::pg::GetConfigOption("TimeZone")));
-	if (default_table_path && default_table_path[0] != '\0') {
-		frame.settings.emplace_back("ducklake_default_table_path", duckdb::Value(default_table_path));
+	auto table_path = DuckDBManager::DesiredTablePath();
+	if (!table_path.empty()) {
+		frame.settings.emplace_back("ducklake_default_table_path", duckdb::Value(table_path));
 	}
 	return frame;
+}
+
+static bool
+BackendEngineInTransaction() {
+	if (!DuckDBManager::IsInitialized()) {
+		return false;
+	}
+	auto *connection = DuckDBManager::Get().GetConnectionUnsafe();
+	return connection && connection->context->transaction.HasActiveTransaction();
+}
+
+bool
+RunsInWorker() {
+	return use_shared_worker && !creating_extension && !pgddb::InDuckdbWorker() && !BackendEngineInTransaction();
+}
+
+static bool
+IsIdentifierChar(char c) {
+	return isalnum((unsigned char)c) || c == '_';
+}
+
+duckdb::unique_ptr<duckdb::QueryResult>
+QueryInWorker(const std::string &sql) {
+	const std::string name = PGDUCKLAKE_DUCKDB_CATALOG;
+	std::string text;
+	for (size_t i = 0; i < sql.size();) {
+		bool match = sql.compare(i, name.size(), name) == 0 && (i == 0 || !IsIdentifierChar(sql[i - 1])) &&
+		             (i + name.size() == sql.size() || !IsIdentifierChar(sql[i + name.size()]));
+		text += match ? std::string(BackendCatalogName()) : std::string(1, sql[i]);
+		i += match ? name.size() : 1;
+	}
+	if (!worker_transaction_open && IsSubTransaction()) {
+		throw duckdb::NotImplementedException("SAVEPOINT and subtransactions are not supported in DuckDB");
+	}
+	bool begins = !worker_transaction_open && IsInTransactionBlock(true);
+	worker_transaction_open |= begins;
+	pgddb::QueryFrame frame = WorkerFrame(std::move(text));
+	frame.begins_transaction = begins;
+
+	auto remote = DuckLakeWorker::Get().Dispatch(std::move(frame));
+	auto &schema = remote->Schema();
+	duckdb::vector<duckdb::Identifier> names;
+	for (auto &column : schema.names) {
+		names.emplace_back(column);
+	}
+	auto collection =
+	    duckdb::make_uniq<duckdb::ColumnDataCollection>(duckdb::Allocator::DefaultAllocator(), schema.types);
+	while (auto chunk = remote->Fetch()) {
+		collection->Append(*chunk);
+	}
+	return duckdb::make_uniq<duckdb::QueryResult>(duckdb::StatementType::SELECT_STATEMENT,
+	                                              duckdb::StatementProperties(), std::move(names),
+	                                              std::move(collection), duckdb::ClientProperties());
 }
 
 /* The worker commits; DuckLake's metadata writes come back and join this transaction. */

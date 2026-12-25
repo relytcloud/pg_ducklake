@@ -42,6 +42,11 @@ private:
 bool WorkerTransactionOpen();
 void CommitWorkerTransaction();
 
+// Backend: a DuckDB statement issued by the extension itself (DDL, CALL) goes to the worker.
+bool RunsInWorker();
+// `sql` names the DuckLake as PGDUCKLAKE_DUCKDB_CATALOG; the result is materialized.
+duckdb::unique_ptr<duckdb::QueryResult> QueryInWorker(const std::string &sql);
+
 // Backend: its own engine ran, so the worker's attach for this backend may hold stale catalog options.
 void InvalidateWorkerCatalog();
 

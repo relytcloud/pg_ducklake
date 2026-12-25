@@ -138,12 +138,7 @@ DuckDBManager::RefreshConnectionState(duckdb::ClientContext &context) {
 	// WITH override wins over the ducklake.default_table_path session GUC. Only
 	// issue SET/RESET when the desired value changes, so the common (no path)
 	// case is free and a cleared override self-corrects on the next connection.
-	std::string desired_table_path;
-	if (has_table_path_override_) {
-		desired_table_path = table_path_override_;
-	} else if (default_table_path && default_table_path[0] != '\0') {
-		desired_table_path = default_table_path;
-	}
+	std::string desired_table_path = DesiredTablePath();
 	if (desired_table_path != last_pushed_table_path_) {
 		try {
 			if (desired_table_path.empty()) {
@@ -197,17 +192,28 @@ DuckDBManager::InvalidateSecretsIfInitialized() {
 	}
 }
 
+static bool has_table_path_override = false;
+static std::string table_path_override;
+
 void
 DuckDBManager::SetTablePathOverride(const std::string &path) {
 	// Flag only; RefreshConnectionState applies it on the CREATE's GetConnection.
-	has_table_path_override_ = true;
-	table_path_override_ = path;
+	has_table_path_override = true;
+	table_path_override = path;
 }
 
 void
 DuckDBManager::ClearTablePathOverride() {
-	has_table_path_override_ = false;
-	table_path_override_.clear();
+	has_table_path_override = false;
+	table_path_override.clear();
+}
+
+std::string
+DuckDBManager::DesiredTablePath() {
+	if (has_table_path_override) {
+		return table_path_override;
+	}
+	return default_table_path ? default_table_path : "";
 }
 
 } // namespace pgducklake
@@ -259,6 +265,10 @@ DuckDBManager::Get() {
 			}
 			instance_->attach_postgres_catalog = false;
 		} else {
+			if (!backend_duckdb && !creating_extension) {
+				throw duckdb::NotImplementedException(
+				    "this needs DuckDB in the backend (ducklake.backend_duckdb = off)");
+			}
 			instance_->duckdb_threads = g_force_single_thread ? 1 : threads;
 		}
 		instance_->Initialize();
@@ -281,8 +291,7 @@ DuckDBManager::Reset() {
 	// RefreshConnectionState to re-push secrets and the table path next time.
 	instance_->secrets_valid_ = false;
 	instance_->last_pushed_table_path_.clear();
-	instance_->has_table_path_override_ = false;
-	instance_->table_path_override_.clear();
+	ClearTablePathOverride();
 	instance_->post_init_done_ = false;
 }
 
@@ -499,6 +508,9 @@ DuckDBQueryOrThrow(duckdb::Connection &connection, const std::string &query) {
 
 duckdb::unique_ptr<duckdb::QueryResult>
 DuckDBQueryOrThrow(const std::string &query) {
+	if (RunsInWorker()) {
+		return QueryInWorker(query);
+	}
 	auto *connection = DuckDBManager::Get().GetConnection();
 	return DuckDBQueryOrThrow(*connection, query);
 }

@@ -44,6 +44,7 @@ extern bool maintenance_expire_snapshots;
 extern bool maintenance_cleanup_old_files;
 
 extern bool use_shared_worker;
+extern bool backend_duckdb;
 extern int max_worker_sessions;
 extern int worker_threads;
 extern int worker_memory_limit;

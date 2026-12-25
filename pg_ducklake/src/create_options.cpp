@@ -108,12 +108,12 @@ ClearPendingCreateOptions() {
 
 TablePathOverrideGuard::TablePathOverrideGuard(const PendingCreateOptions &opts) : active_(opts.has_table_path) {
 	if (active_)
-		DuckDBManager::Get().SetTablePathOverride(opts.table_path);
+		DuckDBManager::SetTablePathOverride(opts.table_path);
 }
 
 TablePathOverrideGuard::~TablePathOverrideGuard() {
 	if (active_)
-		DuckDBManager::Get().ClearTablePathOverride();
+		DuckDBManager::ClearTablePathOverride();
 }
 
 } // namespace pgducklake
