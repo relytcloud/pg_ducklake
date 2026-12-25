@@ -79,7 +79,8 @@ void ducklake_detach_catalog();
 
 /* Attach the "pgducklake" DuckLake catalog (OnPostInit and ducklake_initialize). */
 // migrate: upgrade a 1.0-format catalog to format 1.1 while attaching.
-void ducklake_attach_catalog(bool migrate = false);
+// own_engine: in this process's engine even if the backend's statements run in the shared worker.
+void ducklake_attach_catalog(bool migrate = false, bool own_engine = false);
 
 namespace pgducklake {
 

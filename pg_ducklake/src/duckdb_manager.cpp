@@ -57,7 +57,7 @@ ducklake_detach_catalog() {
 }
 
 void
-ducklake_attach_catalog(bool migrate) {
+ducklake_attach_catalog(bool migrate, bool own_engine) {
 	/* METADATA_CATALOG points the metadata connection's search path at the
 	 * pgducklake catalog itself, since pg_ducklake keeps metadata in PostgreSQL
 	 * rather than a separate DuckDB database, so DuckDB-native queries resolve
@@ -88,7 +88,9 @@ ducklake_attach_catalog(bool migrate) {
 	elog(DEBUG1, "Executing query: %s", query.c_str());
 
 	try {
-		if (pgducklake::RunsInWorker()) {
+		if (own_engine) {
+			pgducklake::DuckDBQueryOrThrow(*pgducklake::DuckDBManager::Get().GetConnection(), query);
+		} else if (pgducklake::RunsInWorker()) {
 			pgducklake::ReattachWorkerCatalog(options);
 		} else {
 			pgducklake::DuckDBQueryOrThrow(query);
@@ -135,7 +137,7 @@ DuckDBManager::OnPostInit(duckdb::ClientContext &context) {
 	migrate_catalog_on_attach = false;
 	// The worker can start before its database has a DuckLake; it attaches once there is one.
 	if (!pgddb::InDuckdbWorker() || PgDuckLakeMetadataManager::IsInitialized()) {
-		ducklake_attach_catalog(migrate);
+		ducklake_attach_catalog(migrate, true);
 	}
 	post_init_done_ = true;
 }

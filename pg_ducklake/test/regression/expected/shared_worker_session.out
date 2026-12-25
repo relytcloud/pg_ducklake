@@ -1,0 +1,114 @@
+-- DuckDB statements a user writes run in the shared worker on a connection kept
+-- for the backend: session state stays with the backend, shared state is refused.
+SET ducklake.use_shared_worker = on;
+SELECT ducklake.raw_query($$ SET VARIABLE sws_v = 42 $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT ducklake.raw_query($$ CREATE TEMP TABLE sws_tmp AS SELECT 7 AS x $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT ducklake.raw_query($$ SET default_null_order = 'nulls_last' $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+-- No session scope was asked for, but the engine is shared.
+SELECT ducklake.raw_query($$ SET GLOBAL default_order = 'desc' $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT ducklake.raw_query($$
+	SELECT CASE WHEN getvariable('sws_v') = 42 AND (SELECT x FROM sws_tmp) = 7
+	                 AND current_setting('default_null_order') = 'NULLS_LAST'
+	                 AND current_setting('default_order') = 'DESC'
+	            THEN 'kept' ELSE error('session state lost') END $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+-- A transaction block keeps the connection.
+BEGIN;
+CREATE TABLE sws_t (i int) USING ducklake;
+SELECT ducklake.raw_query($$ SET VARIABLE sws_v = 43 $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+COMMIT;
+SELECT ducklake.raw_query($$ SELECT CASE WHEN getvariable('sws_v') = 43 THEN 'kept' ELSE error('session state lost') END $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+DROP TABLE sws_t;
+-- Settings without a session scope would change every backend's queries.
+SELECT ducklake.raw_query($$ SET threads = 1 $$);
+ERROR:  Not implemented Error: DuckDB setting "threads" has no session scope: in the shared DuckDB worker it would change the queries of every backend, so it cannot be changed with ducklake.use_shared_worker = on
+SELECT ducklake.raw_query($$ RESET threads $$);
+ERROR:  Not implemented Error: DuckDB setting "threads" has no session scope: in the shared DuckDB worker it would change the queries of every backend, so it cannot be changed with ducklake.use_shared_worker = on
+SELECT ducklake.raw_query($$ PRAGMA threads = 1 $$);
+ERROR:  Not implemented Error: DuckDB setting "threads" has no session scope: in the shared DuckDB worker it would change the queries of every backend, so it cannot be changed with ducklake.use_shared_worker = on
+SELECT ducklake.raw_query($$ SET GLOBAL memory_limit = '1GB' $$);
+ERROR:  Not implemented Error: DuckDB setting "memory_limit" has no session scope: in the shared DuckDB worker it would change the queries of every backend, so it cannot be changed with ducklake.use_shared_worker = on
+SELECT ducklake.raw_query($$ SET lock_configuration = true $$);
+ERROR:  Not implemented Error: DuckDB setting "lock_configuration" has no session scope: in the shared DuckDB worker it would change the queries of every backend, so it cannot be changed with ducklake.use_shared_worker = on
+-- So would replacing the catalogs backends query.
+SELECT ducklake.raw_query($$ DETACH pgducklake $$);
+ERROR:  Not implemented Error: cannot detach database "pgducklake": the shared DuckDB worker manages it (ducklake.use_shared_worker = on)
+SELECT ducklake.raw_query($$ ATTACH ':memory:' AS pgducklake $$);
+ERROR:  Not implemented Error: cannot attach database "pgducklake": the shared DuckDB worker manages it (ducklake.use_shared_worker = on)
+SELECT ducklake.raw_query($$ ATTACH ':memory:' AS pgdl000001 $$);
+ERROR:  Not implemented Error: cannot attach database "pgdl000001": the shared DuckDB worker manages it (ducklake.use_shared_worker = on)
+-- A transaction the statement opens ends with it.
+SELECT ducklake.raw_query($$ BEGIN $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+SELECT ducklake.raw_query($$ BEGIN $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+-- Another backend sees none of the session state.
+\c -
+SET ducklake.use_shared_worker = on;
+SELECT ducklake.raw_query($$
+	SELECT CASE WHEN getvariable('sws_v') IS NULL
+	                 AND (SELECT count(*) FROM duckdb_tables() WHERE table_name = 'sws_tmp') = 0
+	                 AND current_setting('default_null_order') <> 'NULLS_LAST'
+	                 AND current_setting('default_order') <> 'DESC'
+	            THEN 'clean' ELSE error('session state leaked') END $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+-- recycle_ddb() starts the backend's worker session over.
+SELECT ducklake.raw_query($$ SET VARIABLE sws_v = 1 $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
+CALL ducklake.recycle_ddb();
+SELECT ducklake.raw_query($$ SELECT CASE WHEN getvariable('sws_v') IS NULL THEN 'clean' ELSE error('session state kept') END $$);
+ raw_query 
+-----------
+ 
+(1 row)
+
