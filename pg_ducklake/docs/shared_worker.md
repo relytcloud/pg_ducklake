@@ -20,6 +20,17 @@ query needs is sent back to the dispatching backend, which runs it inside its
 own transaction and snapshot exactly as it would in-process, so permissions and
 visibility are unchanged.
 
+Rows the worker needs from PostgreSQL (the inlined rows of a DuckLake table,
+the metadata tables `ducklake.freeze()` copies, PostgreSQL tables a dispatched
+query reads) are streamed the same way: the backend opens a cursor for the
+scan and the worker fetches it batch by batch as DuckDB asks for rows, at most
+`ducklake.worker_scan_batch_size` at a time, so neither side holds more than
+one batch of a scan. The cursor keeps the snapshot it was opened with and is
+closed when the scan is exhausted or its query ends in the worker; a scan cut
+short by a `LIMIT` stops fetching. The cursor of a query the backend abandoned
+(a closed cursor, a cancel) goes with the next dispatched statement or the end
+of the (sub)transaction, whichever comes first.
+
 ```sql
 SET ducklake.use_shared_worker = on;
 SELECT count(*) FROM my_ducklake_table;   -- planned and run in the worker
@@ -95,6 +106,7 @@ options). Secrets are still shared by the whole engine.
 | [`ducklake.worker_page_size`](settings.md#ducklakeworker_page_size) | Size of one result page |
 | [`ducklake.worker_arena_pages`](settings.md#ducklakeworker_arena_pages) | Result pages shared by all dispatched queries |
 | [`ducklake.worker_reserved_pages`](settings.md#ducklakeworker_reserved_pages) | Pages reserved for each dispatched query |
+| [`ducklake.worker_scan_batch_size`](settings.md#ducklakeworker_scan_batch_size) | Size of one batch of rows a backend reads for the worker |
 
 The engine settings are read when the worker starts; after changing them,
 terminate the worker (`pg_terminate_backend()` on its pid) and the next
@@ -170,8 +182,10 @@ A query that did not change `total_sessions` ran in-process.
   `ducklake.last_committed_snapshot()` does not report commits made in the
   worker.
 - Planning costs one extra round trip to the worker per plan.
-- Inlined rows of a table are shipped whole from the backend to the worker
-  for each query that reads them.
+- Inlined rows of a table are shipped from the backend to the worker, batch
+  by batch, for each query that reads them.
+- A scan that the backend runs for the worker is not parallel, and a query
+  cancel is noticed between two of its batches.
 - The worker's S3/Azure secrets come from the user mappings visible to the
   bootstrap superuser, i.e. `PUBLIC` mappings on the `ducklake_secret` servers.
   Per-user mappings are not honored for dispatched queries.

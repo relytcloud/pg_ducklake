@@ -53,5 +53,6 @@ extern char *worker_duckdb_settings;
 extern int worker_page_size;
 extern int worker_arena_pages;
 extern int worker_reserved_pages;
+extern int worker_scan_batch_size;
 
 } // namespace pgducklake

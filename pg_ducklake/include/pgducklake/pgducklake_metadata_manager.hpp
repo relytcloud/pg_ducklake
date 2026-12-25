@@ -18,7 +18,9 @@ namespace pgducklake {
 /* Worker RPC request: one kind byte followed by the placeholder-substituted SQL. */
 constexpr char WORKER_REQUEST_QUERY = 'Q';       // Query()/Execute(): materialized or error result
 constexpr char WORKER_REQUEST_COMMIT = 'C';      // ExecuteCommit(): empty or error result
-constexpr char WORKER_REQUEST_TABLE = 'T';       // SELECT over PostgreSQL relations: materialized or error result
+constexpr char WORKER_REQUEST_TABLE = 'T';       // SELECT over PostgreSQL relations: opens a cursor, first batch
+constexpr char WORKER_REQUEST_ROWS = 'R';        // like TABLE, with the snapshot and search_path of QUERY
+constexpr char WORKER_REQUEST_FETCH = 'F';       // cursor id: its next batch
 constexpr char WORKER_REQUEST_DESCRIBE = 'D';    // columns and row estimate of a PostgreSQL relation
 constexpr char WORKER_REQUEST_INDEX_ORDER = 'O'; // whether an index of a PostgreSQL relation yields an order
 
@@ -26,8 +28,18 @@ constexpr char WORKER_REQUEST_INDEX_ORDER = 'O'; // whether an index of a Postgr
  * duckdb worker's RPC service runs them on the dispatching backend. The SQL
  * must be fully placeholder-substituted. */
 duckdb::unique_ptr<duckdb::QueryResult> ExecuteMetadataQueryLocally(const duckdb::string &sql);
-/* A read of PostgreSQL relations as the current user, under the active snapshot and the caller's search_path. */
-duckdb::unique_ptr<duckdb::QueryResult> ExecuteTableQueryLocally(const duckdb::string &sql);
+/*
+ * The next batch of a cursor: at most ducklake.worker_scan_batch_size of rows, but always one row. `cursor` 0
+ * opens one over `sql` for `owner`; it comes back 0 once the cursor is exhausted or failed, which closes it.
+ * `table_read`: read PostgreSQL relations as the current user, under the active snapshot and the caller's
+ * search_path; otherwise like ExecuteMetadataQueryLocally. A cursor keeps the snapshot it was opened with and
+ * is closed with its (sub)transaction at the latest.
+ */
+duckdb::unique_ptr<duckdb::QueryResult> FetchCursorLocally(uint64_t &cursor, const duckdb::string &sql, bool table_read,
+                                                           uint64_t owner);
+/* Does not call PostgreSQL. */
+bool HasCursorsLocally(uint64_t owner);
+void CloseCursorsLocally(uint64_t owner);
 /* Throws duckdb::TransactionException on failure, like ExecuteCommit(). */
 duckdb::unique_ptr<duckdb::QueryResult> ExecuteMetadataCommitLocally(const duckdb::string &sql);
 

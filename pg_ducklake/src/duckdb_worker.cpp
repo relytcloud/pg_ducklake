@@ -93,21 +93,125 @@ namespace pgducklake {
 
 namespace {
 
-struct RegisteredRows {
-	duckdb::shared_ptr<duckdb::ColumnDataCollection> rows;
+/*
+ * Worker: the rows of a SELECT that the session's backend runs through a
+ * cursor, read batch by batch; one batch is held at a time.
+ */
+class BackendCursor {
+public:
+	BackendCursor(duckdb::ClientContext &session, char kind, const std::string &sql)
+	    : session_(session.shared_from_this()) {
+		Receive(pgddb::WorkerSessionRequest(session, std::string(1, kind) + sql));
+	}
+
+	const duckdb::vector<duckdb::LogicalType> &
+	Types() const {
+		return types_;
+	}
+	const duckdb::vector<duckdb::Identifier> &
+	Names() const {
+		return names_;
+	}
+
+	// The next rows; none once the cursor is exhausted.
+	void
+	Scan(duckdb::DataChunk &output) {
+		std::lock_guard<std::mutex> lock(mutex_);
+		for (;;) {
+			if (rows_) {
+				rows_->Scan(*scan_, output);
+				if (output.size() > 0) {
+					return;
+				}
+				rows_.reset();
+			}
+			if (id_ == 0) {
+				return;
+			}
+			auto session = session_.lock();
+			if (!session) {
+				throw duckdb::IOException("the duckdb worker session of a backend cursor is gone");
+			}
+			Receive(pgddb::WorkerSessionRequest(*session,
+			                                    WORKER_REQUEST_FETCH + std::string((const char *)&id_, sizeof(id_))));
+		}
+	}
+
+private:
+	// A reply is an encoded result followed by the cursor's id, 0 once the backend closed it.
+	void
+	Receive(std::string reply) {
+		if (reply.size() < sizeof(id_)) {
+			throw duckdb::IOException("malformed duckdb worker cursor reply");
+		}
+		memcpy(&id_, reply.data() + reply.size() - sizeof(id_), sizeof(id_));
+		reply.resize(reply.size() - sizeof(id_));
+		auto result = pgddb::DecodeQueryResult(reply);
+		if (result->HasError()) {
+			id_ = 0;
+			result->ThrowError();
+		}
+		if (types_.empty()) {
+			names_ = result->GetNames();
+		}
+		rows_ = result->TakeCollection();
+		types_ = rows_->Types();
+		scan_ = duckdb::make_uniq<duckdb::ColumnDataScanState>();
+		rows_->InitializeScan(*scan_);
+	}
+
+	std::mutex mutex_;
+	duckdb::weak_ptr<duckdb::ClientContext> session_;
+	uint64_t id_ = 0;
+	duckdb::vector<duckdb::LogicalType> types_;
+	duckdb::vector<duckdb::Identifier> names_;
+	duckdb::unique_ptr<duckdb::ColumnDataCollection> rows_;
+	duckdb::unique_ptr<duckdb::ColumnDataScanState> scan_;
+};
+
+/* Worker: a SELECT of the session's backend that can be scanned more than once, each time through its own cursor. */
+struct BackendQuery {
+	BackendQuery(duckdb::ClientContext &session_p, char kind_p, std::string sql_p)
+	    : session(session_p.shared_from_this()), kind(kind_p), sql(std::move(sql_p)),
+	      unread(duckdb::make_shared_ptr<BackendCursor>(session_p, kind, sql)), types(unread->Types()),
+	      names(unread->Names()) {
+	}
+
+	duckdb::shared_ptr<BackendCursor>
+	Open() {
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			if (unread) {
+				return std::move(unread);
+			}
+		}
+		auto context = session.lock();
+		if (!context) {
+			throw duckdb::IOException("the duckdb worker session of a backend query is gone");
+		}
+		return duckdb::make_shared_ptr<BackendCursor>(*context, kind, sql);
+	}
+
+	duckdb::weak_ptr<duckdb::ClientContext> session;
+	char kind;
+	std::string sql;
+	std::mutex mutex;
+	// Opened to learn the columns; the first scan reads it.
+	duckdb::shared_ptr<BackendCursor> unread;
+	duckdb::vector<duckdb::LogicalType> types;
 	duckdb::vector<duckdb::Identifier> names;
 };
 
 std::mutex g_backend_rows_mutex;
-std::unordered_map<uint64_t, RegisteredRows> g_backend_rows;
+std::unordered_map<uint64_t, duckdb::shared_ptr<BackendQuery>> g_backend_rows;
 uint64_t g_next_backend_rows_token = 0;
 
 struct BackendRowsBindData : public duckdb::TableFunctionData {
-	duckdb::shared_ptr<duckdb::ColumnDataCollection> rows;
+	duckdb::shared_ptr<BackendQuery> query;
 };
 
 struct BackendRowsScanState : public duckdb::GlobalTableFunctionState {
-	duckdb::ColumnDataScanState scan;
+	duckdb::shared_ptr<BackendCursor> cursor;
 };
 
 duckdb::unique_ptr<duckdb::FunctionData>
@@ -120,29 +224,28 @@ BackendRowsBind(duckdb::ClientContext &, duckdb::TableFunctionBindInput &input,
 		throw duckdb::InvalidInputException("pgducklake_backend_rows: unknown token");
 	}
 	auto bind_data = duckdb::make_uniq<BackendRowsBindData>();
-	bind_data->rows = entry->second.rows;
-	return_types = bind_data->rows->Types();
-	names = entry->second.names;
+	bind_data->query = entry->second;
+	return_types = bind_data->query->types;
+	names = bind_data->query->names;
 	return std::move(bind_data);
 }
 
 duckdb::unique_ptr<duckdb::GlobalTableFunctionState>
 BackendRowsInit(duckdb::ClientContext &, duckdb::TableFunctionInitInput &input) {
 	auto state = duckdb::make_uniq<BackendRowsScanState>();
-	input.bind_data->Cast<BackendRowsBindData>().rows->InitializeScan(state->scan);
+	state->cursor = input.bind_data->Cast<BackendRowsBindData>().query->Open();
 	return std::move(state);
 }
 
 void
 BackendRowsScan(duckdb::ClientContext &, duckdb::TableFunctionInput &input, duckdb::DataChunk &output) {
-	auto &rows = *input.bind_data->Cast<BackendRowsBindData>().rows;
-	rows.Scan(input.global_state->Cast<BackendRowsScanState>().scan, output);
+	input.global_state->Cast<BackendRowsScanState>().cursor->Scan(output);
 }
 
 /*
  * Worker: scan of a PostgreSQL relation. The dispatching backend runs the
- * scan's SELECT over SPI, so the rows are those its user, snapshot and
- * transaction see; the worker holds the result in memory.
+ * scan's SELECT through a cursor, so the rows are those its user, snapshot and
+ * transaction see.
  */
 struct BackendTableBindData : public pgddb::PostgresScanFunctionData {
 	BackendTableBindData(std::string schema_p, std::string table_p, uint64_t cardinality)
@@ -163,20 +266,10 @@ struct BackendTableBindData : public pgddb::PostgresScanFunctionData {
 };
 
 struct BackendTableScanState : public duckdb::GlobalTableFunctionState {
-	duckdb::unique_ptr<duckdb::ColumnDataCollection> rows;
-	duckdb::ColumnDataScanState scan;
+	duckdb::unique_ptr<BackendCursor> cursor;
 	bool counts_only = false;
 	duckdb::idx_t uncounted = 0;
 };
-
-duckdb::unique_ptr<duckdb::QueryResult>
-RequestFromBackend(duckdb::ClientContext &context, char kind, const std::string &request) {
-	auto result = pgddb::DecodeQueryResult(pgddb::WorkerSessionRequest(context, std::string(1, kind) + request));
-	if (result->HasError()) {
-		result->ThrowError();
-	}
-	return result;
-}
 
 std::string
 QuotePostgresIdentifier(const std::string &name) {
@@ -239,15 +332,15 @@ BackendTableInit(duckdb::ClientContext &context, duckdb::TableFunctionInitInput 
 	duckdb::vector<duckdb::column_t> output_columns;
 	auto relation = QuotePostgresIdentifier(bind_data.schema) + "." + QuotePostgresIdentifier(bind_data.table);
 	auto query = pgddb::PostgresScanQuery(input, relation, bind_data.column_names, output_columns);
-	auto result = RequestFromBackend(context, WORKER_REQUEST_TABLE, query);
 
 	auto state = duckdb::make_uniq<BackendTableScanState>();
+	state->cursor = duckdb::make_uniq<BackendCursor>(context, WORKER_REQUEST_TABLE, query);
 	state->counts_only = pgddb::PostgresScanCountsOnly(input);
 	if (state->counts_only) {
-		state->uncounted = result->Fetch()->GetValue(0, 0).GetValue<uint64_t>();
-	} else {
-		state->rows = result->TakeCollection();
-		state->rows->InitializeScan(state->scan);
+		duckdb::DataChunk count;
+		count.Initialize(duckdb::Allocator::DefaultAllocator(), state->cursor->Types());
+		state->cursor->Scan(count);
+		state->uncounted = count.GetValue(0, 0).GetValue<uint64_t>();
 	}
 	return std::move(state);
 }
@@ -256,7 +349,7 @@ void
 BackendTableScan(duckdb::ClientContext &, duckdb::TableFunctionInput &input, duckdb::DataChunk &output) {
 	auto &state = input.global_state->Cast<BackendTableScanState>();
 	if (!state.counts_only) {
-		state.rows->Scan(state.scan, output);
+		state.cursor->Scan(output);
 		return;
 	}
 	auto count = duckdb::MinValue<duckdb::idx_t>(state.uncounted, STANDARD_VECTOR_SIZE);
@@ -286,13 +379,13 @@ BackendTableReplacementScan(duckdb::ClientContext &context, duckdb::ReplacementS
 duckdb::unique_ptr<duckdb::FunctionData>
 MetadataTableBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput &input,
                   duckdb::vector<duckdb::LogicalType> &return_types, duckdb::vector<duckdb::Identifier> &names) {
-	auto rows = RequestFromBackend(context, WORKER_REQUEST_TABLE,
-	                               "SELECT * FROM \"" PGDUCKLAKE_PG_SCHEMA "\"." +
-	                                   QuotePostgresIdentifier(input.inputs[0].GetValue<std::string>()));
 	auto bind_data = duckdb::make_uniq<BackendRowsBindData>();
-	names = rows->GetNames();
-	bind_data->rows = rows->TakeCollection();
-	return_types = bind_data->rows->Types();
+	bind_data->query =
+	    duckdb::make_shared_ptr<BackendQuery>(context, WORKER_REQUEST_TABLE,
+	                                          "SELECT * FROM \"" PGDUCKLAKE_PG_SCHEMA "\"." +
+	                                              QuotePostgresIdentifier(input.inputs[0].GetValue<std::string>()));
+	return_types = bind_data->query->types;
+	names = bind_data->query->names;
 	return std::move(bind_data);
 }
 
@@ -844,13 +937,11 @@ DuckLakeWorker::RewriteText(const pgddb::QueryFrame &frame, std::string &message
 	}
 }
 
-BackendRows::BackendRows(duckdb::QueryResult &result) {
-	RegisteredRows registered;
-	registered.rows = result.TakeCollection();
-	registered.names = result.GetNames();
+BackendRows::BackendRows(duckdb::ClientContext &session, const std::string &sql) {
+	auto query = duckdb::make_shared_ptr<BackendQuery>(session, WORKER_REQUEST_ROWS, sql);
 	std::lock_guard<std::mutex> lock(g_backend_rows_mutex);
 	token_ = ++g_next_backend_rows_token;
-	g_backend_rows.emplace(token_, std::move(registered));
+	g_backend_rows.emplace(token_, std::move(query));
 }
 
 BackendRows::~BackendRows() {
@@ -933,7 +1024,7 @@ DuckLakeWorker::BeforeSession() {
 }
 
 /* A reply is one shm_mq message, which the worker receives into a single allocation of at most 1 GB. */
-static constexpr size_t MAX_TABLE_REPLY = 512 * 1024 * 1024;
+static constexpr size_t MAX_CURSOR_REPLY = 512 * 1024 * 1024;
 /* The attach may have cached metadata this transaction wrote; it is replaced when such a transaction aborts. */
 static bool dispatched_after_write = false;
 
@@ -945,15 +1036,53 @@ ServingWorkerRequest() {
 	return serving_request;
 }
 
+/* Dispatches that were dropped while they had cursors; PostgreSQL could not be called then. */
+static std::vector<uint64_t> dropped_dispatches;
+
+static void
+CloseDroppedCursors() {
+	while (!dropped_dispatches.empty()) {
+		uint64_t dispatch = dropped_dispatches.back();
+		dropped_dispatches.pop_back();
+		CloseCursorsLocally(dispatch);
+	}
+}
+
+void
+DuckLakeWorker::DispatchEnded(uint64_t dispatch, bool in_statement) {
+	if (in_statement) {
+		CloseCursorsLocally(dispatch);
+	} else if (HasCursorsLocally(dispatch)) {
+		dropped_dispatches.push_back(dispatch);
+	}
+}
+
+/* Backend: a batch of a cursor (see BackendCursor::Receive), which is opened over `sql` when `cursor` is 0. */
+static std::string
+ServeCursor(uint64_t dispatch, uint64_t cursor, const duckdb::string &sql, bool table_read) {
+	auto result = FetchCursorLocally(cursor, sql, table_read, dispatch);
+	auto reply = pgddb::EncodeQueryResult(*result);
+	if (reply.size() > MAX_CURSOR_REPLY) {
+		cursor = 0;
+		duckdb::QueryResult error(duckdb::ErrorData(
+		    duckdb::ExceptionType::OUT_OF_RANGE,
+		    "a row this query reads from PostgreSQL is too large to send to the shared DuckDB worker"));
+		reply = pgddb::EncodeQueryResult(error);
+	}
+	reply.append((const char *)&cursor, sizeof(cursor));
+	return reply;
+}
+
 /* Backend, inside the dispatching statement: run the worker's metadata SQL over
- * SPI exactly like the in-process path and ship back the materialized result. */
+ * SPI exactly like the in-process path and ship back the result. */
 std::string
-DuckLakeWorker::ServeRequest(const std::string &request) {
+DuckLakeWorker::ServeRequest(uint64_t dispatch, const std::string &request) {
 	if (request.empty()) {
 		throw duckdb::IOException("empty duckdb worker request");
 	}
+	CloseDroppedCursors();
 	duckdb::string sql = request.substr(1);
-	duckdb::unique_ptr<duckdb::QueryResult> result;
+	std::string reply;
 	serving_request = true;
 	struct Served {
 		~Served() {
@@ -962,37 +1091,42 @@ DuckLakeWorker::ServeRequest(const std::string &request) {
 	} served;
 	switch (request[0]) {
 	case WORKER_REQUEST_QUERY:
-		result = ExecuteMetadataQueryLocally(sql);
+		reply = pgddb::EncodeQueryResult(*ExecuteMetadataQueryLocally(sql));
 		break;
-	case WORKER_REQUEST_TABLE: {
-		result = ExecuteTableQueryLocally(sql);
-		auto reply = pgddb::EncodeQueryResult(*result);
-		if (reply.size() <= MAX_TABLE_REPLY) {
-			return reply;
+	case WORKER_REQUEST_TABLE:
+		return ServeCursor(dispatch, 0, sql, true);
+	case WORKER_REQUEST_ROWS:
+		reply = ServeCursor(dispatch, 0, sql, false);
+		break;
+	case WORKER_REQUEST_FETCH: {
+		uint64_t cursor;
+		if (sql.size() != sizeof(cursor)) {
+			throw duckdb::IOException("malformed duckdb worker fetch request");
 		}
-		result = duckdb::make_uniq<duckdb::QueryResult>(duckdb::ErrorData(
-		    duckdb::ExceptionType::OUT_OF_RANGE,
-		    "the rows this query reads from PostgreSQL tables are too large to send to the shared DuckDB worker"));
-		break;
+		memcpy(&cursor, sql.data(), sizeof(cursor));
+		return ServeCursor(dispatch, cursor, sql, false);
 	}
 	case WORKER_REQUEST_DESCRIBE:
 		return DescribeTable(sql);
 	case WORKER_REQUEST_INDEX_ORDER:
 		return IndexSupportsOrder(sql);
-	case WORKER_REQUEST_COMMIT:
+	case WORKER_REQUEST_COMMIT: {
+		duckdb::unique_ptr<duckdb::QueryResult> result;
 		try {
 			result = ExecuteMetadataCommitLocally(sql);
 		} catch (const std::exception &ex) {
 			result = duckdb::make_uniq<duckdb::QueryResult>(duckdb::ErrorData(ex));
 		}
+		reply = pgddb::EncodeQueryResult(*result);
 		break;
+	}
 	default:
 		throw duckdb::IOException("unknown duckdb worker request kind %d", (int)request[0]);
 	}
 	if (TransactionIdIsValid(GetTopTransactionIdIfAny())) {
 		dispatched_after_write = true;
 	}
-	return pgddb::EncodeQueryResult(*result);
+	return reply;
 }
 
 /* Set by the transaction's first dispatched write; from then on all its DuckDB statements run in the worker. */
@@ -1194,6 +1328,8 @@ BackendCatalogXactCallback(XactEvent event, void *) {
 		backend_catalog_generation++;
 	}
 	if (event == XACT_EVENT_ABORT || event == XACT_EVENT_COMMIT) {
+		// Their cursors went with the transaction.
+		dropped_dispatches.clear();
 		serving_request = false;
 		dispatched_after_write = false;
 		worker_transaction_open = false;
@@ -1239,6 +1375,7 @@ DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefi
 		return nullptr;
 	}
 	CheckWorkerTransactionFree();
+	CloseDroppedCursors();
 	bool explains = sql_prefix && sql_prefix[0] != '\0';
 	bool writes = query->commandType != CMD_SELECT && !describe_only && (!explains || strstr(sql_prefix, "ANALYZE"));
 	if (writes && IsSubTransaction()) {

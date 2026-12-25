@@ -85,8 +85,12 @@ struct WorkerInternals {
 		w.RewriteText(frame, message);
 	}
 	static std::string
-	ServeRequest(DuckdbWorker &w, const std::string &request) {
-		return w.ServeRequest(request);
+	ServeRequest(DuckdbWorker &w, uint64_t dispatch, const std::string &request) {
+		return w.ServeRequest(dispatch, request);
+	}
+	static void
+	DispatchEnded(DuckdbWorker &w, uint64_t dispatch, bool in_statement) {
+		w.DispatchEnded(dispatch, in_statement);
 	}
 };
 
@@ -240,6 +244,11 @@ private:
 	duckdb::unique_ptr<duckdb::DataChunk> ReceiveOne(bool &received);
 	// Reports the page of the chunk just consumed; must run before any wait.
 	void FreeHeldPage();
+	// Tells the extension, once, that no more requests of this dispatch follow.
+	void End(bool in_statement);
+
+	uint64_t id_;
+	bool ended_ = false;
 
 	dsm_handle arena_handle_ = 0;
 	dsm_segment *arena_seg_ = nullptr;
@@ -269,6 +278,7 @@ namespace {
 
 std::vector<BackendSession *> g_backend_sessions;
 bool g_backend_exit_hook = false;
+uint64_t g_next_dispatch = 0;
 
 // Arena mappings are shared by this backend's sessions: dsm_attach refuses to
 // map a handle twice, and dispatches nest (a function called from a
@@ -355,7 +365,7 @@ BackendExitCallback(int, Datum) {
 } // namespace
 
 BackendSession::BackendSession(DuckdbWorker &worker)
-    : subxid(GetCurrentSubTransactionId()), worker_(worker), dboid_(MyDatabaseId) {
+    : subxid(GetCurrentSubTransactionId()), id_(++g_next_dispatch), worker_(worker), dboid_(MyDatabaseId) {
 	if (!g_backend_exit_hook) {
 		before_shmem_exit(BackendExitCallback, 0);
 		g_backend_exit_hook = true;
@@ -380,6 +390,7 @@ BackendSession::Release() {
 		return;
 	}
 	released_ = true;
+	End(false);
 	if (req_) {
 		shm_mq_detach(req_);
 		req_ = nullptr;
@@ -632,6 +643,15 @@ BackendSession::Open(QueryFrame &frame) {
 }
 
 void
+BackendSession::End(bool in_statement) {
+	if (ended_) {
+		return;
+	}
+	ended_ = true;
+	WorkerInternals::DispatchEnded(worker_, id_, in_statement);
+}
+
+void
 BackendSession::FreeHeldPage() {
 	if (held_page_ == NO_PAGE || released_) {
 		return;
@@ -684,14 +704,23 @@ BackendSession::ReceiveOne(bool &received) {
 	}
 	case FrameTag::DONE:
 		done_ = true;
+		End(true);
 		return nullptr;
-	case FrameTag::QUERY_ERROR:
+	case FrameTag::QUERY_ERROR: {
 		done_ = true;
 		query_failed_ = true;
-		DecodeErrorFrame(bytes, len).Throw();
+		auto error = DecodeErrorFrame(bytes, len);
+		try {
+			End(true);
+		} catch (std::exception &) {
+		}
+		error.Throw();
+	}
 	case FrameTag::RPC: {
-		std::string reply = WorkerInternals::ServeRequest(worker_, DecodePayloadFrame(bytes, len));
+		std::string reply = WorkerInternals::ServeRequest(worker_, id_, DecodePayloadFrame(bytes, len));
 		Send(EncodeRpcReplyFrame(reply));
+		// A request can take long, and the worker may have the next frame ready already.
+		CheckInterrupts();
 		return nullptr;
 	}
 	default:
