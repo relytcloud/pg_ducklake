@@ -602,7 +602,7 @@ namespace pgducklake {
 
 void
 InitFDW() {
-	// libpgddb's deparser uses this hook for the DuckDB-qualified name of
+	// The pgddb deparser uses this hook for the DuckDB-qualified name of
 	// ducklake_fdw foreign tables (servers are ATTACHed as fdw_db_* aliases).
 	Register_pgddb_relation_name(GetDucklakeForeignTableName);
 

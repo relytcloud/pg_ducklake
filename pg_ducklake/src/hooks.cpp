@@ -320,7 +320,7 @@ RewriteRegclassFunctions(Query *parse) {
 	return parse;
 }
 
-/* True if any RTE's relation has a table-AM registered in libpgddb's
+/* True if any RTE's relation has a table-AM registered in pgddb's
  * per-process registry (i.e. a ducklake-AM table for this consumer). */
 static bool
 QueryReferencesRegisteredTableAm(Node *node, void *context) {
@@ -513,7 +513,7 @@ DucklakePlannerHook(Query *parse, const char *query_string, int cursor_options, 
 	pgducklake::RegisterForeignTablesInQuery(parse);
 
 	/* Any ducklake-AM table or ducklake-only function routes the whole
-	 * query to DuckDB via libpgddb's CustomScan. */
+	 * query to DuckDB via the pgddb CustomScan. */
 	bool refs_ducklake_only_func = QueryReferencesDucklakeOnlyFunc((Node *)parse, NULL);
 	if (QueryReferencesRegisteredTableAm((Node *)parse, NULL) || refs_ducklake_only_func ||
 	    pgducklake::QueryReferencesDucklakeForeignTable(parse)) {

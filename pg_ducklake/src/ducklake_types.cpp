@@ -112,7 +112,7 @@ VariantOid() {
 	return LookupDucklakeType("variant", &cached);
 }
 
-// libpgddb type hooks: each returns false to decline so the kernel falls through to the next hook.
+// pgddb type hooks: each returns false to decline so the kernel falls through to the next hook.
 
 // ducklake.variant is a varlena text on the PG side. Mapping it to DuckDB's
 // VARIANT logical type makes DuckLake store it as variant in its catalog;
