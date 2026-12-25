@@ -31,6 +31,8 @@
 
 #include <duckdb/common/error_data.hpp>
 #include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/schema_catalog_entry.hpp>
+#include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/common/exception.hpp>
 #include <duckdb/common/string_util.hpp>
 #include <duckdb/common/types/column/column_data_collection.hpp>
@@ -119,6 +121,51 @@ RegisterBackendRowsFunction(duckdb::DatabaseInstance &db) {
 	duckdb::CreateTableFunctionInfo info(function);
 	duckdb::Catalog::GetSystemCatalog(db).CreateTableFunction(duckdb::CatalogTransaction::GetSystemTransaction(db),
 	                                                          info);
+}
+
+bool
+IsIdentifierChar(char c) {
+	return isalnum((unsigned char)c) || c == '_';
+}
+
+/* `sql` with the DuckLake named as `catalog` instead of PGDUCKLAKE_DUCKDB_CATALOG. */
+std::string
+RenameCatalog(const std::string &sql, const std::string &catalog) {
+	const std::string name = PGDUCKLAKE_DUCKDB_CATALOG;
+	std::string text;
+	for (size_t i = 0; i < sql.size();) {
+		bool match = sql.compare(i, name.size(), name) == 0 && (i == 0 || !IsIdentifierChar(sql[i - 1])) &&
+		             (i + name.size() == sql.size() || !IsIdentifierChar(sql[i + name.size()]));
+		text += match ? catalog : std::string(1, sql[i]);
+		i += match ? name.size() : 1;
+	}
+	return text;
+}
+
+duckdb::table_function_bind_replace_t builtin_query_bind_replace;
+
+duckdb::unique_ptr<duckdb::TableRef>
+SessionQueryBindReplace(duckdb::ClientContext &context, duckdb::TableFunctionBindInput &input) {
+	if (!input.inputs[0].IsNull()) {
+		input.inputs[0] = duckdb::Value(RenameCatalog(input.inputs[0].ToString(), SessionCatalogName(context)));
+	}
+	return builtin_query_bind_replace(context, input);
+}
+
+/* The text given to query() names the DuckLake like a backend does. */
+void
+OverrideQueryFunction(duckdb::DatabaseInstance &db) {
+	auto &catalog = duckdb::Catalog::GetSystemCatalog(db);
+	auto transaction = duckdb::CatalogTransaction::GetSystemTransaction(db);
+	auto entry = catalog.GetSchema(transaction, duckdb::Identifier(DEFAULT_SCHEMA))
+	                 .GetEntry(transaction, duckdb::CatalogType::TABLE_FUNCTION_ENTRY, duckdb::Identifier("query"));
+	duckdb::TableFunction function = *entry->Cast<duckdb::TableFunctionCatalogEntry>().functions.functions[0];
+	builtin_query_bind_replace = function.bind_replace;
+	function.bind_replace = SessionQueryBindReplace;
+	duckdb::CreateTableFunctionInfo info(function);
+	info.internal = true;
+	info.on_conflict = duckdb::OnCreateConflict::REPLACE_ON_CONFLICT;
+	catalog.CreateTableFunction(transaction, info);
 }
 
 } // namespace
@@ -268,6 +315,7 @@ DuckLakeWorker::Prime() {
 	auto &manager = DuckDBManager::Get();
 	manager.GetConnection();
 	RegisterBackendRowsFunction(*manager.GetDatabase().instance);
+	OverrideQueryFunction(*manager.GetDatabase().instance);
 	return manager.GetDatabase();
 }
 
@@ -433,21 +481,9 @@ RunsInWorker() {
 	return use_shared_worker && !creating_extension && !pgddb::InDuckdbWorker() && !BackendEngineInTransaction();
 }
 
-static bool
-IsIdentifierChar(char c) {
-	return isalnum((unsigned char)c) || c == '_';
-}
-
 duckdb::unique_ptr<duckdb::QueryResult>
 QueryInWorker(const std::string &sql) {
-	const std::string name = PGDUCKLAKE_DUCKDB_CATALOG;
-	std::string text;
-	for (size_t i = 0; i < sql.size();) {
-		bool match = sql.compare(i, name.size(), name) == 0 && (i == 0 || !IsIdentifierChar(sql[i - 1])) &&
-		             (i + name.size() == sql.size() || !IsIdentifierChar(sql[i + name.size()]));
-		text += match ? std::string(BackendCatalogName()) : std::string(1, sql[i]);
-		i += match ? name.size() : 1;
-	}
+	std::string text = RenameCatalog(sql, BackendCatalogName());
 	if (!worker_transaction_open && IsSubTransaction()) {
 		throw duckdb::NotImplementedException("SAVEPOINT and subtransactions are not supported in DuckDB");
 	}
@@ -462,10 +498,18 @@ QueryInWorker(const std::string &sql) {
 	for (auto &column : schema.names) {
 		names.emplace_back(column);
 	}
-	auto collection =
-	    duckdb::make_uniq<duckdb::ColumnDataCollection>(duckdb::Allocator::DefaultAllocator(), schema.types);
+	// The schema of a statement the worker binds only when it runs has no usable types.
+	duckdb::unique_ptr<duckdb::ColumnDataCollection> collection;
 	while (auto chunk = remote->Fetch()) {
+		if (!collection) {
+			collection = duckdb::make_uniq<duckdb::ColumnDataCollection>(duckdb::Allocator::DefaultAllocator(),
+			                                                             chunk->GetTypes());
+		}
 		collection->Append(*chunk);
+	}
+	if (!collection) {
+		collection =
+		    duckdb::make_uniq<duckdb::ColumnDataCollection>(duckdb::Allocator::DefaultAllocator(), schema.types);
 	}
 	return duckdb::make_uniq<duckdb::QueryResult>(duckdb::StatementType::SELECT_STATEMENT,
 	                                              duckdb::StatementProperties(), std::move(names),
