@@ -27,8 +27,6 @@ struct PostgresScanGlobalState : public duckdb::GlobalTableFunctionState {
 	void UnregisterLocalState();
 
 private:
-	std::optional<duckdb::string> ExtractQueryFilters(const duckdb::Expression &expr, const char *column_name,
-	                                                  bool is_inside_optional_filter);
 	PostgresScanGlobalState(const PostgresScanGlobalState &) = delete;
 	PostgresScanGlobalState &operator=(const PostgresScanGlobalState &) = delete;
 
@@ -77,6 +75,12 @@ struct PostgresOrderBySpec {
 struct PostgresScanFunctionData : public duckdb::TableFunctionData {
 	PostgresScanFunctionData(Relation rel, uint64_t cardinality, Snapshot snapshot);
 	~PostgresScanFunctionData() override;
+	// The relation's name as EXPLAIN shows it.
+	virtual duckdb::string TableName() const;
+	// True if a btree index returns the rows in the order of `orders`, whose
+	// columns have the attribute numbers `order_attrs`.
+	virtual bool IndexSupportsOrder(duckdb::ClientContext &context, const duckdb::vector<AttrNumber> &order_attrs,
+	                                const duckdb::vector<PostgresOrderBySpec> &orders) const;
 	duckdb::vector<duckdb::string> complex_filters;
 	duckdb::vector<PostgresOrderBySpec> order_bys;
 	// Set when a Top-N (ORDER BY + LIMIT) is pushed: emit LIMIT/OFFSET in the scan query.
@@ -108,6 +112,19 @@ struct PostgresScanTableFunction : public duckdb::TableFunction {
 	                                                                          const duckdb::FunctionData *data);
 	static duckdb::InsertionOrderPreservingMap<duckdb::string> ToString(duckdb::TableFunctionToStringInput &input);
 };
+
+// The scan's SELECT with its projection and pushed-down filters, order and limit, free
+// of PostgreSQL calls. The bind data is a PostgresScanFunctionData; `relation` and
+// `column_names` (one per table column, in DuckDB column order) are already quoted;
+// `output_columns` receives the table columns the query returns.
+duckdb::string PostgresScanQuery(const duckdb::TableFunctionInitInput &input, const duckdb::string &relation,
+                                 const duckdb::vector<duckdb::string> &column_names,
+                                 duckdb::vector<duckdb::column_t> &output_columns);
+// True when the scan needs only the number of rows; PostgresScanQuery then counts them.
+bool PostgresScanCountsOnly(const duckdb::TableFunctionInitInput &input);
+// TableFunction::pushdown_expression: the filters PostgresScanQuery can express.
+bool PostgresScanPushdownExpression(duckdb::ClientContext &context, const duckdb::LogicalGet &get,
+                                    duckdb::Expression &expr);
 
 extern int duckdb_threads_for_postgres_scan;
 

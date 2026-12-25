@@ -2,6 +2,7 @@
 
 #include "pgducklake/constants.hpp"
 #include "pgducklake/duckdb_manager.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/ducklake_types.hpp"
 #include "pgducklake/guc.hpp"
 
@@ -1109,17 +1110,43 @@ RotateVolatileBuffer_Cpp(Oid relid) {
 	return rotate;
 }
 
+/* A backend with an engine reads the buffer tables in place; without one the worker fetches them from it. */
+bool
+FlushesInWorker() {
+	return !backend_duckdb && RunsInWorker();
+}
+
 void
 CommitDuckDB() {
+	if (FlushesInWorker()) {
+		if (WorkerTransactionOpen())
+			CommitWorkerTransaction();
+		return;
+	}
 	auto *connection = DuckDBManager::Get().GetConnection();
 	if (connection->context->transaction.HasActiveTransaction())
 		DuckDBQueryOrThrow(*connection, "COMMIT");
 }
 
+void
+RollbackDuckDB() {
+	if (FlushesInWorker())
+		RollbackWorkerTransaction();
+	else
+		DuckDBQueryOrThrow(*DuckDBManager::Get().GetConnection(), "ROLLBACK");
+}
+
+void
+RunInOpenTransaction(const std::string &query) {
+	if (FlushesInWorker())
+		QueryInWorker(query, /*force_transaction=*/true);
+	else
+		DuckDBQueryOrThrow(*DuckDBManager::Get().GetConnection(/*force_transaction=*/true), query);
+}
+
 /* Stage the given tombstones and rows in a new DuckDB transaction; data files are written here. */
 void
 WriteBuffer(Oid relid, const std::vector<Oid> &data_relids, const std::vector<Oid> &delete_relids) {
-	auto *connection = DuckDBManager::Get().GetConnection(/*force_transaction=*/true);
 	std::string lake_table = pgddb_relation_name(relid);
 
 	if (!delete_relids.empty()) {
@@ -1127,7 +1154,7 @@ WriteBuffer(Oid relid, const std::vector<Oid> &data_relids, const std::vector<Oi
 		for (Oid delete_relid : delete_relids)
 			tombstones += std::string(tombstones.empty() ? "" : " UNION ALL ") + "SELECT row_id FROM " +
 			              pgddb_relation_name(delete_relid);
-		DuckDBQueryOrThrow(*connection, "DELETE FROM " + lake_table + " WHERE rowid IN (" + tombstones + ")");
+		RunInOpenTransaction("DELETE FROM " + lake_table + " WHERE rowid IN (" + tombstones + ")");
 	}
 	if (data_relids.empty())
 		return;
@@ -1147,7 +1174,7 @@ WriteBuffer(Oid relid, const std::vector<Oid> &data_relids, const std::vector<Oi
 	for (Oid data_relid : data_relids)
 		rows += std::string(rows.empty() ? "" : " UNION ALL ") + "SELECT " + columns + " FROM " +
 		        pgddb_relation_name(data_relid);
-	DuckDBQueryOrThrow(*connection, "INSERT INTO " + lake_table + " (" + columns + ") " + rows);
+	RunInOpenTransaction("INSERT INTO " + lake_table + " (" + columns + ") " + rows);
 }
 
 void
@@ -1278,7 +1305,7 @@ DrainVolatileBuffer_Cpp(Oid relid) {
 	int64 final_deletes = CountRows(frozen_delete);
 	if (final_rows != rows || final_deletes != deletes) {
 		/* The frozen generation changed while it was written, e.g. a DELETE removed a frozen row. */
-		DuckDBQueryOrThrow("ROLLBACK");
+		RollbackDuckDB();
 		WriteBuffer(relid, final_rows > 0 ? std::vector<Oid> {frozen_data} : std::vector<Oid> {},
 		            final_deletes > 0 ? std::vector<Oid> {frozen_delete} : std::vector<Oid> {});
 	}
