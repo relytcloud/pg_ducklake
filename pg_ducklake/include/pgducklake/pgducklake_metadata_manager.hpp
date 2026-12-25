@@ -18,11 +18,14 @@ namespace pgducklake {
 /* Worker RPC request: one kind byte followed by the placeholder-substituted SQL. */
 constexpr char WORKER_REQUEST_QUERY = 'Q';  // Query()/Execute(): materialized or error result
 constexpr char WORKER_REQUEST_COMMIT = 'C'; // ExecuteCommit(): empty or error result
+constexpr char WORKER_REQUEST_TABLE = 'T';  // all rows of the named metadata table
 
 /* In-process SPI primitives behind Query()/Execute() and ExecuteCommit(); the
  * duckdb worker's RPC service runs them on the dispatching backend. The SQL
  * must be fully placeholder-substituted. */
 duckdb::unique_ptr<duckdb::QueryResult> ExecuteMetadataQueryLocally(const duckdb::string &sql);
+// The rows of a metadata table as the calling statement's snapshot sees them.
+duckdb::unique_ptr<duckdb::QueryResult> ReadMetadataTableLocally(const duckdb::string &table);
 /* Throws duckdb::TransactionException on failure, like ExecuteCommit(). */
 duckdb::unique_ptr<duckdb::QueryResult> ExecuteMetadataCommitLocally(const duckdb::string &sql);
 

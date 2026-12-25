@@ -199,7 +199,8 @@ GetDucklakeForeignTableName(Oid relid) {
 	                quote_identifier(table_name));
 }
 
-/* Runs where this backend's queries on foreign tables run: its own engine if it may have one, else the shared worker. */
+/* Runs where this backend's queries on foreign tables run: its own engine if it may have one, else the shared worker.
+ */
 static duckdb::unique_ptr<duckdb::QueryResult>
 FdwQuery(const duckdb::string &query) {
 	if (pgducklake::backend_duckdb) {

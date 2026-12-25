@@ -11,6 +11,7 @@
 
 #include "pgducklake/constants.hpp"
 #include "pgducklake/duckdb_manager.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 
 #include <duckdb/common/string_util.hpp>
 #include <duckdb/parser/keyword_helper.hpp>
@@ -22,6 +23,7 @@ extern "C" {
 
 #include "catalog/namespace.h"
 #include "fmgr.h"
+#include "miscadmin.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
 }
@@ -62,11 +64,15 @@ static const char *metadata_tables[] = {
     "ducklake_view_column_tag",
 };
 
-static constexpr const char *FROZEN_DB = "__pgducklake_frozen__";
+/* Per backend: in the shared worker every backend sees the attach. */
+static std::string
+FrozenDB() {
+	return duckdb::StringUtil::Format("__pgducklake_frozen_%d__", (int)MyProcPid);
+}
 
 static void
 DetachFrozenDB() {
-	auto detach = duckdb::StringUtil::Format("DETACH %s", FROZEN_DB);
+	auto detach = "DETACH " + FrozenDB();
 	try {
 		DuckDBQueryOrThrow(detach);
 	} catch (const std::exception &) {
@@ -94,8 +100,11 @@ DECLARE_PG_FUNCTION(ducklake_freeze) {
 	// Caller must flush inlined data (ducklake.flush_inlined_data()) in a separate
 	// top-level statement first, so pg_duckdb's catalog cache refreshes before this copy.
 	std::string batch;
+	auto frozen_db = pgducklake::FrozenDB();
 	batch += duckdb::StringUtil::Format("ATTACH %s AS %s;\n", duckdb::KeywordHelper::WriteQuoted(output_path).c_str(),
-	                                    pgducklake::FROZEN_DB);
+	                                    frozen_db);
+	// The worker has no catalog of PostgreSQL tables; its backend reads them for it.
+	bool in_worker = pgducklake::RunsInWorker();
 
 	Oid metadata_schema = get_namespace_oid(PGDUCKLAKE_PG_SCHEMA, false);
 	for (auto &table : pgducklake::metadata_tables) {
@@ -105,9 +114,10 @@ DECLARE_PG_FUNCTION(ducklake_freeze) {
 		}
 		bool empty = (strcmp(table, "ducklake_files_scheduled_for_deletion") == 0 ||
 		              strcmp(table, "ducklake_inlined_data_tables") == 0);
-		batch += duckdb::StringUtil::Format("CREATE TABLE %s.main.%s AS SELECT * FROM pgduckdb." PGDUCKLAKE_PG_SCHEMA
-		                                    ".%s%s;\n",
-		                                    pgducklake::FROZEN_DB, table, table, empty ? " WHERE false" : "");
+		auto source = in_worker ? duckdb::StringUtil::Format("pgducklake_metadata_table('%s')", table)
+		                        : duckdb::StringUtil::Format("pgduckdb." PGDUCKLAKE_PG_SCHEMA ".%s", table);
+		batch += duckdb::StringUtil::Format("CREATE TABLE %s.main.%s AS SELECT * FROM %s%s;\n", frozen_db, table,
+		                                    source, empty ? " WHERE false" : "");
 	}
 
 	try {

@@ -118,13 +118,35 @@ BackendRowsScan(duckdb::ClientContext &, duckdb::TableFunctionInput &input, duck
 	rows.Scan(input.global_state->Cast<BackendRowsScanState>().scan, output);
 }
 
+/* pgducklake_metadata_table(name): a DuckLake metadata table, read by the session's backend. */
+duckdb::unique_ptr<duckdb::FunctionData>
+MetadataTableBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput &input,
+                  duckdb::vector<duckdb::LogicalType> &return_types, duckdb::vector<duckdb::Identifier> &names) {
+	std::string request(1, WORKER_REQUEST_TABLE);
+	request += input.inputs[0].GetValue<std::string>();
+	auto rows = pgddb::DecodeQueryResult(pgddb::WorkerSessionRequest(context, request));
+	if (rows->HasError()) {
+		rows->ThrowError();
+	}
+	auto bind_data = duckdb::make_uniq<BackendRowsBindData>();
+	names = rows->GetNames();
+	bind_data->rows = rows->TakeCollection();
+	return_types = bind_data->rows->Types();
+	return std::move(bind_data);
+}
+
 void
 RegisterBackendRowsFunction(duckdb::DatabaseInstance &db) {
+	auto &catalog = duckdb::Catalog::GetSystemCatalog(db);
+	auto transaction = duckdb::CatalogTransaction::GetSystemTransaction(db);
 	duckdb::TableFunction function("pgducklake_backend_rows", {duckdb::LogicalType::UBIGINT}, BackendRowsScan,
 	                               BackendRowsBind, BackendRowsInit);
 	duckdb::CreateTableFunctionInfo info(function);
-	duckdb::Catalog::GetSystemCatalog(db).CreateTableFunction(duckdb::CatalogTransaction::GetSystemTransaction(db),
-	                                                          info);
+	catalog.CreateTableFunction(transaction, info);
+	duckdb::TableFunction metadata_table("pgducklake_metadata_table", {duckdb::LogicalType::VARCHAR}, BackendRowsScan,
+	                                     MetadataTableBind, BackendRowsInit);
+	duckdb::CreateTableFunctionInfo metadata_table_info(metadata_table);
+	catalog.CreateTableFunction(transaction, metadata_table_info);
 }
 
 } // namespace
@@ -399,6 +421,9 @@ DuckLakeWorker::ServeRequest(const std::string &request) {
 	switch (request[0]) {
 	case WORKER_REQUEST_QUERY:
 		result = ExecuteMetadataQueryLocally(sql);
+		break;
+	case WORKER_REQUEST_TABLE:
+		result = ReadMetadataTableLocally(sql);
 		break;
 	case WORKER_REQUEST_COMMIT:
 		try {

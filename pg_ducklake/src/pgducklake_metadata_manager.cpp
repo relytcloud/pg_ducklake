@@ -123,7 +123,8 @@ struct ActiveSnapshotScope {
  * hand after release/rollback; the GUC nest level stays outside the subxact.
  */
 static int
-SPIExecuteInSubtransaction(const duckdb::string &query, bool &had_error, duckdb::string &error_message) {
+SPIExecuteInSubtransaction(const duckdb::string &query, bool &had_error, duckdb::string &error_message,
+                           bool read_only = false) {
 	MemoryContext old_context = CurrentMemoryContext;
 	ResourceOwner old_owner = CurrentResourceOwner;
 	int ret = -1;
@@ -146,7 +147,7 @@ SPIExecuteInSubtransaction(const duckdb::string &query, bool &had_error, duckdb:
 
 	PG_TRY();
 	{
-		ret = SPI_execute(query.c_str(), false, 0);
+		ret = SPI_execute(query.c_str(), read_only, 0);
 		ReleaseCurrentSubTransaction();
 	}
 	PG_CATCH();
@@ -177,10 +178,10 @@ SPIExecuteInSubtransaction(const duckdb::string &query, bool &had_error, duckdb:
  * Query passed by pointer: __PostgresFunctionGuard__ takes its arguments by value.
  */
 static duckdb::unique_ptr<duckdb::QueryResult>
-CreateSPIResultBody(const duckdb::string *query_ptr) {
+CreateSPIResultBody(const duckdb::string *query_ptr, bool read_only) {
 	duckdb::string error_message;
 	bool had_error = false;
-	int ret = SPIExecuteInSubtransaction(*query_ptr, had_error, error_message);
+	int ret = SPIExecuteInSubtransaction(*query_ptr, had_error, error_message, read_only);
 
 	if (had_error) {
 		duckdb::ErrorData error(duckdb::ExceptionType::IO, "SPI execution failed: " + error_message);
@@ -256,8 +257,9 @@ CreateSPIResultBody(const duckdb::string *query_ptr) {
 	                                              std::move(collection_p), client_properties);
 }
 
+/* `statement_snapshot`: read with the snapshot the calling statement already holds, if it holds one. */
 static duckdb::unique_ptr<duckdb::QueryResult>
-CreateSPIResult(const duckdb::string &query) {
+CreateSPIResult(const duckdb::string &query, bool statement_snapshot = false) {
 	elog(DEBUG1, "Creating SPI result for query: %s", query.c_str());
 
 	std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
@@ -265,8 +267,11 @@ CreateSPIResult(const duckdb::string &query) {
 
 	try {
 		SpiConnectionScope spi;
-		ActiveSnapshotScope snapshot;
-		return PostgresFunctionGuard(CreateSPIResultBody, &query);
+		std::optional<ActiveSnapshotScope> snapshot;
+		if (!statement_snapshot || !ActiveSnapshotSet()) {
+			snapshot.emplace();
+		}
+		return PostgresFunctionGuard(CreateSPIResultBody, &query, statement_snapshot);
 	} catch (const std::exception &ex) {
 		/* Repackage rather than propagate: DuckLake's metadata manager treats an error-carrying
 		 * QueryResult as a value and branches on it. */
@@ -325,6 +330,12 @@ CreateSPIExecuteInSubtransaction(const duckdb::string &query) {
 duckdb::unique_ptr<duckdb::QueryResult>
 ExecuteMetadataQueryLocally(const duckdb::string &sql) {
 	return CreateSPIResult(sql);
+}
+
+duckdb::unique_ptr<duckdb::QueryResult>
+ReadMetadataTableLocally(const duckdb::string &table) {
+	return CreateSPIResult("SELECT * FROM \"" PGDUCKLAKE_PG_SCHEMA "\"." + duckdb::SQLIdentifier::ToString(table),
+	                       true);
 }
 
 duckdb::unique_ptr<duckdb::QueryResult>
