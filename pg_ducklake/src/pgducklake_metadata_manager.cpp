@@ -546,7 +546,7 @@ PgDuckLakeMetadataManager::ExecuteCommit(duckdb::DuckLakeSnapshot snapshot, duck
 		    pgddb::WorkerSessionRequest(*context, WorkerRequest(WORKER_REQUEST_COMMIT, query)));
 		// Same type as the in-process failure so DuckLake's commit retry loop keeps working.
 		if (result->HasError()) {
-			throw duckdb::TransactionException("%s", result->GetError().c_str());
+			throw duckdb::TransactionException("%s", result->GetErrorObject().RawMessage().c_str());
 		}
 		return result;
 	}

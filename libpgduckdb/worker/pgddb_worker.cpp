@@ -1224,7 +1224,7 @@ DetachSession(WorkerSession &s) {
 	}
 	g_arena.cv.notify_all();
 	if (s.started) {
-		// A transaction's connection may be running another session's query by now.
+		// The connection may be running another session's query by now.
 		std::lock_guard<std::mutex> lock(g_transactions_mu);
 		bool runs = true;
 		if (s.in_transaction) {
@@ -1300,6 +1300,16 @@ PumpSession(WorkerSession &s) {
 		}
 		DetachSession(s);
 	}
+}
+
+bool
+FramesDelivered(const std::unique_ptr<WorkerSession> &session) {
+	auto &s = *session;
+	if (s.detached) {
+		return true;
+	}
+	std::lock_guard<std::mutex> lock(s.mu);
+	return s.inflight.empty() && s.outbox.empty();
 }
 
 bool
@@ -1539,15 +1549,16 @@ WorkerMainLoop(DuckdbWorker &worker, Oid dboid) {
 			ConfigReloadPending = false;
 			ProcessConfigFile(PGC_SIGHUP);
 		}
-		if (g_engine_invalidated) {
-			ereport(FATAL, (errmsg("duckdb worker engine was invalidated, restarting")));
-		}
 		for (auto &s : g_sessions) {
 			try {
 				PumpSession(*s);
 			} catch (std::exception &) {
 				DetachSession(*s); // a malformed frame ends that session only
 			}
+		}
+		// Restart once the sessions that ended have delivered their error.
+		if (g_engine_invalidated && std::all_of(g_sessions.begin(), g_sessions.end(), FramesDelivered)) {
+			ereport(FATAL, (errmsg("duckdb worker engine was invalidated, restarting")));
 		}
 		ReapSessions();
 		RollbackEndedTransactions();
@@ -1670,20 +1681,6 @@ OnWorkerMainThread() {
 bool
 HasWorkerSession(duckdb::ClientContext &context) {
 	return SessionFor(context) != nullptr;
-}
-
-WorkerSessionAlias::WorkerSessionAlias(duckdb::ClientContext &session, duckdb::ClientContext &alias) : alias_(&alias) {
-	std::lock_guard<std::mutex> lock(g_ctx_mutex);
-	auto it = g_ctx_sessions.find(&session);
-	if (it == g_ctx_sessions.end()) {
-		throw duckdb::IOException("no duckdb worker session for this connection");
-	}
-	g_ctx_sessions[alias_] = {it->second.back()};
-}
-
-WorkerSessionAlias::~WorkerSessionAlias() {
-	std::lock_guard<std::mutex> lock(g_ctx_mutex);
-	g_ctx_sessions.erase(alias_);
 }
 
 // Any worker thread: one round trip per session at a time; blocks until the

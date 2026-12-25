@@ -37,6 +37,8 @@
 
 #include <duckdb/common/error_data.hpp>
 #include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/schema_catalog_entry.hpp>
+#include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/common/exception.hpp>
 #include <duckdb/common/string_util.hpp>
 #include <duckdb/common/types/column/column_data_collection.hpp>
@@ -390,6 +392,51 @@ IndexSupportsOrder(const std::string &request) {
 	}
 }
 
+bool
+IsIdentifierChar(char c) {
+	return isalnum((unsigned char)c) || c == '_';
+}
+
+/* `sql` with the DuckLake named as `catalog` instead of PGDUCKLAKE_DUCKDB_CATALOG. */
+std::string
+RenameCatalog(const std::string &sql, const std::string &catalog) {
+	const std::string name = PGDUCKLAKE_DUCKDB_CATALOG;
+	std::string text;
+	for (size_t i = 0; i < sql.size();) {
+		bool match = sql.compare(i, name.size(), name) == 0 && (i == 0 || !IsIdentifierChar(sql[i - 1])) &&
+		             (i + name.size() == sql.size() || !IsIdentifierChar(sql[i + name.size()]));
+		text += match ? catalog : std::string(1, sql[i]);
+		i += match ? name.size() : 1;
+	}
+	return text;
+}
+
+duckdb::table_function_bind_replace_t builtin_query_bind_replace;
+
+duckdb::unique_ptr<duckdb::TableRef>
+SessionQueryBindReplace(duckdb::ClientContext &context, duckdb::TableFunctionBindInput &input) {
+	if (!input.inputs[0].IsNull()) {
+		input.inputs[0] = duckdb::Value(RenameCatalog(input.inputs[0].ToString(), SessionCatalogName(context)));
+	}
+	return builtin_query_bind_replace(context, input);
+}
+
+/* The text given to query() names the DuckLake like a backend does. */
+void
+OverrideQueryFunction(duckdb::DatabaseInstance &db) {
+	auto &catalog = duckdb::Catalog::GetSystemCatalog(db);
+	auto transaction = duckdb::CatalogTransaction::GetSystemTransaction(db);
+	auto entry = catalog.GetSchema(transaction, duckdb::Identifier(DEFAULT_SCHEMA))
+	                 .GetEntry(transaction, duckdb::CatalogType::TABLE_FUNCTION_ENTRY, duckdb::Identifier("query"));
+	duckdb::TableFunction function = *entry->Cast<duckdb::TableFunctionCatalogEntry>().functions.functions[0];
+	builtin_query_bind_replace = function.bind_replace;
+	function.bind_replace = SessionQueryBindReplace;
+	duckdb::CreateTableFunctionInfo info(function);
+	info.internal = true;
+	info.on_conflict = duckdb::OnCreateConflict::REPLACE_ON_CONFLICT;
+	catalog.CreateTableFunction(transaction, info);
+}
+
 } // namespace
 
 namespace {
@@ -605,13 +652,14 @@ DuckLakeWorker::VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &f
 /* Messages name the DuckLake like in-process ones; both names have the same length, so error carets stay put. */
 void
 DuckLakeWorker::RewriteText(const pgddb::QueryFrame &frame, std::string &message) {
+	const std::string catalog = ParseBackendTag(frame.backend_tag).catalog;
 	const std::string name = PGDUCKLAKE_DUCKDB_CATALOG;
-	auto catalog = ParseBackendTag(frame.backend_tag).catalog;
 	message = duckdb::StringUtil::Replace(message, catalog, name);
-	// The query excerpt of an error may cut the name short.
-	for (size_t length = name.size() - 1; length > 3; length--) {
+	// A query excerpt may start or end inside the name.
+	for (size_t cut = 1; cut < name.size(); cut++) {
 		message =
-		    duckdb::StringUtil::Replace(message, catalog.substr(0, length) + "...", name.substr(0, length) + "...");
+		    duckdb::StringUtil::Replace(message, "..." + catalog.substr(cut) + ".", "..." + name.substr(cut) + ".");
+		message = duckdb::StringUtil::Replace(message, catalog.substr(0, cut) + "...", name.substr(0, cut) + "...");
 	}
 }
 
@@ -652,6 +700,7 @@ DuckLakeWorker::Prime() {
 	auto &manager = DuckDBManager::Get();
 	manager.GetConnection();
 	RegisterBackendRowsFunction(*manager.GetDatabase().instance);
+	OverrideQueryFunction(*manager.GetDatabase().instance);
 	return manager.GetDatabase();
 }
 
@@ -706,6 +755,14 @@ static constexpr size_t MAX_TABLE_REPLY = 512 * 1024 * 1024;
 /* The attach may have cached metadata this transaction wrote; it is replaced when such a transaction aborts. */
 static bool dispatched_after_write = false;
 
+/* The worker waits for this backend's reply; a statement dispatched now would wait for the worker. */
+static bool serving_request = false;
+
+bool
+ServingWorkerRequest() {
+	return serving_request;
+}
+
 /* Backend, inside the dispatching statement: run the worker's metadata SQL over
  * SPI exactly like the in-process path and ship back the materialized result. */
 std::string
@@ -715,6 +772,12 @@ DuckLakeWorker::ServeRequest(const std::string &request) {
 	}
 	duckdb::string sql = request.substr(1);
 	duckdb::unique_ptr<duckdb::QueryResult> result;
+	serving_request = true;
+	struct Served {
+		~Served() {
+			serving_request = false;
+		}
+	} served;
 	switch (request[0]) {
 	case WORKER_REQUEST_QUERY:
 		result = ExecuteMetadataQueryLocally(sql);
@@ -857,21 +920,9 @@ RunsInWorker() {
 	       !BackendEngineInTransaction();
 }
 
-static bool
-IsIdentifierChar(char c) {
-	return isalnum((unsigned char)c) || c == '_';
-}
-
 duckdb::unique_ptr<duckdb::QueryResult>
 QueryInWorker(const std::string &sql, bool user_sql, bool force_transaction) {
-	const std::string name = PGDUCKLAKE_DUCKDB_CATALOG;
-	std::string text;
-	for (size_t i = 0; i < sql.size();) {
-		bool match = sql.compare(i, name.size(), name) == 0 && (i == 0 || !IsIdentifierChar(sql[i - 1])) &&
-		             (i + name.size() == sql.size() || !IsIdentifierChar(sql[i + name.size()]));
-		text += match ? std::string(BackendCatalogName()) : std::string(1, sql[i]);
-		i += match ? name.size() : 1;
-	}
+	std::string text = RenameCatalog(sql, BackendCatalogName());
 	if (!worker_transaction_open && IsSubTransaction()) {
 		throw duckdb::NotImplementedException("SAVEPOINT and subtransactions are not supported in DuckDB");
 	}
@@ -887,10 +938,18 @@ QueryInWorker(const std::string &sql, bool user_sql, bool force_transaction) {
 	for (auto &column : schema.names) {
 		names.emplace_back(column);
 	}
-	auto collection =
-	    duckdb::make_uniq<duckdb::ColumnDataCollection>(duckdb::Allocator::DefaultAllocator(), schema.types);
+	// The schema of a statement the worker binds only when it runs has no usable types.
+	duckdb::unique_ptr<duckdb::ColumnDataCollection> collection;
 	while (auto chunk = remote->Fetch()) {
+		if (!collection) {
+			collection = duckdb::make_uniq<duckdb::ColumnDataCollection>(duckdb::Allocator::DefaultAllocator(),
+			                                                             chunk->GetTypes());
+		}
 		collection->Append(*chunk);
+	}
+	if (!collection) {
+		collection =
+		    duckdb::make_uniq<duckdb::ColumnDataCollection>(duckdb::Allocator::DefaultAllocator(), schema.types);
 	}
 	return duckdb::make_uniq<duckdb::QueryResult>(duckdb::StatementType::SELECT_STATEMENT,
 	                                              duckdb::StatementProperties(), std::move(names),
@@ -942,6 +1001,7 @@ BackendCatalogXactCallback(XactEvent event, void *) {
 		backend_catalog_generation++;
 	}
 	if (event == XACT_EVENT_ABORT || event == XACT_EVENT_COMMIT) {
+		serving_request = false;
 		dispatched_after_write = false;
 		worker_transaction_open = false;
 	}
@@ -987,6 +1047,9 @@ DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefi
 	if (writes && IsSubTransaction()) {
 		throw duckdb::NotImplementedException("SAVEPOINT and subtransactions are not supported in DuckDB");
 	}
+	// Like in-process: a ducklake-only function (it may write, even while it is bound) is planned and run
+	// in a transaction that ends with this one.
+	bool forces_transaction = QueryReferencesDucklakeOnlyFunc(query);
 
 	std::string sql = DeparseForWorker(query);
 	if (explains) {
@@ -996,7 +1059,7 @@ DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefi
 		dispatched_after_write = true;
 	}
 	/* Like in-process: a write outside a transaction block commits with its statement. */
-	bool begins = writes && !worker_transaction_open && IsInTransactionBlock(true);
+	bool begins = !worker_transaction_open && (forces_transaction || (writes && IsInTransactionBlock(true)));
 	worker_transaction_open |= begins;
 
 	pgddb::QueryFrame frame = WorkerFrame(std::move(sql));

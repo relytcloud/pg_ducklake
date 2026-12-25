@@ -127,21 +127,8 @@ std::vector<std::pair<std::string, duckdb::Value>> DispatchParameters(ParamListI
 bool InDuckdbWorker();
 // Worker: true on the main thread, the only thread that may call PostgreSQL.
 bool OnWorkerMainThread();
-// Worker: true if `context` is a dispatched session's connection (or a
-// connection aliased to one).
+// Worker: true if `context` is a dispatched session's connection.
 bool HasWorkerSession(duckdb::ClientContext &context);
-// Worker: while this lives, `alias` (a connection the engine opened on behalf
-// of the session's query) reaches the backend of `session`.
-class WorkerSessionAlias {
-public:
-	WorkerSessionAlias(duckdb::ClientContext &session, duckdb::ClientContext &alias);
-	~WorkerSessionAlias();
-	WorkerSessionAlias(const WorkerSessionAlias &) = delete;
-	WorkerSessionAlias &operator=(const WorkerSessionAlias &) = delete;
-
-private:
-	duckdb::ClientContext *alias_;
-};
 // Worker, any thread: round-trip a request to the backend that dispatched the
 // session owning `context`. Throws once that backend is gone.
 std::string WorkerSessionRequest(duckdb::ClientContext &context, const std::string &request);

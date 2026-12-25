@@ -7,6 +7,7 @@
 #include "pgducklake/constants.hpp"
 #include "pgducklake/create_options.hpp"
 #include "pgducklake/duckdb_manager.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/ducklake_table.hpp"
 #include "pgducklake/volatile_buffer.hpp"
 #include "pgducklake/ducklake_types.hpp"
@@ -657,6 +658,18 @@ DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
  */
 static bool
 DropTargetLivesInDuckDBCatalog(const char *schema_name, const char *table_name) {
+	// DuckLake's own metadata tables, dropped on the worker's request, are never in its catalog.
+	if (pgducklake::ServingWorkerRequest())
+		return false;
+
+	if (pgducklake::WorkerTransactionOpen()) {
+		auto result = pgducklake::QueryInWorker(duckdb::StringUtil::Format(
+		    R"(SELECT 1 FROM duckdb_tables()
+		       WHERE database_name = 'pgducklake' AND schema_name = %s AND table_name = %s)",
+		    duckdb::SQLString(schema_name), duckdb::SQLString(table_name)));
+		return result->Fetch() != nullptr;
+	}
+
 	if (!pgducklake::DuckDBManager::IsInitialized())
 		return false;
 
