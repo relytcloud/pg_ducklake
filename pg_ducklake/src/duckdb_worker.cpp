@@ -193,15 +193,23 @@ BackendTableBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput 
 	auto table = input.inputs[1].GetValue<std::string>();
 
 	// See DescribeTable for the reply's layout.
-	auto description = RequestFromBackend(context, WORKER_REQUEST_DESCRIBE, RelationRequest(schema, table));
-	auto cardinality = description->Fetch()->GetValue(0, 0).GetValue<uint64_t>();
+	auto reply = pgddb::WorkerSessionRequest(context, WORKER_REQUEST_DESCRIBE + RelationRequest(schema, table));
+	uint64_t cardinality;
+	if (reply.size() < sizeof(cardinality)) {
+		throw duckdb::IOException("malformed duckdb worker describe reply");
+	}
+	memcpy(&cardinality, reply.data(), sizeof(cardinality));
+	auto frame = reply.data() + sizeof(cardinality);
+	auto frame_size = reply.size() - sizeof(cardinality);
+	if (pgddb::DecodeFrameTag(frame, frame_size) == pgddb::FrameTag::QUERY_ERROR) {
+		pgddb::DecodeErrorFrame(frame, frame_size).Throw();
+	}
+	auto columns = pgddb::DecodeSchemaFrame(frame, frame_size);
 	auto bind_data = duckdb::make_uniq<BackendTableBindData>(schema, table, cardinality);
-	auto &types = description->GetTypes();
-	auto &columns = description->GetNames();
-	for (duckdb::idx_t i = 1; i < types.size(); i++) {
-		return_types.push_back(types[i]);
-		names.push_back(columns[i]);
-		bind_data->column_names.push_back(QuotePostgresIdentifier(columns[i].GetIdentifierName()));
+	return_types = columns.types;
+	for (auto &name : columns.names) {
+		names.emplace_back(name);
+		bind_data->column_names.push_back(QuotePostgresIdentifier(name));
 	}
 	return std::move(bind_data);
 }
@@ -280,26 +288,6 @@ RegisterBackendRowsFunction(duckdb::DatabaseInstance &db) {
 	duckdb::OptimizerExtension::Register(config, pgddb::PostgresOrderPushdownOptimizer());
 }
 
-duckdb::unique_ptr<duckdb::QueryResult>
-SingleRowResult(duckdb::vector<duckdb::Identifier> names, const duckdb::vector<duckdb::Value> &values) {
-	duckdb::vector<duckdb::LogicalType> types;
-	for (auto &value : values) {
-		types.push_back(value.type());
-	}
-	auto &allocator = duckdb::Allocator::DefaultAllocator();
-	duckdb::DataChunk row;
-	row.Initialize(allocator, types, 1);
-	for (duckdb::idx_t i = 0; i < values.size(); i++) {
-		row.SetValue(i, 0, values[i]);
-	}
-	row.SetChildCardinality(1);
-	auto collection = duckdb::make_uniq<duckdb::ColumnDataCollection>(allocator, types);
-	collection->Append(row);
-	return duckdb::make_uniq<duckdb::QueryResult>(duckdb::StatementType::SELECT_STATEMENT,
-	                                              duckdb::StatementProperties(), std::move(names),
-	                                              std::move(collection), duckdb::ClientProperties());
-}
-
 /* Backend: the relation a request names (see RelationRequest), opened; `rest` receives what follows the name. */
 struct RequestedRelation {
 	RequestedRelation(const std::string &request, std::string &rest) {
@@ -323,25 +311,29 @@ struct RequestedRelation {
 	Relation rel;
 };
 
-/*
- * Backend: what the worker's scan of a relation binds to, as one row: the
- * estimated row count, then a NULL per column that carries its name and type.
- */
-duckdb::unique_ptr<duckdb::QueryResult>
+/* Backend: what the worker's scan of a relation binds to: the estimated row count, then a SCHEMA or QUERY_ERROR frame. */
+std::string
 DescribeTable(const std::string &request) {
-	std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
-	std::string rest;
-	RequestedRelation relation(request, rest);
-	duckdb::CreateTableInfo info;
-	pgddb::PostgresTable::SetTableInfo(info, relation.rel);
+	uint64_t cardinality = 0;
+	std::string frame;
+	try {
+		std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
+		std::string rest;
+		RequestedRelation relation(request, rest);
+		duckdb::CreateTableInfo info;
+		pgddb::PostgresTable::SetTableInfo(info, relation.rel);
+		cardinality = (uint64_t)pgddb::EstimateRelSize(relation.rel);
 
-	duckdb::vector<duckdb::Identifier> names {duckdb::Identifier("cardinality")};
-	duckdb::vector<duckdb::Value> values {duckdb::Value::UBIGINT((uint64_t)pgddb::EstimateRelSize(relation.rel))};
-	for (auto &column : info.columns.Logical()) {
-		names.push_back(column.GetName());
-		values.push_back(duckdb::Value(column.GetType()));
+		pgddb::ResultSchema columns;
+		for (auto &column : info.columns.Logical()) {
+			columns.names.push_back(column.GetName().GetIdentifierName());
+			columns.types.push_back(column.GetType());
+		}
+		frame = pgddb::EncodeSchemaFrame(columns);
+	} catch (const std::exception &ex) {
+		frame = pgddb::EncodeErrorFrame(duckdb::ErrorData(ex));
 	}
-	return SingleRowResult(std::move(names), values);
+	return std::string((const char *)&cardinality, sizeof(cardinality)) + frame;
 }
 
 /* Backend: BackendTableBindData::IndexSupportsOrder; the keys follow the relation as "<attno> <order> <nulls>;". */
@@ -364,7 +356,19 @@ IndexSupportsOrder(const std::string &request) {
 		orders.push_back(spec);
 	}
 	bool supported = pgddb::PostgresIndexSupportsOrder(relation.rel, order_attrs, orders);
-	return SingleRowResult({duckdb::Identifier("supported")}, {duckdb::Value::BOOLEAN(supported)});
+
+	duckdb::vector<duckdb::LogicalType> types {duckdb::LogicalType::BOOLEAN};
+	auto &allocator = duckdb::Allocator::DefaultAllocator();
+	duckdb::DataChunk row;
+	row.Initialize(allocator, types, 1);
+	row.SetValue(0, 0, duckdb::Value::BOOLEAN(supported));
+	row.SetChildCardinality(1);
+	auto collection = duckdb::make_uniq<duckdb::ColumnDataCollection>(allocator, types);
+	collection->Append(row);
+	return duckdb::make_uniq<duckdb::QueryResult>(
+	    duckdb::StatementType::SELECT_STATEMENT, duckdb::StatementProperties(),
+	    duckdb::vector<duckdb::Identifier> {duckdb::Identifier("supported")}, std::move(collection),
+	    duckdb::ClientProperties());
 }
 
 } // namespace
@@ -551,6 +555,9 @@ DuckLakeWorker::BeforeSession() {
 	}
 }
 
+/* A reply is one shm_mq message, which the worker receives into a single allocation of at most 1 GB. */
+static constexpr size_t MAX_TABLE_REPLY = 512 * 1024 * 1024;
+
 /* Backend, inside the dispatching statement: run the worker's metadata SQL over
  * SPI exactly like the in-process path and ship back the materialized result. */
 std::string
@@ -564,13 +571,22 @@ DuckLakeWorker::ServeRequest(const std::string &request) {
 	case WORKER_REQUEST_QUERY:
 		result = ExecuteMetadataQueryLocally(sql);
 		break;
-	case WORKER_REQUEST_TABLE:
+	case WORKER_REQUEST_TABLE: {
 		result = ExecuteTableQueryLocally(sql);
+		auto reply = pgddb::EncodeQueryResult(*result);
+		if (reply.size() <= MAX_TABLE_REPLY) {
+			return reply;
+		}
+		result = duckdb::make_uniq<duckdb::QueryResult>(duckdb::ErrorData(
+		    duckdb::ExceptionType::OUT_OF_RANGE,
+		    "the rows this query reads from PostgreSQL tables are too large to send to the shared DuckDB worker"));
 		break;
+	}
 	case WORKER_REQUEST_DESCRIBE:
+		return DescribeTable(sql);
 	case WORKER_REQUEST_INDEX_ORDER:
 		try {
-			result = request[0] == WORKER_REQUEST_DESCRIBE ? DescribeTable(sql) : IndexSupportsOrder(sql);
+			result = IndexSupportsOrder(sql);
 		} catch (const std::exception &ex) {
 			result = duckdb::make_uniq<duckdb::QueryResult>(duckdb::ErrorData(ex));
 		}

@@ -141,6 +141,25 @@ ActiveSlot(Oid relid) {
 	return ReadBufferState(relid).generation % 2;
 }
 
+/* The DuckLake snapshot this transaction reads, once its engine or the worker holds a transaction for it. */
+bool
+PinnedSnapshot(int64 *snapshot_id) {
+	if (WorkerTransactionOpen()) {
+		auto result = QueryInWorker("SELECT id FROM ducklake_current_snapshot('" PGDUCKLAKE_DUCKDB_CATALOG "')");
+		*snapshot_id = result->Fetch()->GetValue(0, 0).GetValue<int64_t>();
+		return true;
+	}
+	if (!DuckDBManager::IsInitialized())
+		return false;
+	auto *connection = DuckDBManager::Get().GetConnectionUnsafe();
+	if (!connection || !connection->context->transaction.HasActiveTransaction())
+		return false;
+	auto &context = *connection->context;
+	auto &catalog = duckdb::Catalog::GetCatalog(context, PGDUCKLAKE_DUCKDB_CATALOG);
+	*snapshot_id = (int64)duckdb::DuckLakeTransaction::Get(context, catalog).GetSnapshot().snapshot_id;
+	return true;
+}
+
 /*
  * A flush moves rows from the buffer into DuckLake, so a reader must pair the
  * buffer with a DuckLake snapshot at least as new as the last flush. Inside a
@@ -149,17 +168,12 @@ ActiveSlot(Oid relid) {
  */
 void
 CheckSnapshotCoversFlush_Cpp(Oid relid) {
-	if (!DuckDBManager::IsInitialized())
-		return;
-	auto *connection = DuckDBManager::Get().GetConnectionUnsafe();
-	if (!connection || !connection->context->transaction.HasActiveTransaction())
+	int64 snapshot_id;
+	if (!PinnedSnapshot(&snapshot_id))
 		return;
 
 	int64 flushed = ReadBufferState(relid).flushed_snapshot;
-	auto &context = *connection->context;
-	auto &catalog = duckdb::Catalog::GetCatalog(context, PGDUCKLAKE_DUCKDB_CATALOG);
-	auto snapshot = duckdb::DuckLakeTransaction::Get(context, catalog).GetSnapshot();
-	if ((int64)snapshot.snapshot_id < flushed)
+	if (snapshot_id < flushed)
 		ereport(ERROR, (errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 		                errmsg("could not serialize access to \"%s\": its volatile buffer was flushed after this "
 		                       "transaction took its DuckLake snapshot",
