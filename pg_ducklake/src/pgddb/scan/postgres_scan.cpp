@@ -9,26 +9,17 @@
 #include <duckdb/planner/expression/bound_operator_expression.hpp>
 #include <duckdb/planner/table_filter_set.hpp>
 
-#include "pgddb/catalog/pgddb_table.hpp"
 #include "pgddb/scan/order_pushdown_optimizer.hpp"
 #include "pgddb/scan/postgres_scan.hpp"
-#include "pgddb/scan/postgres_table_reader.hpp"
-#include "pgddb/pgddb_types.hpp"
 #include "pgddb/pgddb_utils.hpp"
-#include "pgddb/pg/memory.hpp"
-#include "pgddb/pg/relations.hpp"
 
-#include "pgddb/pgddb_process_lock.hpp"
 #include "pgddb/logger.hpp"
-#include "pgddb/utility/signal_guard.hpp"
 #include "pgddb/worker/duckdb_worker.hpp"
 
 #include <numeric>
 #include <optional>
 
 namespace pgddb {
-
-int duckdb_threads_for_postgres_scan = 2;
 
 namespace {
 
@@ -415,125 +406,16 @@ PostgresScanCountsOnly(const duckdb::TableFunctionInitInput &input) {
 	return input.column_ids.size() == 1 && input.column_ids[0] == UINT64_MAX;
 }
 
-void
-PostgresScanGlobalState::ConstructTableScanQuery(const duckdb::TableFunctionInitInput &input) {
-	duckdb::vector<AttrNumber> col_idx_to_attno;
-	duckdb::vector<duckdb::string> column_names;
-	auto natts = GetTupleDescNatts(table_tuple_desc);
-	for (int i = 0; i < natts; i++) {
-		auto attr = GetAttr(table_tuple_desc, i);
-		if (AttIsDropped(attr)) {
-			continue;
-		}
-		col_idx_to_attno.emplace_back(static_cast<AttrNumber>(i + 1));
-		column_names.emplace_back(pgddb::QuoteIdentifier(pgddb::GetAttName(attr)));
-	}
-
-	duckdb::vector<duckdb::column_t> columns;
-	scan_query << PostgresScanQuery(input, pgddb::GenerateQualifiedRelationName(rel), column_names, columns);
-	count_tuples_only = PostgresScanCountsOnly(input);
-	if (count_tuples_only) {
-		return;
-	}
-	for (auto const &column : columns) {
-		output_columns.emplace_back(col_idx_to_attno[column]);
-	}
-}
-
-PostgresScanGlobalState::PostgresScanGlobalState(Snapshot _snapshot, Relation _rel,
-                                                 const duckdb::TableFunctionInitInput &input)
-    : snapshot(_snapshot), rel(_rel), table_tuple_desc(pgddb::RelationGetDescr(rel)), count_tuples_only(false),
-      output_columns(), total_row_count(0), registered_local_states(0), scan_query(),
-      table_reader_global_state(nullptr), duckdb_scan_memory_ctx(nullptr), max_threads(1) {
-	ConstructTableScanQuery(input);
-	table_reader_global_state = duckdb::make_shared_ptr<PostgresTableReader>();
-	table_reader_global_state->Init(scan_query.str(), count_tuples_only);
-	// Dedicated PG memory context for temporary type-conversion allocations during scans.
-	{
-		std::lock_guard<std::recursive_mutex> lock(GlobalProcessLock::GetLock());
-		duckdb_scan_memory_ctx = pgddb::pg::MemoryContextCreate(CurrentMemoryContext, "DuckdbScanContext");
-	}
-
-	// Only let DuckDB use multiple consumer threads when PG launched parallel workers and this isn't a count-only scan.
-	if (table_reader_global_state->NumWorkersLaunched() > 0 && !count_tuples_only) {
-		max_threads = duckdb_threads_for_postgres_scan;
-	}
-
-	pd_log(DEBUG1, "(DuckDB/PostgresSeqScanGlobalState) Running %" PRIu64 " threads: '%s'", (uint64_t)MaxThreads(),
-	       scan_query.str().c_str());
-}
-
-bool
-PostgresScanGlobalState::RegisterLocalState() {
-	if (registered_local_states < 0) {
-		return false;
-	}
-	registered_local_states++;
-	return true;
-}
-
-void
-PostgresScanGlobalState::UnregisterLocalState() {
-	std::lock_guard<std::recursive_mutex> lock(GlobalProcessLock::GetLock());
-	registered_local_states--;
-	// Once the last local state is gone, clean up the reader and mark negative so none can register again.
-	if (registered_local_states == 0) {
-		registered_local_states = -1;
-		table_reader_global_state->Cleanup();
-	}
-}
-
-PostgresScanGlobalState::~PostgresScanGlobalState() {
-}
-
-PostgresScanLocalState::PostgresScanLocalState(PostgresScanGlobalState *_global_state)
-    : global_state(_global_state), output_vector_size(0), exhausted_scan(false) {
-	std::lock_guard<std::recursive_mutex> lock(GlobalProcessLock::GetLock());
-	bool registered = global_state->RegisterLocalState();
-	if (!registered) {
-		return;
-	}
-	// Both single-thread and parallel scans stage tuples through these slots before the batched converter.
-	for (int i = 0; i < LOCAL_STATE_SLOT_BATCH_SIZE; i++) {
-		slots[i] = global_state->table_reader_global_state->InitTupleSlot();
-	}
-}
-
-PostgresScanLocalState::~PostgresScanLocalState() {
-}
-
-PostgresScanFunctionData::PostgresScanFunctionData(Relation _rel, uint64_t _cardinality, Snapshot _snapshot)
-    : complex_filters(), order_bys(), limit(), offset(0), rel(_rel), cardinality(_cardinality), snapshot(_snapshot) {
+PostgresScanFunctionData::PostgresScanFunctionData(uint64_t _cardinality)
+    : complex_filters(), order_bys(), limit(), offset(0), cardinality(_cardinality) {
 }
 
 PostgresScanFunctionData::~PostgresScanFunctionData() {
 }
 
-duckdb::string
-PostgresScanFunctionData::TableName() const {
-	return pgddb::GetRelationName(rel);
-}
-
-bool
-PostgresScanFunctionData::IndexSupportsOrder(duckdb::ClientContext &, const duckdb::vector<AttrNumber> &order_attrs,
-                                             const duckdb::vector<PostgresOrderBySpec> &orders) const {
-	return PostgresIndexSupportsOrder(rel, order_attrs, orders);
-}
-
 bool
 PostgresScanPushdownExpression(duckdb::ClientContext &, const duckdb::LogicalGet &, duckdb::Expression &expr) {
 	return ExpressionToString(expr, "dummy") != std::nullopt;
-}
-
-PostgresScanTableFunction::PostgresScanTableFunction()
-    : TableFunction("pgduckdb_postgres_scan", {}, PostgresScanFunction, nullptr, PostgresScanInitGlobal,
-                    PostgresScanInitLocal) {
-	projection_pushdown = true;
-	filter_pushdown = true;
-	filter_prune = true;
-	cardinality = PostgresScanCardinality;
-	pushdown_expression = PostgresScanPushdownExpression;
-	to_string = ToString;
 }
 
 duckdb::InsertionOrderPreservingMap<duckdb::string>
@@ -561,95 +443,6 @@ PostgresScanTableFunction::ToString(duckdb::TableFunctionToStringInput &input) {
 		result["Limit"] = limit_desc;
 	}
 	return result;
-}
-
-duckdb::unique_ptr<duckdb::GlobalTableFunctionState>
-PostgresScanTableFunction::PostgresScanInitGlobal(duckdb::ClientContext &, duckdb::TableFunctionInitInput &input) {
-	auto &bind_data = input.bind_data->CastNoConst<PostgresScanFunctionData>();
-	return duckdb::make_uniq<PostgresScanGlobalState>(bind_data.snapshot, bind_data.rel, input);
-}
-
-duckdb::unique_ptr<duckdb::LocalTableFunctionState>
-PostgresScanTableFunction::PostgresScanInitLocal(duckdb::ExecutionContext &, duckdb::TableFunctionInitInput &,
-                                                 duckdb::GlobalTableFunctionState *gstate) {
-	auto global_state = reinterpret_cast<PostgresScanGlobalState *>(gstate);
-	return duckdb::make_uniq<PostgresScanLocalState>(global_state);
-}
-static void
-SetOutputCardinality(duckdb::DataChunk &output, PostgresScanLocalState &local_state) {
-	idx_t output_cardinality =
-	    local_state.output_vector_size <= STANDARD_VECTOR_SIZE ? local_state.output_vector_size : STANDARD_VECTOR_SIZE;
-	output.SetChildCardinality(output_cardinality);
-	local_state.output_vector_size -= output_cardinality;
-}
-
-void
-PostgresScanTableFunction::PostgresScanFunction(duckdb::ClientContext &, duckdb::TableFunctionInput &data,
-                                                duckdb::DataChunk &output) {
-	auto &local_state = data.local_state->Cast<PostgresScanLocalState>();
-	auto &global_state = *local_state.global_state;
-
-	if (local_state.exhausted_scan) {
-		SetOutputCardinality(output, local_state);
-		return;
-	}
-
-	local_state.output_vector_size = 0;
-
-	D_ASSERT(STANDARD_VECTOR_SIZE % LOCAL_STATE_SLOT_BATCH_SIZE == 0);
-	const size_t num_batches = STANDARD_VECTOR_SIZE / LOCAL_STATE_SLOT_BATCH_SIZE;
-	auto &table_reader = *global_state.table_reader_global_state;
-
-	if (global_state.count_tuples_only) {
-		// COUNT(*): accumulate the partial counts into output cardinality; no columns to convert.
-		std::lock_guard<std::recursive_mutex> lock(GlobalProcessLock::GetLock());
-		uint64_t count = 0;
-		while (table_reader.GetNextCount(&count)) {
-			global_state.total_row_count += count;
-			local_state.output_vector_size += count;
-		}
-		local_state.exhausted_scan = true;
-	} else if (table_reader.NumWorkersLaunched() > 0) {
-		// Parallel workers feed several DuckDB consumer threads: hold the lock only to copy a batch of worker
-		// tuples (whose memory lives in transient shared queues) into per-slot buffers, then convert outside it.
-		for (size_t batch_idx = 0; batch_idx < num_batches; batch_idx++) {
-			size_t valid_slots = 0;
-			{
-				std::lock_guard<std::recursive_mutex> lock(GlobalProcessLock::GetLock());
-				ThreadSignalUnblockGuard signal_mask_guard;
-				valid_slots = table_reader.GetNextMinimalWorkerTuples(local_state.minimal_tuple_buffer,
-				                                                      LOCAL_STATE_SLOT_BATCH_SIZE);
-				local_state.exhausted_scan = valid_slots < LOCAL_STATE_SLOT_BATCH_SIZE;
-			}
-			for (size_t i = 0; i < valid_slots; i++) {
-				MinimalTuple minimal_tuple = reinterpret_cast<MinimalTuple>(local_state.minimal_tuple_buffer[i].data());
-				local_state.slots[i] = pgddb::ExecStoreMinimalTupleUnsafe(minimal_tuple, local_state.slots[i], false);
-			}
-			InsertTuplesIntoChunk(output, local_state, local_state.slots, valid_slots);
-			if (local_state.exhausted_scan) {
-				break;
-			}
-		}
-	} else {
-		// In-process scan: single consumer, so take the lock once for the whole chunk. Do NOT switch memory
-		// contexts around the fetch -- ExecProcNode allocates per-tuple executor state (e.g. index scans) in the
-		// caller context that must survive across calls (issues 796, 802); InsertTuplesIntoChunk switches into
-		// the scratchpad itself where needed.
-		std::lock_guard<std::recursive_mutex> lock(GlobalProcessLock::GetLock());
-		for (size_t batch_idx = 0; batch_idx < num_batches; batch_idx++) {
-			int valid_slots = table_reader.GetNextInProcessTuples(local_state.slots, LOCAL_STATE_SLOT_BATCH_SIZE);
-			InsertTuplesIntoChunk(output, local_state, local_state.slots, valid_slots);
-			if (valid_slots < LOCAL_STATE_SLOT_BATCH_SIZE) {
-				local_state.exhausted_scan = true;
-				break;
-			}
-		}
-	}
-
-	if (local_state.exhausted_scan) {
-		global_state.UnregisterLocalState();
-	}
-	SetOutputCardinality(output, local_state);
 }
 
 duckdb::unique_ptr<duckdb::NodeStatistics>

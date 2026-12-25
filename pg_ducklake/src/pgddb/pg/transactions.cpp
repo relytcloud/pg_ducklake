@@ -10,25 +10,9 @@ extern "C" {
 
 namespace pgddb::pg {
 
-CommandId
-GetCurrentCommandId(bool used) {
-	return PostgresFunctionGuard(::GetCurrentCommandId, used);
-}
-
-void
-CommandCounterIncrement() {
-	return PostgresFunctionGuard(::CommandCounterIncrement);
-}
-
 bool
 IsInTransactionBlock(bool is_top_level) {
 	return PostgresFunctionGuard(::IsInTransactionBlock, is_top_level);
-}
-
-// The check Postgres uses to decide whether to truncate ON COMMIT DELETE ROWS tables.
-bool
-AccessedTempNamespace() {
-	return (MyXactFlags & XACT_FLAGS_ACCESSEDTEMPNAMESPACE) != 0;
 }
 
 void
@@ -42,18 +26,8 @@ RegisterXactCallback(XactCallback callback, void *arg) {
 }
 
 void
-UnregisterXactCallback(XactCallback callback, void *arg) {
-	return PostgresFunctionGuard(::UnregisterXactCallback, callback, arg);
-}
-
-void
 RegisterSubXactCallback(SubXactCallback callback, void *arg) {
 	return PostgresFunctionGuard(::RegisterSubXactCallback, callback, arg);
-}
-
-void
-UnregisterSubXactCallback(SubXactCallback callback, void *arg) {
-	return PostgresFunctionGuard(::UnregisterSubXactCallback, callback, arg);
 }
 
 } // namespace pgddb::pg

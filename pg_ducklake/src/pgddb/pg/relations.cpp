@@ -64,24 +64,6 @@ GetAttr(const TupleDesc tupleDesc, int i) {
 	return TupleDescAttr(tupleDesc, i);
 }
 
-bool
-TupleIsNull(TupleTableSlot *slot) {
-	return TupIsNull(slot);
-}
-
-void
-SlotGetAllAttrs(TupleTableSlot *slot) {
-	// Safe without PostgresFunctionGuard: no allocations, no errors for minimal slots.
-	slot_getallattrs(slot);
-}
-
-TupleTableSlot *
-ExecStoreMinimalTupleUnsafe(MinimalTuple minmal_tuple, TupleTableSlot *slot, bool shouldFree) {
-	// Safe without PostgresFunctionGuard when the slot isn't tuple-owned (TTS_SHOULDFREE false): no allocations, and
-	// its only error is a programming bug (non-minimal slot).
-	return ::ExecStoreMinimalTuple(minmal_tuple, slot, shouldFree);
-}
-
 Relation
 OpenRelation(Oid relationId) {
 	// Open & close under TopTransactionResourceOwner: PG forbids opening with one resource owner and closing with
@@ -134,41 +116,6 @@ GetRelidFromSchemaAndTable(const char *schema_name, const char *entry_name) {
 bool
 IsValidOid(Oid oid) {
 	return oid != InvalidOid;
-}
-
-bool
-IsValidBlockNumber(BlockNumber block_number) {
-	return block_number != InvalidBlockNumber;
-}
-
-// Schema-qualified display name for a relation.
-static char *
-GenerateQualifiedRelationName_Unsafe(Relation rel) {
-	char *nspname = get_namespace_name_or_temp(rel->rd_rel->relnamespace);
-	if (!nspname)
-		elog(ERROR, "cache lookup failed for namespace %u", rel->rd_rel->relnamespace);
-
-	return quote_qualified_identifier(nspname, NameStr(rel->rd_rel->relname));
-}
-
-char *
-GenerateQualifiedRelationName(Relation rel) {
-	return PostgresFunctionGuard(GenerateQualifiedRelationName_Unsafe, rel);
-}
-
-const char *
-QuoteIdentifier(const char *ident) {
-	return PostgresFunctionGuard(quote_identifier, ident);
-}
-
-const char *
-GetRelationName(Relation rel) {
-	return RelationGetRelationName(rel);
-}
-
-Oid
-GetOid(Form_pg_class rel) {
-	return rel->oid;
 }
 
 namespace pg {

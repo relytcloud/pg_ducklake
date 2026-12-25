@@ -1697,8 +1697,7 @@ DispatchParameters(ParamListInfo params) {
 		} else {
 			param = &params->params[i];
 		}
-		// A parameter without a resolved type is left out, like the in-process
-		// path does for parameters the query never references.
+		// A parameter without a resolved type is left out: the query never references it.
 		if (!param->isnull && !OidIsValid(param->ptype)) {
 			continue;
 		}

@@ -7,9 +7,6 @@
 
 namespace pgddb {
 
-struct PostgresScanGlobalState;
-struct PostgresScanLocalState;
-
 // DuckDB has date starting from 1/1/1970 while PG starts from 1/1/2000
 constexpr int32_t PGDUCKDB_DUCK_DATE_OFFSET = 10957;
 constexpr int64_t PGDUCKDB_DUCK_TIMESTAMP_OFFSET =
@@ -38,8 +35,6 @@ int32_t GetPostgresDuckDBTypemod(const duckdb::LogicalType &type);
 duckdb::Value ConvertPostgresParameterToDuckValue(Datum value, Oid postgres_type);
 void ConvertPostgresToDuckValue(Oid attr_type, Datum value, duckdb::Vector &result, uint64_t offset);
 bool ConvertDuckToPostgresValue(TupleTableSlot *slot, duckdb::Value &value, uint64_t col);
-void InsertTuplesIntoChunk(duckdb::DataChunk &output, PostgresScanLocalState &scan_local_state, TupleTableSlot **slots,
-                           int num_slots);
 
 // Public helpers exposed for consumer-side hook implementations.
 bool IsNestedType(duckdb::LogicalTypeId type_id);

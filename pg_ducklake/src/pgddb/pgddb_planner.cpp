@@ -2,8 +2,6 @@
 
 #include "duckdb.hpp"
 
-#include "pgddb/catalog/pgddb_transaction.hpp"
-#include "pgddb/scan/postgres_scan.hpp"
 #include "pgddb/pgddb_types.hpp"
 #include "pgddb/worker/duckdb_worker.hpp"
 
@@ -39,7 +37,6 @@ extern "C" {
 }
 
 #include "pgddb/pg/error_data.hpp"
-#include "pgddb/pgddb_duckdb.hpp"
 #include "pgddb/pgddb_node.hpp"
 #include "pgddb/pgddb_table_am.hpp"
 #include "pgddb/vendor/pg_list.hpp"
@@ -48,48 +45,6 @@ extern "C" {
 #include "pgddb/worker/duckdb_worker.hpp"
 
 namespace pgddb {
-
-/*
- * True if any RangeTblEntry references a PG heap table (AM not registered with
- * libpgddb). The CustomScan uses this to materialize fully instead of streaming,
- * since concurrent PG access during stream-fetch could race. See
- * https://github.com/duckdb/pg_duckdb/discussions/866.
- */
-bool
-ContainsPostgresTable(Node *node, void *context) {
-	if (node == NULL)
-		return false;
-
-	if (IsA(node, Query)) {
-		Query *query = (Query *)node;
-		foreach_node(RangeTblEntry, rte, query->rtable) {
-			if (rte->relid == InvalidOid) {
-				continue;
-			}
-			char relkind = get_rel_relkind(rte->relid);
-			if (relkind == RELKIND_VIEW) {
-				/* Tables referenced in the view are also in the rtable */
-				continue;
-			}
-			/* A replaced relation's text is opaque and may read Postgres tables. */
-			if (pgddb::TableAmGetName(rte->relid) == nullptr || pgddb_query_relation_is_replaced(rte->relid)) {
-				return true;
-			}
-		}
-
-#if PG_VERSION_NUM >= 160000
-		return query_tree_walker(query, ContainsPostgresTable, context, 0);
-#else
-		return query_tree_walker(query, (bool (*)())((void *)ContainsPostgresTable), context, 0);
-#endif
-	}
-
-#if PG_VERSION_NUM >= 160000
-	return expression_tree_walker(node, ContainsPostgresTable, context);
-#else
-	return expression_tree_walker(node, (bool (*)())((void *)ContainsPostgresTable), context);
-#endif
-}
 
 static bool
 ContainsValuesRTE(Query *query) {
@@ -222,49 +177,20 @@ DeparseQuery(const Query *query) {
 	return pgddb_get_querydef(copied_query);
 }
 
-duckdb::unique_ptr<duckdb::PreparedStatement>
-Prepare(const Query *query, const char *explain_prefix) {
-	std::string query_string = DeparseQuery(query);
-
-	if (explain_prefix && explain_prefix[0] != '\0') {
-		query_string = std::string(explain_prefix) + " " + query_string;
-	}
-
-	elog(DEBUG2, "(PGDuckDB/DuckdbPrepare) Preparing: %s", query_string.c_str());
-
-	auto con = pgddb::GetConnection();
-	return con->context->Prepare(query_string);
-}
-
-/* Prepares the query where it will run: in the worker the extension dispatches it to, else in-process. */
+/* Has the worker prepare the query; false with `error` set if the query itself failed. */
 static bool
 DescribeQuery(const Query *query, ResultSchema &schema, duckdb::ErrorData &error) {
-	auto remote = pgddb_dispatch_hook ? pgddb_dispatch_hook(query, NULL, NULL, true) : nullptr;
-	if (remote) {
-		try {
-			schema = remote->Schema();
-			return true;
-		} catch (std::exception &ex) {
-			if (!remote->QueryFailed()) {
-				throw;
-			}
-			error = duckdb::ErrorData(ex);
-			return false;
+	auto remote = pgddb_dispatch_hook(query, NULL, NULL, true);
+	try {
+		schema = remote->Schema();
+		return true;
+	} catch (std::exception &ex) {
+		if (!remote->QueryFailed()) {
+			throw;
 		}
-	}
-
-	auto prepared_query = Prepare(query);
-	if (prepared_query->HasError()) {
-		error = prepared_query->GetErrorObject();
+		error = duckdb::ErrorData(ex);
 		return false;
 	}
-	schema.bound_all_parameters = prepared_query->GetStatementProperties().bound_all_parameters;
-	schema.types = prepared_query->GetTypes();
-	schema.names.clear();
-	for (auto &name : prepared_query->GetNames()) {
-		schema.names.push_back(name.GetIdentifierName());
-	}
-	return true;
 }
 
 /*

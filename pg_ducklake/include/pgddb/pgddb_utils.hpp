@@ -126,44 +126,6 @@ __PostgresFunctionGuard__(const char *func_name, FuncArgs... args) {
 
 #define PostgresFunctionGuard(FUNC, ...) pgddb::__PostgresFunctionGuard__<decltype(&FUNC), &FUNC>(#FUNC, ##__VA_ARGS__)
 
-template <typename T, typename ReturnType, typename... FuncArgs>
-ReturnType
-__PostgresMemberGuard__(ReturnType (T::*func)(FuncArgs... args), T *instance, const char *func_name, FuncArgs... args) {
-	MemoryContext ctx = CurrentMemoryContext;
-	PgInterruptHoldoffState holdoff_state;
-
-	{ // Scope for PG_END_TRY
-		PgExceptionGuard g;
-		sigjmp_buf _local_sigjmp_buf;
-		if (sigsetjmp(_local_sigjmp_buf, 0) == 0) {
-			PG_exception_stack = &_local_sigjmp_buf;
-			return (instance->*func)(std::forward<FuncArgs>(args)...);
-		}
-	} // PG_END_TRY();
-
-	CurrentMemoryContext = ctx;
-	holdoff_state.Restore();
-
-	ErrorData *edata = nullptr;
-
-	{ // PG_CATCH
-		PgExceptionGuard g;
-		sigjmp_buf _local_sigjmp_buf;
-		if (sigsetjmp(_local_sigjmp_buf, 0) == 0) {
-			PG_exception_stack = &_local_sigjmp_buf;
-
-			edata = CopyErrorData();
-			FlushErrorState();
-		} else {
-			throw duckdb::Exception(duckdb::ExceptionType::EXECUTOR, "Failed to extract Postgres error message");
-		}
-	} // PG_END_TRY
-
-	pgddb::pg::ThrowAsDuckdbException(func_name, edata);
-}
-
-#define PostgresMemberGuard(FUNC, ...) pgddb::__PostgresMemberGuard__(&FUNC, this, __func__, ##__VA_ARGS__)
-
 // Interrupts the query of a result DuckDB still executes; returns whether it did. Clear the interrupt
 // (ClientContext::ClearInterrupt) once the result is destroyed: DuckDB only resets it when the next query starts.
 template <typename Result>
@@ -181,7 +143,5 @@ InterruptIfOpen(duckdb::ClientContext &context, Result &result) {
  * Main thread only, and only after DuckDB stopped executing the query: a termination exits the process from here.
  */
 [[noreturn]] void ThrowQueryInterrupt(const char *name);
-
-void AppendEscapedUri(std::ostringstream &oss, const char *str);
 
 } // namespace pgddb

@@ -24,19 +24,6 @@ GetArgString(PG_FUNCTION_ARGS, int argno) {
 	return DatumToString(PG_GETARG_DATUM(argno));
 }
 
-Datum
-GetArgDatum(PG_FUNCTION_ARGS, int argno) {
-	if (PG_NARGS() <= argno) {
-		throw duckdb::InvalidInputException("argument %d is required", argno);
-	}
-
-	if (PG_ARGISNULL(argno)) {
-		throw duckdb::InvalidInputException("argument %d cannot be NULL", argno);
-	}
-
-	return PG_GETARG_DATUM(argno);
-}
-
 namespace {
 char *
 DatumToCstring(Datum datum) {

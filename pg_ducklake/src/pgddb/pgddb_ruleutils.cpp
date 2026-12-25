@@ -318,8 +318,8 @@ get_relation_table_am_name(Oid relam) {
 /*
  * "db.schema" for a PG schema and table-AM name. Resolvers are tried in
  * registration order (each claims only its own table AM); unclaimed relations
- * fall back to the always-attached "pgduckdb" catalog (DuckDB-internal, never
- * user-visible).
+ * fall back to the "pgduckdb" catalog name (DuckDB-internal, never
+ * user-visible), which the worker resolves to a scan by the backend.
  */
 const char *
 pgddb_db_and_schema_string(const char *postgres_schema_name, const char *table_am_name) {

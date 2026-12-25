@@ -255,21 +255,6 @@ const SubscriptRoutines duckdb_struct_subscript_routines = {
     .store_leakproof = true,
 };
 
-static void
-DuckdbMapSubscriptTransform(SubscriptingRef *sbsref, List *indirection, struct ParseState *pstate, bool is_slice,
-                            bool is_assignment) {
-	DuckdbSubscriptTransform(sbsref, indirection, pstate, is_slice, is_assignment,
-	                         TypeNameOf(sbsref->refcontainertype));
-}
-
-const SubscriptRoutines duckdb_map_subscript_routines = {
-    .transform = DuckdbMapSubscriptTransform,
-    .exec_setup = DuckdbSubscriptExecSetup,
-    .fetch_strict = false,
-    .fetch_leakproof = true,
-    .store_leakproof = true,
-};
-
 } // namespace pg
 
 } // namespace pgddb

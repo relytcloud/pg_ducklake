@@ -104,8 +104,8 @@ void Register_pgddb_subscript_has_custom_alias(pgddb_subscript_has_custom_alias_
 bool pgddb_subscript_has_custom_alias(Plan *plan, List *rtable, Var *subscript_var, char *colname);
 
 // db.schema resolution: return (db_name, schema_name) 2-list for relations of
-// YOUR table-AM, or NULL to decline. Unclaimed relations fall back to the kernel's
-// "pgduckdb" storage catalog, which reads plain PG heap relations.
+// YOUR table-AM, or NULL to decline. Unclaimed relations fall back to the
+// "pgduckdb" catalog name, under which the worker reads plain PG relations.
 typedef List *(*pgddb_db_and_schema_hook_t)(const char *postgres_schema_name, const char *table_am_name);
 void Register_pgddb_db_and_schema(pgddb_db_and_schema_hook_t fn);
 

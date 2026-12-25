@@ -84,8 +84,6 @@ DuckDBManager::OnPostInit(duckdb::ClientContext &context) {
 	DuckDBQueryOrThrow(context, "SET autoinstall_known_extensions = true");
 	DuckDBQueryOrThrow(context, "SET autoload_known_extensions = true");
 
-	// The "pgduckdb" PostgresStorageExtension is registered + attached by the
-	// kernel's DuckDBManager::Initialize, before this runs.
 	database->LoadStaticExtension<duckdb::DucklakeExtension>();
 	database->LoadStaticExtension<PostgresScannerExtension>();
 	// postgres_scanner's thread-local cache can pin every pooled connection to
@@ -202,14 +200,11 @@ DuckDBManager::Get() {
 		instance_ = duckdb::make_uniq<DuckDBManager>();
 	}
 	if (!instance_->database) {
-		// worker_* GUCs and no "pgduckdb" catalog: the worker's DuckDB threads
-		// must never reach a PostgreSQL heap scan.
 		instance_->duckdb_threads = 1;
 		instance_->duckdb_maximum_memory = worker_memory_limit;
 		if (worker_temp_directory[0] != '\0') {
 			instance_->duckdb_temp_directory = strdup(worker_temp_directory);
 		}
-		instance_->attach_postgres_catalog = false;
 		instance_->Initialize();
 		SetWorkerThreads(*instance_->connection->context);
 	}
@@ -223,7 +218,7 @@ namespace pgducklake {
 /*
  * pgddb_db_and_schema_hook impl. Claims only relations on the ducklake table AM,
  * routing them to the DuckLake catalog; returns nullptr otherwise so the kernel
- * falls back to its "pgduckdb" storage catalog for heap/foreign tables and views.
+ * falls back to its "pgduckdb" catalog name for heap/foreign tables and views.
  */
 static const char *deparse_catalog = PGDUCKLAKE_DUCKDB_CATALOG;
 
@@ -261,7 +256,7 @@ DucklakeFunctionName(Oid function_oid, bool *use_variadic_p) {
 void
 InitRuleutilsHooks() {
 	Register_pgddb_db_and_schema(DbAndSchemaForDucklake); // object-scoped: ducklake table AM
-	// Heap/view/foreign relations fall back to the kernel's "pgduckdb" storage catalog.
+	// Heap/view/foreign relations fall back to the kernel's "pgduckdb" catalog name.
 	Register_pgddb_function_name(DucklakeFunctionName);
 	// column_type_name (variant -> VARIANT) is registered in ducklake_types.cpp.
 }

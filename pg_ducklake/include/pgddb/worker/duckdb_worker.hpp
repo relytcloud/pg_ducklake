@@ -120,9 +120,9 @@ private:
 	Settings settings_;
 };
 
-// Hook consulted by the planner (describe_only) and by the CustomScan node
-// before they prepare a query in-process. `sql_prefix` is prepended to the
-// deparsed query (the node's EXPLAIN prefix). Returns nullptr to stay in-process.
+// Called by the planner (describe_only) and by the CustomScan node to run a
+// query in the worker; the extension installs it in _PG_init. `sql_prefix` is
+// prepended to the deparsed query (the node's EXPLAIN prefix).
 using DispatchHook = duckdb::unique_ptr<RemoteResult> (*)(const Query *query, ParamListInfo params,
                                                           const char *sql_prefix, bool describe_only);
 extern DispatchHook pgddb_dispatch_hook;

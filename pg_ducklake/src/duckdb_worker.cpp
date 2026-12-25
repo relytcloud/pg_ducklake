@@ -252,8 +252,7 @@ BackendRowsScan(duckdb::ClientContext &, duckdb::TableFunctionInput &input, duck
  */
 struct BackendTableBindData : public pgddb::PostgresScanFunctionData {
 	BackendTableBindData(std::string schema_p, std::string table_p, uint64_t cardinality)
-	    : pgddb::PostgresScanFunctionData(nullptr, cardinality, nullptr), schema(std::move(schema_p)),
-	      table(std::move(table_p)) {
+	    : pgddb::PostgresScanFunctionData(cardinality), schema(std::move(schema_p)), table(std::move(table_p)) {
 	}
 
 	duckdb::string
@@ -360,7 +359,7 @@ BackendTableScan(duckdb::ClientContext &, duckdb::TableFunctionInput &input, duc
 	state.uncounted -= count;
 }
 
-/* The name of the kernel's in-process scan: the order pushdown and EXPLAIN treat both alike. */
+/* The name the order pushdown matches and EXPLAIN shows. */
 constexpr const char *kBackendTableFunction = "pgduckdb_postgres_scan";
 
 /* The deparser names PostgreSQL relations pgduckdb.<schema>.<table>; the worker attaches no such catalog. */

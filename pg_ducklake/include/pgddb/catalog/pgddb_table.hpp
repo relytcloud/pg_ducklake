@@ -1,7 +1,6 @@
 #pragma once
 
-#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
-#include "duckdb/storage/table_storage_info.hpp"
+#include "duckdb/parser/parsed_data/create_table_info.hpp"
 
 #include "pgddb/pg/declarations.hpp"
 
@@ -9,32 +8,12 @@
 
 namespace pgddb {
 
-class PostgresTable : public duckdb::TableCatalogEntry {
+// How DuckDB sees a PostgreSQL relation.
+class PostgresTable {
 public:
-	PostgresTable(duckdb::Catalog &catalog, duckdb::SchemaCatalogEntry &schema, duckdb::CreateTableInfo &info,
-	              Relation rel, Cardinality cardinality, Snapshot snapshot);
-
-	virtual ~PostgresTable();
-
-	duckdb::unique_ptr<duckdb::BaseStatistics> GetStatistics(duckdb::ClientContext &context,
-	                                                         duckdb::column_t column_id) override;
-	duckdb::TableFunction GetScanFunction(duckdb::ClientContext &context,
-	                                      duckdb::unique_ptr<duckdb::FunctionData> &bind_data) override;
-	duckdb::TableStorageInfo GetStorageInfo(duckdb::ClientContext &context) override;
-	const duckdb::ColumnList &GetColumns() const override;
-
 	static Relation OpenRelation(Oid relid);
+	// Adds the relation's columns, with their DuckDB types, to `info`.
 	static void SetTableInfo(duckdb::CreateTableInfo &info, Relation rel);
-
-protected:
-	duckdb::ColumnList columns;
-	Relation rel;
-	Cardinality cardinality;
-	Snapshot snapshot;
-
-private:
-	PostgresTable(const PostgresTable &) = delete;
-	PostgresTable &operator=(const PostgresTable &) = delete;
 };
 
 } // namespace pgddb

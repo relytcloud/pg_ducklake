@@ -37,13 +37,8 @@ typedef void (*SubXactCallback)(SubXactEvent event, SubTransactionId mySubid, Su
 }
 
 namespace pgddb::pg {
-void CommandCounterIncrement();
-CommandId GetCurrentCommandId(bool used = false);
 bool IsInTransactionBlock(bool top_level);
-bool AccessedTempNamespace();
 void PreventInTransactionBlock(bool is_top_level, const char *statement_type);
 void RegisterXactCallback(XactCallback callback, void *arg);
-void UnregisterXactCallback(XactCallback callback, void *arg);
 void RegisterSubXactCallback(SubXactCallback callback, void *arg);
-void UnregisterSubXactCallback(SubXactCallback callback, void *arg);
 } // namespace pgddb::pg

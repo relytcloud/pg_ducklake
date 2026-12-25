@@ -9,8 +9,6 @@
 
 #include "pgddb/pgddb_types.hpp"
 #include "pgddb/pgddb_utils.hpp"
-#include "pgddb/scan/postgres_scan.hpp"
-#include "pgddb/pg/memory.hpp"
 #include "pgddb/pg/types.hpp"
 
 extern "C" {
@@ -1913,70 +1911,6 @@ void
 ConvertPostgresToDuckValue(Oid attr_type, Datum value, duckdb::Vector &result, idx_t offset) {
 	auto fn = GetPostgresToDuckValueFn(attr_type, result);
 	fn(result, value, offset);
-}
-
-// True if PG->DuckDB conversion needs no PG-specific functions or allocations (e.g. palloc), hence no lock.
-static bool
-IsThreadSafeTypeForPostgresToDuckDB(Oid attr_type, duckdb::LogicalTypeId duckdb_type) {
-	if (duckdb_type == duckdb::LogicalTypeId::VARCHAR) {
-		return attr_type != JSONBOID;
-	}
-	if (duckdb_type == duckdb::LogicalTypeId::LIST || duckdb_type == duckdb::LogicalTypeId::BIT) {
-		return false;
-	}
-
-	return true;
-}
-
-// Inserts a batch of tuples into a chunk; deforms minimal slots in place. Unsafe types (JSONB/LIST/VARBIT) are
-// converted under the global lock and a dedicated PG memory context.
-void
-InsertTuplesIntoChunk(duckdb::DataChunk &output, pgddb::PostgresScanLocalState &scan_local_state,
-                      TupleTableSlot **slots, int num_slots) {
-	if (num_slots == 0) {
-		return;
-	}
-
-	// Deform all slots up front for the column-major loop; slot_getallattrs is allocation-free here, so no lock needed.
-	for (int row = 0; row < num_slots; row++) {
-		slot_getallattrs(slots[row]);
-	}
-
-	auto scan_global_state = scan_local_state.global_state;
-	int natts = slots[0]->tts_tupleDescriptor->natts;
-	D_ASSERT(!scan_global_state->count_tuples_only);
-
-	for (int duckdb_output_index = 0; duckdb_output_index < natts; duckdb_output_index++) {
-		auto &result = output.data[duckdb_output_index];
-		auto attr = TupleDescAttr(slots[0]->tts_tupleDescriptor, duckdb_output_index);
-		bool is_safe_type = IsThreadSafeTypeForPostgresToDuckDB(attr->atttypid, result.GetType().id());
-		auto convert_fn = GetPostgresToDuckValueFn(attr->atttypid, result);
-		auto &validity = duckdb::FlatVector::ValidityMutable(result);
-		const idx_t base_offset = scan_local_state.output_vector_size;
-
-		std::unique_ptr<std::lock_guard<std::recursive_mutex>> lock_guard;
-		MemoryContext old_ctx = NULL;
-		if (!is_safe_type) {
-			lock_guard = std::make_unique<std::lock_guard<std::recursive_mutex>>(pgddb::GlobalProcessLock::GetLock());
-			old_ctx = pgddb::pg::MemoryContextSwitchTo(scan_global_state->duckdb_scan_memory_ctx);
-		}
-
-		for (int row = 0; row < num_slots; row++) {
-			if (slots[row]->tts_isnull[duckdb_output_index]) {
-				validity.SetInvalid(base_offset + row);
-			} else {
-				convert_fn(result, slots[row]->tts_values[duckdb_output_index], base_offset + row);
-			}
-		}
-
-		if (!is_safe_type) {
-			pgddb::pg::MemoryContextSwitchTo(old_ctx);
-			pgddb::pg::MemoryContextReset(scan_global_state->duckdb_scan_memory_ctx);
-		}
-	}
-
-	scan_local_state.output_vector_size += num_slots;
-	scan_global_state->total_row_count += num_slots;
 }
 
 NumericVar
