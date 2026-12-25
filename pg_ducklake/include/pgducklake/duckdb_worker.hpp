@@ -38,6 +38,9 @@ private:
 	uint64_t token_;
 };
 
+// The DuckLake attach `context` works on: its backend's inside a worker session.
+std::string SessionCatalogName(duckdb::ClientContext &context);
+
 // Backend: the worker holds a DuckDB transaction with this transaction's DuckLake writes.
 bool WorkerTransactionOpen();
 void CommitWorkerTransaction();

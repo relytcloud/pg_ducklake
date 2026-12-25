@@ -124,6 +124,8 @@ bool OnWorkerMainThread();
 // Worker: true if `context` is a dispatched session's connection (or a
 // connection aliased to one).
 bool HasWorkerSession(duckdb::ClientContext &context);
+// Worker: the backend tag of the session owning `context`; empty without one.
+std::string WorkerSessionBackendTag(duckdb::ClientContext &context);
 // Worker: while this lives, `alias` (a connection the engine opened on behalf
 // of the session's query) reaches the backend of `session`.
 class WorkerSessionAlias {

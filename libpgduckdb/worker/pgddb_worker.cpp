@@ -1597,6 +1597,12 @@ HasWorkerSession(duckdb::ClientContext &context) {
 	return SessionFor(context) != nullptr;
 }
 
+std::string
+WorkerSessionBackendTag(duckdb::ClientContext &context) {
+	WorkerSession *s = SessionFor(context);
+	return s ? s->frame.backend_tag : std::string();
+}
+
 WorkerSessionAlias::WorkerSessionAlias(duckdb::ClientContext &session, duckdb::ClientContext &alias) : alias_(&alias) {
 	std::lock_guard<std::mutex> lock(g_ctx_mutex);
 	auto it = g_ctx_sessions.find(&session);

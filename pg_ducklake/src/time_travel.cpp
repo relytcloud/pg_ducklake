@@ -4,6 +4,7 @@
  */
 
 #include "pgducklake/constants.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/time_travel.hpp"
 
 #include <duckdb/catalog/catalog.hpp>
@@ -30,7 +31,7 @@ TimeTravelBind(ClientContext &context, TableFunctionBindInput &input, vector<Log
 	auto at_clause = DuckLakeTableFunctionUtil::AtClauseFromValue(input.inputs[1]);
 
 	EntryLookupInfo lookup(CatalogType::TABLE_ENTRY,
-	                       QualifiedName(Identifier(PGDUCKLAKE_DUCKDB_CATALOG), schema_name, qname.Name()), at_clause,
+	                       QualifiedName(Identifier(SessionCatalogName(context)), schema_name, qname.Name()), at_clause,
 	                       QueryErrorContext());
 	auto &table = Catalog::GetEntry(context, lookup).Cast<TableCatalogEntry>();
 

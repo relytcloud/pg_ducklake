@@ -225,6 +225,12 @@ DuckLakeWorker::RewriteText(const pgddb::QueryFrame &frame, std::string &message
 	    duckdb::StringUtil::Replace(message, ParseBackendTag(frame.backend_tag).catalog, PGDUCKLAKE_DUCKDB_CATALOG);
 }
 
+std::string
+SessionCatalogName(duckdb::ClientContext &context) {
+	auto tag = pgddb::WorkerSessionBackendTag(context);
+	return tag.empty() ? PGDUCKLAKE_DUCKDB_CATALOG : ParseBackendTag(tag).catalog;
+}
+
 BackendRows::BackendRows(duckdb::QueryResult &result) {
 	RegisteredRows registered;
 	registered.rows = result.TakeCollection();
