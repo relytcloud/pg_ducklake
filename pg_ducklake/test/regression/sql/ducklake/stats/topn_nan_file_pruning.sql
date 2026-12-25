@@ -1,7 +1,16 @@
 -- Upstream: test/sql/stats/topn_nan_file_pruning.test
+-- Adapted: threads is engine-wide, so it is set for the database and the worker is restarted.
 -- Top-N dynamic filters keep files with NaN, which their max leaves out.
 CALL ducklake.set_option('data_inlining_row_limit', 0);
-SELECT ducklake.raw_query('SET threads = 1');
+CREATE PROCEDURE upstream_topn_nan_restart_worker() LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_terminate_backend(worker_pid) FROM ducklake.worker_stats();
+  WHILE EXISTS (SELECT 1 FROM ducklake.worker_stats() WHERE worker_pid IS NOT NULL) LOOP
+    PERFORM pg_sleep(0.01);
+  END LOOP;
+END $$;
+ALTER DATABASE :"DBNAME" SET ducklake.worker_duckdb_settings = 'threads = 1';
+CALL upstream_topn_nan_restart_worker();
 SELECT ducklake.raw_query('SET read_ahead_depth = 0');
 -- Runs twice: the first EXPLAIN ANALYZE of a session is not analyzed.
 CREATE FUNCTION upstream_topn_nan_plan(q text, pat text) RETURNS text LANGUAGE plpgsql AS $$
@@ -32,3 +41,6 @@ SELECT d FROM upstream_topn_nan_p ORDER BY d DESC NULLS LAST LIMIT 1;
 DROP FUNCTION upstream_topn_nan_plan;
 DROP TABLE upstream_topn_nan;
 DROP TABLE upstream_topn_nan_p;
+ALTER DATABASE :"DBNAME" RESET ducklake.worker_duckdb_settings;
+CALL upstream_topn_nan_restart_worker();
+DROP PROCEDURE upstream_topn_nan_restart_worker;

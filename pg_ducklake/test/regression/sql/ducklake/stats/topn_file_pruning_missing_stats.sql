@@ -1,8 +1,17 @@
 -- Upstream: test/sql/stats/topn_file_pruning_missing_stats.test
+-- Adapted: threads is engine-wide, so it is set for the database and the worker is restarted.
 -- Top-N dynamic filters keep files that have no min/max stats for the ordered column.
 CALL ducklake.set_option('data_inlining_row_limit', 0);
 -- One thread without read-ahead opens each file after the previous one is scanned.
-SELECT ducklake.raw_query('SET threads = 1');
+CREATE PROCEDURE upstream_topn_missing_stats_restart_worker() LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_terminate_backend(worker_pid) FROM ducklake.worker_stats();
+  WHILE EXISTS (SELECT 1 FROM ducklake.worker_stats() WHERE worker_pid IS NOT NULL) LOOP
+    PERFORM pg_sleep(0.01);
+  END LOOP;
+END $$;
+ALTER DATABASE :"DBNAME" SET ducklake.worker_duckdb_settings = 'threads = 1';
+CALL upstream_topn_missing_stats_restart_worker();
 SELECT ducklake.raw_query('SET read_ahead_depth = 0');
 -- Runs twice: the first EXPLAIN ANALYZE of a session is not analyzed.
 CREATE FUNCTION upstream_topn_missing_stats_plan(q text, pat text) RETURNS text LANGUAGE plpgsql AS $$
@@ -27,3 +36,6 @@ SELECT upstream_topn_missing_stats_plan(
   'SELECT hi FROM upstream_topn_missing_stats ORDER BY hi DESC NULLS LAST LIMIT 1', 'Total Files Read: \d+');
 DROP FUNCTION upstream_topn_missing_stats_plan;
 DROP TABLE upstream_topn_missing_stats;
+ALTER DATABASE :"DBNAME" RESET ducklake.worker_duckdb_settings;
+CALL upstream_topn_missing_stats_restart_worker();
+DROP PROCEDURE upstream_topn_missing_stats_restart_worker;
