@@ -268,8 +268,14 @@ DuckLakeWorker::ConfigureSession(duckdb::Connection &con, const pgddb::QueryFram
 /* Messages name the DuckLake like in-process ones; both names have the same length, so error carets stay put. */
 void
 DuckLakeWorker::RewriteText(const pgddb::QueryFrame &frame, std::string &message) {
-	message =
-	    duckdb::StringUtil::Replace(message, ParseBackendTag(frame.backend_tag).catalog, PGDUCKLAKE_DUCKDB_CATALOG);
+	const std::string catalog = ParseBackendTag(frame.backend_tag).catalog;
+	const std::string name = PGDUCKLAKE_DUCKDB_CATALOG;
+	message = duckdb::StringUtil::Replace(message, catalog, name);
+	// A query excerpt may start or end inside the name.
+	for (size_t cut = 1; cut < name.size(); cut++) {
+		message = duckdb::StringUtil::Replace(message, "..." + catalog.substr(cut) + ".", "..." + name.substr(cut) + ".");
+		message = duckdb::StringUtil::Replace(message, catalog.substr(0, cut) + "...", name.substr(0, cut) + "...");
+	}
 }
 
 std::string
@@ -577,10 +583,13 @@ DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefi
 		return nullptr;
 	}
 	bool explains = sql_prefix && sql_prefix[0] != '\0';
-	bool writes = query->commandType != CMD_SELECT && !describe_only && (!explains || strstr(sql_prefix, "ANALYZE"));
+	bool executes = !describe_only && (!explains || strstr(sql_prefix, "ANALYZE"));
+	bool writes = query->commandType != CMD_SELECT && executes;
 	if (writes && IsSubTransaction()) {
 		throw duckdb::NotImplementedException("SAVEPOINT and subtransactions are not supported in DuckDB");
 	}
+	// A ducklake-only function may write (compaction, flush), so its query joins the transaction too.
+	writes |= executes && QueryReferencesDucklakeOnlyFunc(query);
 
 	std::string sql = DeparseForWorker(query);
 	if (explains) {
