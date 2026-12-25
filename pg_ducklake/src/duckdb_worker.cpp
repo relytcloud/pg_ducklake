@@ -821,6 +821,16 @@ WorkerTransactionOpen() {
 	return worker_transaction_open;
 }
 
+/* The transaction's connection in the worker is busy with the statement this backend is answering. */
+static void
+CheckWorkerTransactionFree() {
+	if (serving_request && worker_transaction_open) {
+		throw duckdb::NotImplementedException(
+		    "a query that the shared DuckDB worker runs in this backend cannot use DuckLake in a transaction "
+		    "that already wrote DuckLake tables");
+	}
+}
+
 /* Only statements that need nothing from this backend except DuckLake metadata go to the worker. */
 static bool
 ShouldDispatch(const Query *query) {
@@ -922,6 +932,7 @@ RunsInWorker() {
 
 duckdb::unique_ptr<duckdb::QueryResult>
 QueryInWorker(const std::string &sql, bool user_sql, bool force_transaction) {
+	CheckWorkerTransactionFree();
 	std::string text = RenameCatalog(sql, BackendCatalogName());
 	if (!worker_transaction_open && IsSubTransaction()) {
 		throw duckdb::NotImplementedException("SAVEPOINT and subtransactions are not supported in DuckDB");
@@ -1009,8 +1020,11 @@ BackendCatalogXactCallback(XactEvent event, void *) {
 
 static void
 BackendCatalogSubXactCallback(SubXactEvent event, SubTransactionId, SubTransactionId, void *) {
-	if (event == SUBXACT_EVENT_ABORT_SUB && dispatched_after_write) {
-		backend_catalog_generation++;
+	if (event == SUBXACT_EVENT_ABORT_SUB) {
+		serving_request = false;
+		if (dispatched_after_write) {
+			backend_catalog_generation++;
+		}
 	}
 }
 
@@ -1042,6 +1056,7 @@ DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefi
 		}
 		return nullptr;
 	}
+	CheckWorkerTransactionFree();
 	bool explains = sql_prefix && sql_prefix[0] != '\0';
 	bool writes = query->commandType != CMD_SELECT && !describe_only && (!explains || strstr(sql_prefix, "ANALYZE"));
 	if (writes && IsSubTransaction()) {
