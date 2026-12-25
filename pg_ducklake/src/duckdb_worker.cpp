@@ -257,7 +257,8 @@ DuckLakeWorker::RewriteText(const pgddb::QueryFrame &frame, std::string &message
 	message = duckdb::StringUtil::Replace(message, catalog, name);
 	// The query excerpt of an error may cut the name short.
 	for (size_t length = name.size() - 1; length > 3; length--) {
-		message = duckdb::StringUtil::Replace(message, catalog.substr(0, length) + "...", name.substr(0, length) + "...");
+		message =
+		    duckdb::StringUtil::Replace(message, catalog.substr(0, length) + "...", name.substr(0, length) + "...");
 	}
 }
 
@@ -341,6 +342,9 @@ DuckLakeWorker::BeforeSession() {
 	}
 }
 
+/* The attach may have cached metadata this transaction wrote; it is replaced when such a transaction aborts. */
+static bool dispatched_after_write = false;
+
 /* Backend, inside the dispatching statement: run the worker's metadata SQL over
  * SPI exactly like the in-process path and ship back the materialized result. */
 std::string
@@ -363,6 +367,9 @@ DuckLakeWorker::ServeRequest(const std::string &request) {
 		break;
 	default:
 		throw duckdb::IOException("unknown duckdb worker request kind %d", (int)request[0]);
+	}
+	if (TransactionIdIsValid(GetTopTransactionIdIfAny())) {
+		dispatched_after_write = true;
 	}
 	return pgddb::EncodeQueryResult(*result);
 }
@@ -419,9 +426,7 @@ BackendCatalogName() {
 	return name;
 }
 
-/* The attach may have cached metadata this transaction wrote; bumped when such a transaction aborts. */
 static uint64 backend_catalog_generation = 0;
-static bool dispatched_after_write = false;
 static bool worker_catalog_stale = false;
 
 void
@@ -558,8 +563,9 @@ NameBackendCatalogInQueryFunctions(Node *node, void *context) {
 	if (IsA(node, FuncExpr)) {
 		FuncExpr *func = castNode(FuncExpr, node);
 		Node *arg = list_length(func->args) == 1 ? (Node *)linitial(func->args) : NULL;
-		if (arg && IsA(arg, Const) && !castNode(Const, arg)->constisnull && castNode(Const, arg)->consttype == TEXTOID &&
-		    IsDucklakeOnlyFunction(func->funcid) && strcmp(get_func_name(func->funcid), "query") == 0) {
+		if (arg && IsA(arg, Const) && !castNode(Const, arg)->constisnull &&
+		    castNode(Const, arg)->consttype == TEXTOID && IsDucklakeOnlyFunction(func->funcid) &&
+		    strcmp(get_func_name(func->funcid), "query") == 0) {
 			Const *sql = (Const *)copyObjectImpl(arg);
 			sql->constvalue = CStringGetTextDatum(NameBackendCatalog(TextDatumGetCString(sql->constvalue)).c_str());
 			func = (FuncExpr *)copyObjectImpl(func);
