@@ -314,7 +314,7 @@ pgducklake_is_not_default_expr(Node *node, void *context) {
 		return false;
 	}
 
-	if (IsA(node, Var)) {
+	if (IsA(node, Var) || IsA(node, Param)) {
 		return true;
 	} else if (IsA(node, Const)) {
 		/* If location is -1, it comes from the DEFAULT clause */
@@ -329,6 +329,28 @@ pgducklake_is_not_default_expr(Node *node, void *context) {
 #else
 	return expression_tree_walker(node, (bool (*)())((void *)pgducklake_is_not_default_expr), context);
 #endif
+}
+
+/*
+ * Whether the columns produced by the source of an INSERT (a SELECT or a
+ * multi-row VALUES) differ from the expressions assigned to the target
+ * columns. DuckDB matches the two by position, but the rewriter sorts the
+ * target list in table column order while the source keeps the user's order.
+ */
+bool
+pgducklake_insert_source_needs_reorder(List *exprs, RangeTblEntry *source_rte) {
+	AttrNumber attno = 0;
+
+	foreach_ptr(Node, expr, exprs) {
+		Node *source_expr = strip_implicit_coercions(expr);
+
+		attno++;
+		if (!IsA(source_expr, Var) || castNode(Var, source_expr)->varattno != attno) {
+			return true;
+		}
+	}
+
+	return attno != list_length(source_rte->eref->colnames);
 }
 
 static bool

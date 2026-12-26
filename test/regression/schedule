@@ -79,6 +79,7 @@ test: volatile_buffer_dml
 test: volatile_buffer_merge
 test: array_params
 test: array_filter_pushdown
+test: insert_column_order
 test: prepare
 test: integer_division
 test: result_types

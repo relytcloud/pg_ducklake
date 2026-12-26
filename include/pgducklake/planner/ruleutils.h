@@ -14,6 +14,7 @@ struct Var;
 struct Const;
 struct FuncExpr;
 struct Query;
+struct RangeTblEntry;
 struct RangeTblFunction;
 struct SubscriptingRef;
 
@@ -55,6 +56,7 @@ SubscriptingRef *pgducklake_strip_first_subscript(SubscriptingRef *sbsref, Strin
 char *pgducklake_write_row_refname(StringInfo buf, char *refname, bool is_top_level);
 
 bool pgducklake_is_not_default_expr(Node *node, void *context);
+bool pgducklake_insert_source_needs_reorder(List *exprs, RangeTblEntry *source_rte);
 void pgducklake_add_tablesample_percent(const char *tsm_name, StringInfo buf, int num_args);
 
 char *pgducklake_relation_name(Oid relid);
