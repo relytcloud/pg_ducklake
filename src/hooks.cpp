@@ -29,6 +29,7 @@ extern "C" {
 #include "commands/defrem.h"
 #include "commands/prepare.h"
 #include "executor/executor.h"
+#include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "nodes/parsenodes.h"
@@ -974,6 +975,11 @@ namespace pgducklake {
 
 void
 InitHooks() {
+	/* pg_upgrade only restores catalog entries: nothing may be planned by or created in DuckDB. */
+	if (IsBinaryUpgrade) {
+		return;
+	}
+
 	// Install planner hook after pg_duckdb (LIFO: our hook runs first).
 	prev_planner_hook = planner_hook ? planner_hook : standard_planner;
 	planner_hook = DucklakePlannerHook;
