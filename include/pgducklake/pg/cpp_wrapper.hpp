@@ -1,5 +1,8 @@
 #pragma once
 
+#include <type_traits>
+#include <utility>
+
 #include <duckdb/common/error_data.hpp>
 
 #include "pgducklake/pg/error_data.hpp"
@@ -11,13 +14,13 @@ extern "C" {
 namespace pgducklake {
 
 template <typename Func, Func func, typename... FuncArgs>
-typename std::invoke_result<Func, FuncArgs &...>::type
-__CPPFunctionGuard__(const char *func_name, const char *file_name, int line, FuncArgs &...args) {
+typename std::invoke_result<Func, FuncArgs &&...>::type
+__CPPFunctionGuard__(const char *func_name, const char *file_name, int line, FuncArgs &&...args) {
 	const char *error_message = nullptr;
 	pg::ErrorFields error_fields = {0, nullptr, nullptr};
 	auto pg_es_start = PG_exception_stack;
 	try {
-		return func(args...);
+		return func(std::forward<FuncArgs>(args)...);
 	} catch (std::exception &ex) {
 		const auto msg = ex.what();
 		error_message = pstrdup(msg[0] == '{' ? duckdb::ErrorData(msg).Message().c_str() : msg);
