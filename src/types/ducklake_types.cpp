@@ -201,6 +201,9 @@ int
 pgducklake_show_type(Const *constval, int original_showtype) {
 	if (constval && pgducklake_is_fake_type(constval->consttype))
 		return -1;
+	/* DuckDB has no unknown type; untyped constants keep it in the SELECT of an INSERT ... SELECT. */
+	if (constval && constval->consttype == UNKNOWNOID)
+		return -1;
 	return original_showtype;
 }
 
