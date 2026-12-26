@@ -282,6 +282,10 @@ ExpressionToString(const duckdb::Expression &expr, const duckdb::string &column_
 		if (value.IsNull()) {
 			return "NULL";
 		}
+		// DuckDB writes lists as [1, 2], which Postgres can't parse; DuckDB evaluates such a filter itself.
+		if (value.type().IsNested()) {
+			return std::nullopt;
+		}
 		// DuckDB's syntax for float constants ('nan'::DOUBLE, 1e1000, NUMERIC-typed literals) is not Postgres's;
 		// ToString is the shortest round-tripping text, which the Postgres float types accept.
 		if (value.type().id() == duckdb::LogicalTypeId::FLOAT) {
