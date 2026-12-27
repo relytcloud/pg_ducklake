@@ -81,6 +81,7 @@ test: array_params
 test: array_filter_pushdown
 test: insert_column_order
 test: untyped_null
+test: integer_result_cast
 test: prepare
 test: integer_division
 test: result_types

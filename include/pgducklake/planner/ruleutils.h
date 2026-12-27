@@ -43,6 +43,10 @@ const char *pgducklake_const_type_name(Const *constval, const char *extval);
 int32 pgducklake_length_coercion_cast_typmod(FuncExpr *expr, int32 typmod);
 void pgducklake_apply_length_coercion(StringInfo buf, int cast_start, FuncExpr *expr, int32 typmod);
 
+// Casts the function or window function call just written to buf to its Postgres result type if that is integer or
+// smallint; many such functions return a BIGINT or UBIGINT in DuckDB.
+void pgducklake_append_result_cast(StringInfo buf, const Node *expr);
+
 // Override for Const literals whose PG text form DuckDB misreads (e.g. bytea);
 // writes to buf and returns true if handled, else deparser uses simple_quote_literal.
 bool pgducklake_deparse_const_literal(Const *constval, StringInfo buf);

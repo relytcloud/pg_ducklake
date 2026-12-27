@@ -86,7 +86,7 @@ SELECT num_nulls(i, d) FROM sw_t;
 ERROR:  (PGDuckDB/CreatePlan) Prepared query returned an error: Catalog Error: Scalar Function with name num_nulls does not exist!
 Did you mean "enum_last"?
 
-LINE 1: SELECT num_nulls(i, d) AS num_nulls FROM pgducklake.public.sw_t
+LINE 1: SELECT num_nulls(i, d)::integer AS num_nulls FROM pgducklake.public...
                ^^^^^^^^^^^^^^^
 SELECT worker_pid IS NOT NULL AS has_worker, active_sessions FROM ducklake.worker_stats();
  has_worker | active_sessions 

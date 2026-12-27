@@ -420,7 +420,7 @@ SELECT r['len'], length(r['s']::text) AS length FROM ducklake.query($$ SELECT le
 SELECT pg_typeof(length(s)), pg_typeof(sum(id)) FROM result_types GROUP BY s ORDER BY s LIMIT 1;
  pg_typeof | pg_typeof 
 -----------+-----------
- bigint    | hugeint
+ integer   | hugeint
 (1 row)
 
 -- A DuckLake table gets the types that Postgres derived too
