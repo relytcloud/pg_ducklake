@@ -1228,7 +1228,9 @@ GetPostgresArrayDuckDBType(const duckdb::LogicalType &type, bool throw_error) {
 		return INT4ARRAYOID;
 	case duckdb::LogicalTypeId::BIGINT:
 		return INT8ARRAYOID;
+	case duckdb::LogicalTypeId::UBIGINT:
 	case duckdb::LogicalTypeId::HUGEINT:
+	case duckdb::LogicalTypeId::UHUGEINT:
 		return NUMERICARRAYOID;
 	case duckdb::LogicalTypeId::UTINYINT:
 		return INT2ARRAYOID;
