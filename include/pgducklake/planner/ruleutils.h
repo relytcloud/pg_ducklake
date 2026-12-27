@@ -37,6 +37,8 @@ bool pgducklake_func_returns_duckdb_row(RangeTblFunction *rtfunc);
 int pgducklake_show_type(Const *constval, int original_showtype);
 // Name of the type get_const_expr casts a constant to; extval is the constant's output-function text.
 const char *pgducklake_const_type_name(Const *constval, const char *extval);
+// Writes an array constant as a DuckDB list literal; false if constval is not a non-NULL array.
+bool pgducklake_append_array_const(Const *constval, StringInfo buf, int showtype);
 
 // A length coercion DuckDB does not do like Postgres is deparsed as a cast without typmod (first function), which
 // the second then replaces, from cast_start in buf, by an expression that applies the typmod.

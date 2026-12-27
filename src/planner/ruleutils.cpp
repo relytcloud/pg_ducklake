@@ -33,6 +33,7 @@ extern "C" {
 #include "parser/parse_expr.h"
 #include "parser/parse_node.h"
 #include "parser/parse_relation.h"
+#include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
@@ -69,31 +70,39 @@ pgducklake_function_name(Oid funcid, bool *use_variadic_p) {
 	return psprintf("system.main.%s", quote_identifier(func_name));
 }
 
-/*
- * DuckDB type that keeps the value of an unconstrained NUMERIC constant, given its numeric_out text; NULL for
- * NaN and the infinities. Follows DuckDB's rule for a decimal literal (width counts all digits, more than 38
- * digits is a DOUBLE), so a quoted constant gets the same type as a bare literal.
- */
-static const char *
-NumericConstTypeName(const char *value) {
+/* Raises integer_digits and scale to what the numeric_out text needs; false for NaN and the infinities. */
+static bool
+CountNumericDigits(const char *value, size_t *integer_digits, size_t *scale) {
 	/* numeric_out emits finite values in plain decimal notation: [-]digits[.digits] */
 	const char *digits = value + (*value == '-');
-	size_t integer_digits = strspn(digits, "0123456789");
-	if (integer_digits == 0) {
-		return NULL;
+	size_t value_integer_digits = strspn(digits, "0123456789");
+	if (value_integer_digits == 0) {
+		return false;
 	}
 
-	const char *end = digits + integer_digits;
-	size_t scale = 0;
+	const char *end = digits + value_integer_digits;
+	size_t value_scale = 0;
 	if (*end == '.') {
 		++end;
-		scale = strspn(end, "0123456789");
-		end += scale;
+		value_scale = strspn(end, "0123456789");
+		end += value_scale;
 	}
 	if (*end != '\0') {
-		return NULL;
+		return false;
 	}
 
+	*integer_digits = Max(*integer_digits, value_integer_digits);
+	*scale = Max(*scale, value_scale);
+	return true;
+}
+
+/*
+ * The DuckDB type that keeps an unconstrained NUMERIC constant with this many digits. Follows DuckDB's own rule for a
+ * decimal literal (the width counts every digit, including the leading zero of 0.0125, and more than 38 digits is a
+ * DOUBLE), so a quoted constant gets the same type as a bare literal.
+ */
+static const char *
+NumericTypeName(size_t integer_digits, size_t scale) {
 	size_t width = integer_digits + scale;
 	if (width > duckdb::Decimal::MAX_WIDTH_DECIMAL) {
 		return "double";
@@ -207,14 +216,109 @@ const char *
 pgducklake_const_type_name(Const *constval, const char *extval) {
 	// DuckDB reads plain "numeric" as DECIMAL(18,3), which rounds or overflows the constant.
 	if (constval->consttype == NUMERICOID && constval->consttypmod < 0) {
-		const char *type_name = NumericConstTypeName(extval);
-		if (type_name) {
-			return type_name;
+		size_t integer_digits = 0;
+		size_t scale = 0;
+		if (CountNumericDigits(extval, &integer_digits, &scale)) {
+			return NumericTypeName(integer_digits, scale);
 		}
 		// NaN and the infinities fit no DECIMAL.
 		return "double";
 	}
 	return format_type_with_typemod(constval->consttype, constval->consttypmod);
+}
+
+/*
+ * The type an array constant is cast to, without the extra dimensions only DuckDB has in its type names. All elements
+ * of a DuckDB list have the same type, so for NUMERIC without typmod it has to fit every one of them.
+ */
+static const char *
+ArrayConstTypeName(const Const *constval, Oid element_type, ArrayType *array) {
+	if (element_type != NUMERICOID || constval->consttypmod >= 0) {
+		return format_type_with_typemod(constval->consttype, constval->consttypmod);
+	}
+
+	size_t integer_digits = 0;
+	size_t scale = 0;
+	bool has_digits = false;
+	bool is_decimal = true;
+
+	ArrayIterator iterator = array_create_iterator(array, 0, NULL);
+	Datum value;
+	bool is_null;
+	while (is_decimal && array_iterate(iterator, &value, &is_null)) {
+		if (is_null) {
+			continue;
+		}
+		has_digits = true;
+		is_decimal = CountNumericDigits(OidOutputFunctionCall(F_NUMERIC_OUT, value), &integer_digits, &scale);
+	}
+	array_free_iterator(iterator);
+
+	if (!has_digits) {
+		return format_type_with_typemod(constval->consttype, constval->consttypmod);
+	}
+	// NaN and the infinities fit no DECIMAL.
+	return psprintf("%s[]", is_decimal ? NumericTypeName(integer_digits, scale) : "double");
+}
+
+/* Postgres writes an array constant as '{1,2}'; DuckDB only reads list literals, [1, 2]. */
+bool
+pgducklake_append_array_const(Const *constval, StringInfo buf, int showtype) {
+	if (!constval || constval->constisnull) {
+		return false;
+	}
+
+	Oid element_type = get_element_type(getBaseType(constval->consttype));
+	if (!OidIsValid(element_type)) {
+		return false;
+	}
+
+	ArrayType *array = DatumGetArrayTypeP(constval->constvalue);
+	int ndim = ARR_NDIM(array);
+	appendStringInfoChar(buf, '[');
+
+	if (ndim > 0) {
+		int slice_ndim = ndim > 1 ? ndim - 1 : 0;
+		int16 element_len;
+		bool element_byval;
+		char element_align;
+		get_typlenbyvalalign(element_type, &element_len, &element_byval, &element_align);
+
+		ArrayIterator iterator = array_create_iterator(array, slice_ndim, NULL);
+		Datum value;
+		bool is_null;
+		bool first = true;
+		while (array_iterate(iterator, &value, &is_null)) {
+			if (!first) {
+				appendStringInfoString(buf, ", ");
+			}
+			first = false;
+
+			if (slice_ndim == 0) {
+				Const *element = makeConst(element_type, constval->consttypmod, constval->constcollid, element_len,
+				                           value, is_null, element_byval);
+				appendStringInfoString(buf, pgducklake_deparse_expression((Node *)element, NIL, false, false));
+			} else {
+				/* A slice is part of the outer list literal: a cast would apply the outer element type to it. */
+				Const *slice = makeConst(constval->consttype, constval->consttypmod, constval->constcollid,
+				                         constval->constlen, value, is_null, constval->constbyval);
+				pgducklake_append_array_const(slice, buf, -1);
+			}
+		}
+
+		array_free_iterator(iterator);
+	}
+
+	appendStringInfoChar(buf, ']');
+	if (showtype >= 0) {
+		appendStringInfo(buf, "::%s", ArrayConstTypeName(constval, element_type, array));
+		/* Postgres has one array type for every dimensionality; DuckDB needs a [] per nested list. */
+		for (int dimension = 1; dimension < ndim; dimension++) {
+			appendStringInfoString(buf, "[]");
+		}
+	}
+
+	return true;
 }
 
 bool

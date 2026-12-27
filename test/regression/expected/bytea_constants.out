@@ -1,0 +1,181 @@
+-- Postgres writes the bytes of a BYTEA constant as one hexadecimal number, DuckDB
+-- needs an escape sequence for every byte.
+CREATE TABLE bytea_constants_pg (id int, b bytea);
+INSERT INTO bytea_constants_pg VALUES (1, '\x01ff'), (2, 'abc'), (3, ''), (4, NULL), (5, '\x00275c22');
+CREATE TABLE bytea_constants (LIKE bytea_constants_pg) USING ducklake;
+INSERT INTO bytea_constants SELECT * FROM bytea_constants_pg;
+-- Every query runs on the Postgres table first, then on the DuckLake table
+SELECT id, '\x01ff'::bytea AS hex, 'abc'::bytea AS text, ''::bytea AS empty, NULL::bytea AS is_null FROM bytea_constants_pg WHERE id = 1;
+ id |  hex   |   text   | empty | is_null 
+----+--------+----------+-------+---------
+  1 | \x01ff | \x616263 | \x    | 
+(1 row)
+
+SELECT id, '\x01ff'::bytea AS hex, 'abc'::bytea AS text, ''::bytea AS empty, NULL::bytea AS is_null FROM bytea_constants WHERE id = 1;
+ id |  hex   |   text   | empty | is_null 
+----+--------+----------+-------+---------
+  1 | \x01ff | \x616263 | \x    | 
+(1 row)
+
+-- A zero byte, a single quote, a backslash and a double quote
+SELECT id, '\x00275c22'::bytea AS special FROM bytea_constants_pg WHERE id = 1;
+ id |  special   
+----+------------
+  1 | \x00275c22
+(1 row)
+
+SELECT id, '\x00275c22'::bytea AS special FROM bytea_constants WHERE id = 1;
+ id |  special   
+----+------------
+  1 | \x00275c22
+(1 row)
+
+-- The output format of Postgres makes no difference
+SET bytea_output = 'escape';
+SELECT id, '\x01ff'::bytea AS escaped FROM bytea_constants_pg WHERE id = 1;
+ id | escaped  
+----+----------
+  1 | \001\377
+(1 row)
+
+SELECT id, '\x01ff'::bytea AS escaped FROM bytea_constants WHERE id = 1;
+ id | escaped  
+----+----------
+  1 | \001\377
+(1 row)
+
+RESET bytea_output;
+-- Filters
+SELECT id, b FROM bytea_constants_pg WHERE b = '\x01ff';
+ id |   b    
+----+--------
+  1 | \x01ff
+(1 row)
+
+SELECT id, b FROM bytea_constants WHERE b = '\x01ff';
+ id |   b    
+----+--------
+  1 | \x01ff
+(1 row)
+
+SELECT id, b FROM bytea_constants_pg WHERE b = '';
+ id | b  
+----+----
+  3 | \x
+(1 row)
+
+SELECT id, b FROM bytea_constants WHERE b = '';
+ id | b  
+----+----
+  3 | \x
+(1 row)
+
+SELECT id, b FROM bytea_constants_pg WHERE b IN ('\x00275c22', 'abc') ORDER BY id;
+ id |     b      
+----+------------
+  2 | \x616263
+  5 | \x00275c22
+(2 rows)
+
+SELECT id, b FROM bytea_constants WHERE b IN ('\x00275c22', 'abc') ORDER BY id;
+ id |     b      
+----+------------
+  2 | \x616263
+  5 | \x00275c22
+(2 rows)
+
+SELECT id, b FROM bytea_constants_pg WHERE b > '\x00ff' AND b < '\x61626364' ORDER BY id;
+ id |    b     
+----+----------
+  1 | \x01ff
+  2 | \x616263
+(2 rows)
+
+SELECT id, b FROM bytea_constants WHERE b > '\x00ff' AND b < '\x61626364' ORDER BY id;
+ id |    b     
+----+----------
+  1 | \x01ff
+  2 | \x616263
+(2 rows)
+
+SELECT id, b FROM bytea_constants_pg WHERE b BETWEEN '\x01' AND '\xff' ORDER BY id;
+ id |    b     
+----+----------
+  1 | \x01ff
+  2 | \x616263
+(2 rows)
+
+SELECT id, b FROM bytea_constants WHERE b BETWEEN '\x01' AND '\xff' ORDER BY id;
+ id |    b     
+----+----------
+  1 | \x01ff
+  2 | \x616263
+(2 rows)
+
+-- Filters that DuckDB pushes down to the scan of the Postgres table, also the bounds of the join keys
+SELECT p.id, p.b FROM bytea_constants_pg p JOIN bytea_constants d USING (id) WHERE p.b = '\x01ff';
+ id |   b    
+----+--------
+  1 | \x01ff
+(1 row)
+
+SELECT p.id, p.b FROM bytea_constants_pg p JOIN bytea_constants d USING (id) WHERE p.b IN ('\x00275c22', 'abc') ORDER BY 1;
+ id |     b      
+----+------------
+  2 | \x616263
+  5 | \x00275c22
+(2 rows)
+
+SELECT p.id, p.b FROM bytea_constants_pg p JOIN bytea_constants d USING (id) WHERE p.b > '\x00ff' AND p.b < '\x61626364' ORDER BY 1;
+ id |    b     
+----+----------
+  1 | \x01ff
+  2 | \x616263
+(2 rows)
+
+SELECT p.id, p.b FROM bytea_constants_pg p JOIN bytea_constants d ON p.b = d.b WHERE d.id IN (1, 2) ORDER BY p.id;
+ id |    b     
+----+----------
+  1 | \x01ff
+  2 | \x616263
+(2 rows)
+
+-- Arrays
+SELECT s.* FROM (SELECT '{"\\x01ff",NULL,"","\\x00275c22"}'::bytea[], '{{"\\x00"},{"\\xff"}}'::bytea[]) s(v, nested), bytea_constants_pg WHERE id = 1;
+                  v                   |        nested         
+--------------------------------------+-----------------------
+ {"\\x01ff",NULL,"\\x","\\x00275c22"} | {{"\\x00"},{"\\xff"}}
+(1 row)
+
+SELECT s.* FROM (SELECT '{"\\x01ff",NULL,"","\\x00275c22"}'::bytea[], '{{"\\x00"},{"\\xff"}}'::bytea[]) s(v, nested), bytea_constants WHERE id = 1;
+                  v                   |        nested         
+--------------------------------------+-----------------------
+ {"\\x01ff",NULL,"\\x","\\x00275c22"} | {{"\\x00"},{"\\xff"}}
+(1 row)
+
+SELECT id, b FROM bytea_constants_pg WHERE b = ANY ('{"\\x01ff",""}') ORDER BY id;
+ id |   b    
+----+--------
+  1 | \x01ff
+  3 | \x
+(2 rows)
+
+SELECT id, b FROM bytea_constants WHERE b = ANY ('{"\\x01ff",""}') ORDER BY id;
+ id |   b    
+----+--------
+  1 | \x01ff
+  3 | \x
+(2 rows)
+
+-- Column defaults and inserted constants
+CREATE TABLE bytea_constants_default (id int, b bytea DEFAULT '\xfe01') USING ducklake;
+INSERT INTO bytea_constants_default VALUES (1, '\x01ff');
+INSERT INTO bytea_constants_default (id) VALUES (2);
+SELECT * FROM bytea_constants_default ORDER BY id;
+ id |   b    
+----+--------
+  1 | \x01ff
+  2 | \xfe01
+(2 rows)
+
+DROP TABLE bytea_constants_default, bytea_constants, bytea_constants_pg;
