@@ -1,5 +1,4 @@
 -- Upstream: test/sql/transaction/basic_transaction.test
--- Skip: recreating a DuckLake table after rolling back its creation currently loses the catalog.
 -- DuckLake DDL and DML must obey basic commit and rollback semantics.
 BEGIN;
 CREATE TABLE upstream_basic_tx (i integer, j integer) USING ducklake;
@@ -22,18 +21,18 @@ SELECT to_regclass('upstream_basic_tx') IS NULL AS creation_rolled_back;
 (1 row)
 
 CREATE TABLE upstream_basic_tx (i integer, j integer) USING ducklake;
-ERROR:  (PGDuckDB/ducklake_create_table_trigger_cpp) Catalog Error: "pgducklake" is not a catalog or schema
 BEGIN;
 INSERT INTO upstream_basic_tx VALUES (42, 84);
-ERROR:  relation "upstream_basic_tx" does not exist
-LINE 1: INSERT INTO upstream_basic_tx VALUES (42, 84);
-                    ^
 SELECT * FROM upstream_basic_tx;
-ERROR:  current transaction is aborted, commands ignored until end of transaction block
+ i  | j  
+----+----
+ 42 | 84
+(1 row)
+
 ROLLBACK;
 SELECT * FROM upstream_basic_tx;
-ERROR:  relation "upstream_basic_tx" does not exist
-LINE 1: SELECT * FROM upstream_basic_tx;
-                      ^
+ i | j 
+---+---
+(0 rows)
+
 DROP TABLE upstream_basic_tx;
-ERROR:  table "upstream_basic_tx" does not exist

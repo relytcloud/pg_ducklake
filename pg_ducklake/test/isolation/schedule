@@ -32,6 +32,7 @@ test: ducklake/issues/issue_1573_rewritten_delete_snapshot
 test: ducklake/issues/issue_1606_inlined_insert_concurrent
 test: ducklake/metadata/duckdb_tables_record_counts_concurrent
 test: ducklake/retry/dropped_file_commit_retry
+test: ducklake/retry/inlined_variant_commit_retry
 test: ducklake/retry/max_retry_count_zero_conflict
 test: ducklake/rewrite_data_files/test_rewrite_concurrency
 test: ducklake/rewrite_data_files/test_rewrite_transaction_conflict

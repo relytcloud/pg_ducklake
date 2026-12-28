@@ -47,6 +47,7 @@ bool maintenance_enabled = true;
 int maintenance_naptime = 60;
 int maintenance_max_workers = 3;
 bool maintenance_flush_inlined_data = true;
+bool maintenance_flush_volatile_buffer = true;
 bool maintenance_expire_snapshots = true;
 bool maintenance_cleanup_old_files = false;
 
@@ -161,6 +162,10 @@ InitGUCs() {
 	DefineCustomBoolVariable("ducklake.maintenance_flush_inlined_data",
 	                         "Flush inlined data to Parquet files during maintenance.", NULL,
 	                         &maintenance_flush_inlined_data, true, PGC_SIGHUP, 0, NULL, NULL, NULL);
+
+	DefineCustomBoolVariable("ducklake.maintenance_flush_volatile_buffer",
+	                         "Flush volatile buffers to DuckLake during maintenance.", NULL,
+	                         &maintenance_flush_volatile_buffer, true, PGC_SIGHUP, 0, NULL, NULL, NULL);
 
 	DefineCustomBoolVariable("ducklake.maintenance_expire_snapshots", "Expire old snapshots during maintenance.", NULL,
 	                         &maintenance_expire_snapshots, true, PGC_SIGHUP, 0, NULL, NULL, NULL);

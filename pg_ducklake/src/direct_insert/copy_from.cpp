@@ -5,6 +5,7 @@
 #include "pgducklake/direct_insert/copy_from.hpp"
 #include "pgducklake/direct_insert/inline_col_stats.hpp"
 #include "pgducklake/direct_insert/native_inline_writer.hpp"
+#include "pgducklake/ducklake_types.hpp"
 #include "pgducklake/pgducklake_metadata_manager.hpp"
 
 extern "C" {
@@ -158,6 +159,12 @@ CheckNativeCopySemantics(Relation rel, CopyStmt *stmt) {
 		Form_pg_attribute attr = TupleDescAttr(tupdesc, i);
 		if (!attr->attisdropped) {
 			unsupported = attr->attgenerated != '\0' || attr->attidentity != '\0';
+		}
+		/* Inlined variant values are Parquet Variant blobs, which only DuckDB encodes. */
+		if (!attr->attisdropped && attr->atttypid == VariantOid()) {
+			ereport(ERROR,
+			        (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			         errmsg("COPY FROM STDIN is not supported for DuckLake tables with a ducklake.variant column")));
 		}
 	}
 	if (unsupported) {

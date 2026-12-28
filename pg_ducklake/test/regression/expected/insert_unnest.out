@@ -201,11 +201,10 @@ $$;
 PREPARE unnest_user (int[]) AS
 INSERT INTO insert_unnest_matcher SELECT unnest_matcher_user.unnest($1);
 EXECUTE unnest_user(ARRAY[1, 2]);
-ERROR:  (PGDuckDB/CreatePlan) Not implemented Error: Could not convert DuckDB type: UNKNOWN to Postgres type
 SELECT count(*) AS inserted_rows FROM insert_unnest_matcher;
  inserted_rows 
 ---------------
-             0
+             2
 (1 row)
 
 SELECT count(*) AS user_function_calls FROM unnest_matcher_user.calls;

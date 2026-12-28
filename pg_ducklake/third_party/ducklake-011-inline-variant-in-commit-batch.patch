@@ -1,0 +1,116 @@
+diff --git a/src/common/ducklake_util.cpp b/src/common/ducklake_util.cpp
+--- a/src/common/ducklake_util.cpp
++++ b/src/common/ducklake_util.cpp
+@@ -30,6 +30,7 @@
+ #include "duckdb/main/database.hpp"
+ #include "duckdb/main/config.hpp"
+ #include "duckdb/common/types/interval.hpp"
++#include "duckdb/common/types/variant/parquet_variant_iterator.hpp"
+ #include "duckdb/common/unordered_map.hpp"
+ 
+ #include <cmath>
+@@ -194,6 +195,49 @@
+ 	return "'\\x" + hex + "'";
+ }
+ 
++//! Value counterpart of InlinedVariantExpression: VARIANT leaves become Parquet Variant blobs
++static Value EncodeInlinedVariants(const Value &value, const LogicalType &storage_type) {
++	auto &type = value.type();
++	if (type == storage_type) {
++		return value;
++	}
++	if (value.IsNull()) {
++		return Value(storage_type);
++	}
++	switch (type.id()) {
++	case LogicalTypeId::VARIANT: {
++		Vector variant(type, 1);
++		variant.SetValue(0, value);
++		child_list_t<LogicalType> parquet_variant {{"metadata", LogicalType::BLOB}, {"value", LogicalType::BLOB}};
++		Vector encoded(LogicalType::STRUCT(std::move(parquet_variant)), 1);
++		ParquetVariantConversion::ToParquetVariant(variant, 1, encoded);
++		auto parquet_value = encoded.GetValue(0);
++		auto &parts = StructValue::GetChildren(parquet_value);
++		return Value::BLOB_RAW(StringValue::Get(parts[0]) + StringValue::Get(parts[1]));
++	}
++	case LogicalTypeId::LIST:
++	case LogicalTypeId::MAP: {
++		auto &child_type = ListType::GetChildType(storage_type);
++		vector<Value> children;
++		for (auto &child : ListValue::GetChildren(value)) {
++			children.push_back(EncodeInlinedVariants(child, child_type));
++		}
++		return type.id() == LogicalTypeId::MAP ? Value::MAP(child_type, std::move(children))
++		                                       : Value::LIST(child_type, std::move(children));
++	}
++	case LogicalTypeId::STRUCT: {
++		auto &child_types = StructType::GetChildTypes(storage_type);
++		vector<Value> children;
++		for (auto &child : StructValue::GetChildren(value)) {
++			children.push_back(EncodeInlinedVariants(child, child_types[children.size()].second));
++		}
++		return Value::STRUCT(storage_type, std::move(children));
++	}
++	default:
++		throw NotImplementedException("Cannot inline VARIANT inside %s", type);
++	}
++}
++
+ string DuckLakeUtil::ValueToSQL(DuckLakeMetadataManager &metadata_manager, ClientContext &context, const Value &val) {
+ 	if (val.IsNull()) {
+ 		return val.ToString();
+@@ -203,6 +247,10 @@
+ 		auto str_val = val.CastAs(context, LogicalType::VARCHAR);
+ 		return ValueToSQL(metadata_manager, context, str_val);
+ 	}
++	auto storage_type = GetInlinedStorageType(metadata_manager, val.type());
++	if (storage_type != val.type()) {
++		return ValueToSQL(metadata_manager, context, EncodeInlinedVariants(val, storage_type));
++	}
+ 	string result;
+ 	switch (val.type().id()) {
+ 	case LogicalTypeId::VARCHAR: {
+diff --git a/src/include/metadata_manager/postgres_native_metadata_manager.hpp b/src/include/metadata_manager/postgres_native_metadata_manager.hpp
+--- a/src/include/metadata_manager/postgres_native_metadata_manager.hpp
++++ b/src/include/metadata_manager/postgres_native_metadata_manager.hpp
+@@ -19,12 +19,8 @@
+ public:
+ 	explicit PostgresNativeMetadataManager(DuckLakeTransaction &transaction);
+ 
+-	//! VARIANT rows are written by a DuckDB INSERT into the inlined table, which needs a DuckDB metadata catalog
+-	bool SupportsInlining(const LogicalType &type) override {
+-		return type.id() != LogicalTypeId::VARIANT && PostgresMetadataManager::SupportsInlining(type);
+-	}
+ 	//! Inlined rows are sent as VALUES text in the commit batch, there is no DuckDB catalog to bind an INSERT to
+-	bool InsertsInlinedRowsAfterBatch(idx_t row_count) const override {
++	bool SupportsInlinedInsertStatements() const override {
+ 		return false;
+ 	}
+ 
+diff --git a/src/include/storage/ducklake_metadata_manager.hpp b/src/include/storage/ducklake_metadata_manager.hpp
+--- a/src/include/storage/ducklake_metadata_manager.hpp
++++ b/src/include/storage/ducklake_metadata_manager.hpp
+@@ -219,6 +219,10 @@
+ 	}
+ 	//! Whether transactions that started before a metadata table was dropped still read it
+ 	virtual bool DroppedTablesStayReadable() const {
++		return true;
++	}
++	//! Whether a DuckDB INSERT can be bound to the inlined tables; without it all rows are VALUES text in the batch
++	virtual bool SupportsInlinedInsertStatements() const {
+ 		return true;
+ 	}
+ 	//! Whether a commit inserts inlined rows after its batch instead of sending them as VALUES text in it
+diff --git a/src/storage/ducklake_metadata_manager.cpp b/src/storage/ducklake_metadata_manager.cpp
+--- a/src/storage/ducklake_metadata_manager.cpp
++++ b/src/storage/ducklake_metadata_manager.cpp
+@@ -3856,7 +3856,8 @@
+ 		for (auto &type : entry.data->data->Types()) {
+ 			needs_encoding |= DuckLakeUtil::GetInlinedStorageType(*this, type) != type;
+ 		}
+-		if (needs_encoding || InsertsInlinedRowsAfterBatch(entry.data->data->Count())) {
++		if (SupportsInlinedInsertStatements() &&
++		    (needs_encoding || InsertsInlinedRowsAfterBatch(entry.data->data->Count()))) {
+ 			inlined_inserts.push_back(InlinedDataInsert(transaction, commit_snapshot, entry, inlined_table_name));
+ 			continue;
+ 		}

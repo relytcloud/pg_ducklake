@@ -3,17 +3,7 @@
 -- 1. Create ducklake table with variant column
 -- ============================================================
 CREATE TABLE variant_test (id int, v ducklake.variant) USING ducklake;
--- Verify no inlined data table is created for variant columns
--- (variant disables data inlining)
-SELECT count(*) AS inlined_tables
-FROM ducklake.ducklake_inlined_data_tables idt
-JOIN ducklake.ducklake_table t ON idt.table_id = t.table_id
-WHERE t.table_name = 'variant_test' AND t.end_snapshot IS NULL;
- inlined_tables 
-----------------
-              0
-(1 row)
-
+CALL ducklake.set_option('data_inlining_row_limit', 100, 'variant_test'::regclass);
 -- ============================================================
 -- 2. INSERT and SELECT variant data
 -- ============================================================
@@ -37,6 +27,25 @@ SELECT * FROM variant_test ORDER BY id;
   7 | {"tags": ["x", "y"], "counts": [10, 20]}
   8 | 
 (8 rows)
+
+-- Variant rows are inlined as Parquet Variant blobs in a bytea column
+SELECT a.attname, format_type(a.atttypid, a.atttypmod)
+FROM ducklake.ducklake_inlined_data_tables idt
+JOIN ducklake.ducklake_table t ON idt.table_id = t.table_id
+JOIN pg_attribute a ON a.attrelid = ('ducklake.' || idt.table_name)::regclass
+WHERE t.table_name = 'variant_test' AND t.end_snapshot IS NULL AND a.attname IN ('id', 'v')
+ORDER BY a.attnum;
+ attname | format_type 
+---------+-------------
+ id      | integer
+ v       | bytea
+(2 rows)
+
+SELECT count(*) AS data_files FROM ducklake.list_files('variant_test'::regclass);
+ data_files 
+------------
+          0
+(1 row)
 
 -- ============================================================
 -- 3. Variant field extraction with -> and ->> operators
@@ -196,6 +205,44 @@ SELECT v -> 'counts' ->> 1 FROM variant_test WHERE id = 7;
 ----------
  20
 (1 row)
+
+-- ============================================================
+-- 3d. Inlined variant rows: UPDATE, DELETE, COPY and flush
+-- ============================================================
+UPDATE variant_test SET v = '{"name": "bob"}' WHERE id = 4;
+DELETE FROM variant_test WHERE id = 1;
+SELECT id, v FROM variant_test WHERE id IN (1, 4) ORDER BY id;
+ id |        v        
+----+-----------------
+  4 | {"name": "bob"}
+(1 row)
+
+-- The native COPY writer cannot encode variant values
+COPY variant_test FROM STDIN;
+ERROR:  COPY FROM STDIN is not supported for DuckLake tables with a ducklake.variant column
+SELECT * FROM ducklake.flush_inlined_data('variant_test'::regclass);
+ schema_name |  table_name  | rows_flushed 
+-------------+--------------+--------------
+ public      | variant_test |            9
+(1 row)
+
+SELECT count(*) AS data_files FROM ducklake.list_files('variant_test'::regclass);
+ data_files 
+------------
+          1
+(1 row)
+
+SELECT * FROM variant_test ORDER BY id;
+ id |                      v                      
+----+---------------------------------------------
+  2 | 42
+  3 | true
+  4 | {"name": "bob"}
+  5 | [1, 2, 3]
+  6 | {"nested": {"a": [1, 2], "b": {"c": true}}}
+  7 | {"tags": ["x", "y"], "counts": [10, 20]}
+  8 | 
+(7 rows)
 
 -- ============================================================
 -- 4. Variant column on non-ducklake table must fail

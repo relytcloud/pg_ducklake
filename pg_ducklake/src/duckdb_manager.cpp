@@ -13,6 +13,7 @@
 
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/database.hpp>
+#include <duckdb/main/database_manager.hpp>
 #include <duckdb/main/extension.hpp>
 #include <duckdb/parser/keyword_helper.hpp>
 #include <duckdb/storage/storage_extension.hpp>
@@ -346,25 +347,20 @@ DuckLakeXactCallback_Cpp(XactEvent event) {
 		return;
 	}
 	auto &context = *connection->context;
-	if (!context.transaction.HasActiveTransaction()) {
-		return;
+	bool aborted = event == XACT_EVENT_ABORT || event == XACT_EVENT_PARALLEL_ABORT;
+	if (context.transaction.HasActiveTransaction()) {
+		if (event == XACT_EVENT_PRE_COMMIT || event == XACT_EVENT_PARALLEL_PRE_COMMIT) {
+			context.transaction.Commit();
+			ResetDirectInsertCaches();
+		} else if (aborted) {
+			context.transaction.Rollback(nullptr);
+			ResetDirectInsertCaches();
+		}
 	}
-	switch (event) {
-	case XACT_EVENT_PRE_COMMIT:
-	case XACT_EVENT_PARALLEL_PRE_COMMIT:
-		context.transaction.Commit();
-		ResetDirectInsertCaches();
-		break;
-	case XACT_EVENT_ABORT:
-	case XACT_EVENT_PARALLEL_ABORT:
-		context.transaction.Rollback(nullptr);
-		ResetDirectInsertCaches();
-		break;
-	case XACT_EVENT_PREPARE:
-	case XACT_EVENT_PRE_PREPARE:
-	case XACT_EVENT_COMMIT:
-	case XACT_EVENT_PARALLEL_COMMIT:
-		break;
+	// A rolled-back or failed DuckDB transaction also undoes an ATTACH it ran,
+	// e.g. for the session's first DuckDB use; rebuild the instance on next use.
+	if (aborted && !duckdb::DatabaseManager::Get(*context.db).GetDatabase(PGDUCKLAKE_DUCKDB_CATALOG)) {
+		pgducklake::DuckDBManager::Reset();
 	}
 }
 

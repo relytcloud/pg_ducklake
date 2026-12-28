@@ -8,6 +8,7 @@
 #include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/maintenance_worker.hpp"
+#include "pgducklake/volatile_buffer.hpp"
 
 #include <string>
 
@@ -17,6 +18,7 @@ extern "C" {
 #include "postgres.h"
 
 #include "access/xact.h"
+#include "catalog/namespace.h"
 #include "catalog/pg_extension.h"
 #include "commands/dbcommands.h"
 #include "executor/spi.h"
@@ -31,6 +33,7 @@ extern "C" {
 #include "tcop/tcopprot.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
+#include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/snapmgr.h"
 }
@@ -156,6 +159,50 @@ MaintainTableInProcess(const char *schema_name, const char *table_name) {
 		return false;
 	}
 	return true;
+}
+
+/* Flush a table's volatile buffer: drain a leftover frozen generation, rotate, drain; one transaction each. */
+void
+FlushVolatileBuffer(const char *schema_name, const char *table_name) {
+	if (!pgducklake::maintenance_flush_volatile_buffer)
+		return;
+
+	for (int step = 0; step < 3; step++) {
+		StartTransactionCommand();
+		volatile bool ok = false;
+		volatile bool proceed = true;
+		PG_TRY();
+		{
+			Oid nsp = get_namespace_oid(schema_name, true);
+			Oid relid = OidIsValid(nsp) ? get_relname_relid(table_name, nsp) : InvalidOid;
+			pgducklake::VolatileBuffer buffer;
+			if (!OidIsValid(relid) || !pgducklake::GetVolatileBuffer(relid, &buffer))
+				proceed = false;
+			else if (step == 1)
+				proceed = pgducklake::RotateVolatileBuffer(relid);
+			else
+				pgducklake::DrainVolatileBuffer(relid);
+			ok = true;
+		}
+		PG_CATCH();
+		{
+			MemoryContext saved = MemoryContextSwitchTo(TopMemoryContext);
+			ErrorData *edata = CopyErrorData();
+			FlushErrorState();
+			MemoryContextSwitchTo(saved);
+			elog(WARNING, "ducklake maintenance: volatile buffer flush failed for \"%s\".\"%s\": %s", schema_name,
+			     table_name, edata->message ? edata->message : "unknown");
+			FreeErrorData(edata);
+		}
+		PG_END_TRY();
+
+		if (ok)
+			CommitTransactionCommand();
+		else
+			AbortCurrentTransaction();
+		if (!ok || !proceed)
+			return;
+	}
 }
 
 /* Expire old snapshots (pure metadata update, no file I/O). */
@@ -321,6 +368,8 @@ ducklake_maintenance_worker_main(Datum main_arg) {
 	 * SPI writes that must not outlive it (see the phase-1 helper comment). */
 	for (int i = 0; i < ntables; i++) {
 		CHECK_FOR_INTERRUPTS();
+
+		FlushVolatileBuffer(schemas[i], tables[i]);
 
 		StartTransactionCommand();
 		PushActiveSnapshot(GetTransactionSnapshot());

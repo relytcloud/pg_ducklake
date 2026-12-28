@@ -26,12 +26,13 @@ PendingCreateOptions g_pending;
 
 constexpr const char *kNamespace = "ducklake";
 constexpr const char *kTablePath = "table_path";
+constexpr const char *kVolatileBuffer = "volatile_buffer";
 
 [[noreturn]] void
 RejectUnknown(const char *name) {
 	ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 	                errmsg("unrecognized ducklake create option \"ducklake.%s\"", name),
-	                errhint("Supported options: ducklake.%s", kTablePath)));
+	                errhint("Supported options: ducklake.%s, ducklake.%s", kTablePath, kVolatileBuffer)));
 }
 
 bool
@@ -73,6 +74,8 @@ StripDucklakeCreateOptions(List **options_ref) {
 				ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				                errmsg("ducklake.%s specified more than once", kTablePath)));
 			ParseTablePath(def, parsed);
+		} else if (strcmp(def->defname, kVolatileBuffer) == 0) {
+			parsed.volatile_buffer = defGetBoolean(def);
 		} else {
 			RejectUnknown(def->defname);
 		}
@@ -80,7 +83,7 @@ StripDucklakeCreateOptions(List **options_ref) {
 		options = foreach_delete_current(options, lc);
 	}
 
-	if (!parsed.has_table_path) {
+	if (!parsed.has_table_path && !parsed.volatile_buffer) {
 		*options_ref = options;
 		return false;
 	}

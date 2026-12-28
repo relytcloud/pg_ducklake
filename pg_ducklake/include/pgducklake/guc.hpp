@@ -39,6 +39,7 @@ extern bool maintenance_enabled;
 extern int maintenance_naptime;
 extern int maintenance_max_workers;
 extern bool maintenance_flush_inlined_data;
+extern bool maintenance_flush_volatile_buffer;
 extern bool maintenance_expire_snapshots;
 extern bool maintenance_cleanup_old_files;
 

@@ -8,6 +8,7 @@
 #include "pgducklake/create_options.hpp"
 #include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/ducklake_table.hpp"
+#include "pgducklake/volatile_buffer.hpp"
 #include "pgducklake/ducklake_types.hpp"
 #include "pgducklake/guc.hpp"
 
@@ -268,6 +269,7 @@ TruncateDuckLakeTable_Cpp(Oid relid) {
 	std::string truncate_ddl = std::string("TRUNCATE ") + pgddb_relation_name(relid);
 	elog(DEBUG1, "Truncating DuckLake table: %s", truncate_ddl.c_str());
 	pgducklake::DuckDBQueryOrThrow(truncate_ddl);
+	pgducklake::TruncateVolatileBuffer(relid);
 }
 
 /* Table AM callbacks are plain PG frames; convert DuckDB exceptions to PG ERRORs. */
@@ -641,6 +643,9 @@ DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
 		pgducklake::DuckDBQueryOrThrow(insert_string);
 	}
 
+	if (pending.volatile_buffer)
+		pgducklake::CreateVolatileBuffer(relid);
+
 	PG_RETURN_NULL();
 }
 
@@ -685,6 +690,7 @@ DECLARE_PG_FUNCTION(ducklake_drop_table_trigger) {
 
 	pgddb::SPIGuard<true> spi_guard;
 	SetConfigOption("search_path", "pg_catalog, pg_temp", PGC_USERSET, PGC_S_SESSION);
+	pgducklake::ForgetDroppedVolatileBuffers();
 
 	/* Can't use pg_class here: the tables are already dropped. */
 	int ret = SPI_exec(R"(
@@ -867,7 +873,13 @@ DECLARE_PG_FUNCTION(ducklake_alter_table_trigger) {
 
 	elog(DEBUG1, "ALTER TABLE DDL for DuckLake: %s", ddl_str.c_str());
 
+	/* Buffered rows have the old columns, so they reach DuckLake before it is altered. */
+	bool alters_columns = !IsA(parsetree, RenameStmt) || ((RenameStmt *)parsetree)->renameType == OBJECT_COLUMN;
+	if (alters_columns)
+		pgducklake::FlushVolatileBufferLocked(relid);
 	pgducklake::DuckDBQueryOrThrow(ddl_str);
+	if (alters_columns)
+		pgducklake::RebuildVolatileBuffer(relid);
 
 	PG_RETURN_NULL();
 }

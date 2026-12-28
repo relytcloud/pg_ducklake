@@ -1744,6 +1744,36 @@ ConvertNumericParameter(Datum value) {
 }
 
 // Converts a prepared-statement parameter Datum to a DuckDB Value. Does not detoast, so an on-disk Datum is UB.
+static duckdb::Value
+ConvertArrayParameter(Datum value, Oid element_type) {
+	ArrayType *array = DatumGetArrayTypeP(value);
+	if (ARR_NDIM(array) > 1)
+		elog(ERROR, "Multidimensional array parameters are not supported in DuckDB queries");
+
+	int16 typlen;
+	bool typbyval;
+	char typalign;
+	get_typlenbyvalalign(element_type, &typlen, &typbyval, &typalign);
+	Datum *elements;
+	bool *nulls;
+	int count;
+	deconstruct_array(array, element_type, typlen, typbyval, typalign, &elements, &nulls, &count);
+
+	duckdb::vector<duckdb::Value> values(count);
+	duckdb::LogicalType child_type = duckdb::LogicalType::SQLNULL;
+	for (int i = 0; i < count; i++) {
+		if (nulls[i])
+			continue;
+		values[i] = ConvertPostgresParameterToDuckValue(elements[i], element_type);
+		child_type = values[i].type();
+	}
+	for (int i = 0; i < count; i++) {
+		if (nulls[i])
+			values[i] = duckdb::Value(child_type);
+	}
+	return duckdb::Value::LIST(child_type, std::move(values));
+}
+
 duckdb::Value
 ConvertPostgresParameterToDuckValue(Datum value, Oid postgres_type) {
 	switch (postgres_type) {
@@ -1786,8 +1816,12 @@ ConvertPostgresParameterToDuckValue(Datum value, Oid postgres_type) {
 		return ConvertNumericParameter(value);
 	case UUIDOID:
 		return duckdb::Value::UUID(DatumGetUUID(value));
-	default:
+	default: {
+		Oid element_type = get_element_type(postgres_type);
+		if (OidIsValid(element_type))
+			return ConvertArrayParameter(value, element_type);
 		elog(ERROR, "Could not convert Postgres parameter of type: %d to DuckDB type", postgres_type);
+	}
 	}
 }
 

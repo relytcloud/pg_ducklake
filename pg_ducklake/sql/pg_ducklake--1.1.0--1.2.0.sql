@@ -1,1 +1,59 @@
--- 1.2.0 has no SQL object changes yet.
+-- ============================================================
+-- Volatile buffer
+-- ============================================================
+-- A pg_ducklake-only write tier, enabled per table with
+--   CREATE TABLE ... USING ducklake WITH (ducklake.volatile_buffer = true)
+-- or, on an existing table, switched with
+--   ALTER TABLE ... SET (ducklake.volatile_buffer = true | false)
+-- where switching it off flushes the buffer first.
+-- INSERT and COPY FROM land in a PostgreSQL heap table, and DELETE of rows that
+-- are already in DuckLake records their row ids in a second heap table. UPDATE
+-- and MERGE remove the old row versions the same way and buffer the new ones.
+-- Buffered changes have no DuckLake row id or snapshot id: queries through
+-- pg_ducklake see them, other DuckLake readers and time travel do not, until a
+-- flush writes them to DuckLake. ALTER TABLE flushes the buffer before it
+-- changes the columns. RETURNING on DELETE, UPDATE and MERGE, INSERT ... ON
+-- CONFLICT and MERGE ... WHEN NOT MATCHED BY SOURCE are not supported on these
+-- tables.
+
+-- One row per table with a volatile buffer. The buffer keeps two generations
+-- in the heap tables ducklake.volatile_data_<relid>_<slot> and
+-- ducklake.volatile_delete_<relid>_<slot>: writes go to slot (generation % 2),
+-- and a flush starts the next generation, writes the previous one to DuckLake
+-- and truncates its slot. flushed_snapshot is the snapshot created by the last
+-- flush, or -1. Inside a transaction block a reader's DuckLake snapshot can
+-- predate a flush; such a statement fails with a serialization error instead of
+-- missing rows.
+CREATE TABLE ducklake.volatile_buffer (
+    relid oid PRIMARY KEY,
+    generation bigint NOT NULL DEFAULT 0,
+    flushed_snapshot bigint NOT NULL DEFAULT -1
+);
+
+DO $$
+DECLARE
+    role_name text;
+BEGIN
+    FOREACH role_name IN ARRAY ARRAY[
+        current_setting('ducklake.superuser_role'),
+        current_setting('ducklake.writer_role'),
+        current_setting('ducklake.reader_role')
+    ] LOOP
+        IF role_name != '' AND EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = role_name) THEN
+            EXECUTE format('GRANT ALL ON ducklake.volatile_buffer TO %I', role_name);
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- Write the table's buffered rows and deletes to DuckLake as one snapshot. A
+-- flush no larger than the table's data_inlining_row_limit becomes inlined data,
+-- a larger one becomes data files and delete files. Writers and readers keep
+-- running while the data is written; the table is locked exclusively only for
+-- two short moments, to switch writers to an empty buffer and to commit. The
+-- procedure commits between its steps, so it cannot run inside a transaction
+-- block. Only the table owner may call it. The maintenance worker flushes every
+-- volatile buffer when ducklake.maintenance_flush_volatile_buffer is on.
+CREATE PROCEDURE ducklake.flush_volatile_buffer(tbl regclass)
+    AS 'MODULE_PATHNAME', 'ducklake_flush_volatile_buffer'
+    LANGUAGE C;

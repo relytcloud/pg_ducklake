@@ -66,6 +66,10 @@ test: create_view_shapes
 test: parallel_mode_metadata
 test: scan_error_unwind
 test: same_txn_create_drop
+test: volatile_buffer
+test: volatile_buffer_dml
+test: volatile_buffer_merge
+test: array_params
 
 test: ducklake/add_files/add_file_epoch_partitioned
 test: ducklake/add_files/add_file_repeated_bucket
@@ -223,6 +227,8 @@ test: ducklake/data_inlining/data_inlining_txn_delete_visibility
 test: ducklake/data_inlining/data_inlining_types
 test: ducklake/data_inlining/data_inlining_update
 test: ducklake/data_inlining/data_inlining_update_inline_verification
+test: ducklake/data_inlining/data_inlining_variant_sql_rollback
+test: ducklake/data_inlining/data_inlining_variant_types
 test: ducklake/data_inlining/empty_inlined_tables_alter_cleanup
 test: ducklake/data_inlining/flush_renamed_in_transaction
 test: ducklake/data_inlining/flush_renamed_table_name
