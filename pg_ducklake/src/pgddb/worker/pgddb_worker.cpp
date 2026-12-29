@@ -641,6 +641,7 @@ BackendSession::WaitForWorker() {
 	ResetLatch(MyLatch);
 }
 
+// TODO: one segment per backend, reused across statements, instead of one per dispatch.
 void
 BackendSession::Open(QueryFrame &frame) {
 	EnsureWorker();
