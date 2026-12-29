@@ -17,6 +17,12 @@ Native data lakehouse in PostgreSQL, powered by [DuckLake](https://ducklake.sele
 - **CDC Support**: incremental heap-to-DuckLake conversion with [pg_duckpipe](https://github.com/relytcloud/pg_duckpipe).
 - **DuckDB compatibility**: tables created by `pg_ducklake` are directly queryable from DuckDB clients.
 
+## Architecture
+
+![pg_ducklake architecture](pg_ducklake/docs/architecture.svg)
+
+PostgreSQL backends plan each statement and keep the DuckLake catalog, inlined data and heap tables. Statements on DuckLake tables run in a DuckDB worker, one per database, that every session shares over shared memory: it reads and writes the Parquet files and asks the calling backend for catalog and heap rows. See [shared_worker.md](pg_ducklake/docs/shared_worker.md).
+
 ## See it in action
 
 ### Your first Data Lake in PostgreSQL
