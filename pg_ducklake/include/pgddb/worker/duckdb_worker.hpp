@@ -21,7 +21,8 @@
 // rows into it and the worker reads them in place. Only the worker takes and
 // accounts pages, so a backend never waits for the arena.
 //
-// A dispatch creates a dsm segment (header + two shm_mq rings), posts its
+// A dispatch creates a small dsm segment (header + two shm_mq rings; a frame
+// larger than a ring is streamed through it), posts its
 // handle on the worker registry's mailbox and waits for frames. The worker
 // drains the mailbox while it has capacity, attaches, validates the nonce in
 // the header and spawns the session thread. Segments live while a process is

@@ -625,3 +625,4 @@ test: shared_worker_settings
 test: shared_worker_postgres_tables
 test: shared_worker_postgres_stream
 test: shared_worker_pages
+test: shared_worker_rings

@@ -150,7 +150,10 @@ ring (worker to backend). They carry the query text and its parameters, the
 result schema, the end of the result or its error, the worker's requests to
 the backend and the backend's replies, and page numbers. A request is the SQL
 the backend is to run; a reply says what happened: a cursor id, a column
-list, a yes or no, an error. No row ever travels on a ring.
+list, a yes or no, an error. No row ever travels on a ring. The rings are
+small (16kB each), since a segment is created for every dispatch; a frame
+larger than its ring, such as a very long query text, is passed through it
+piece by piece.
 
 **The page arena is the data plane.** One arena per worker, shared by every
 statement of the database, carries all rows, in both directions:

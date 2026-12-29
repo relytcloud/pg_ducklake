@@ -101,9 +101,11 @@ namespace {
 
 constexpr int MAX_WORKERS = 16;  // databases with a live worker
 constexpr int MAILBOX_CAP = 256; // posted sessions a worker has not admitted yet
-constexpr Size REQUEST_RING = 256 * 1024;
-constexpr Size RESPONSE_RING = 1024 * 1024;
-constexpr size_t OUTBOX_LIMIT = 4 * 1024 * 1024; // frame bytes a session thread may buffer
+// The rings carry control frames only and a segment is created per dispatch,
+// so they are sized for the usual query text, schema or request; shm_mq
+// streams a larger frame through the ring while the other side reads.
+constexpr Size RING_BYTES = 16 * 1024;
+constexpr size_t OUTBOX_LIMIT = 64 * 1024; // frame bytes a session thread may queue behind
 constexpr int SPAWN_TIMEOUT_MS = 60 * 1000;
 
 enum WorkerState : int { WORKER_EMPTY = 0, WORKER_STARTING, WORKER_RUNNING };
@@ -146,8 +148,10 @@ struct SessionHeader {
 };
 
 constexpr Size REQUEST_OFFSET = MAXALIGN(sizeof(SessionHeader));
-constexpr Size RESPONSE_OFFSET = REQUEST_OFFSET + REQUEST_RING;
-constexpr Size SEGMENT_SIZE = RESPONSE_OFFSET + RESPONSE_RING;
+constexpr Size REQUEST_RING = RING_BYTES - REQUEST_OFFSET;
+constexpr Size RESPONSE_OFFSET = RING_BYTES;
+constexpr Size RESPONSE_RING = RING_BYTES;
+constexpr Size SEGMENT_SIZE = 2 * RING_BYTES;
 
 // Page arena: one dsm segment per worker, shared by all its sessions. The
 // worker owns the page accounting: it takes every page, for its own results
