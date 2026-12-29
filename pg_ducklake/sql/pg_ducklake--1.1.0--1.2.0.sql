@@ -78,9 +78,14 @@ CREATE PROCEDURE ducklake.flush_volatile_buffer(tbl regclass)
 --   ducklake.last_committed_snapshot() returns the snapshot of the last commit
 --     the worker made for the calling backend; NULL before the first one and
 --     after ducklake.recycle_ddb(). Commits of other backends do not change it.
---   ducklake.read_csv(), ducklake.read_parquet() and ducklake.freeze() read
---     and write local paths as the server's operating system user; no
---     PostgreSQL file privilege is checked.
+--     ATTACH of a local database file, INSTALL and LOAD need the privileges
+--     of pg_read_server_files and pg_write_server_files.
+--   ducklake.read_csv(), ducklake.read_parquet(), ducklake.query(),
+--     ducklake.raw_query() and ducklake.freeze() read a local file outside the
+--     DuckLake data directories (pg_ducklake under the data directory and
+--     ducklake.allowed_directories) only for a role with the privileges of
+--     pg_read_server_files, and write one only with pg_write_server_files.
+--     The same holds for the ducklake.table_path of a new table.
 
 -- native SRF: diagnostics for the shared per-database DuckDB worker: the
 -- worker's pid, the number of dispatched queries it is serving right now, and

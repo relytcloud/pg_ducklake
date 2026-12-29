@@ -12,6 +12,7 @@
 #include "pgducklake/constants.hpp"
 #include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/duckdb_worker.hpp"
+#include "pgducklake/file_access.hpp"
 
 #include <duckdb/common/string_util.hpp>
 #include <duckdb/parser/keyword_helper.hpp>
@@ -96,6 +97,7 @@ DECLARE_PG_FUNCTION(ducklake_freeze) {
 		elog(ERROR, "output_path cannot be NULL");
 
 	char *output_path = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	pgducklake::CheckPathAccess(output_path, pgducklake::FILE_ACCESS_WRITE, "freeze to a server file");
 
 	// Caller must flush inlined data (ducklake.flush_inlined_data()) in a separate
 	// top-level statement first, so the catalog cache refreshes before this copy.
@@ -118,6 +120,7 @@ DECLARE_PG_FUNCTION(ducklake_freeze) {
 	}
 
 	try {
+		pgducklake::TrustedFileAccess trusted;
 		pgducklake::QueryInWorker(batch);
 	} catch (const std::exception &e) {
 		pgducklake::FreezeFail("copy metadata", pgducklake::DuckDBErrorMessage(e).c_str());

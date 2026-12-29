@@ -76,6 +76,8 @@ DuckDBManager::InitializeDatabase() {
 		SET_DUCKDB_OPTION(threads);
 	}
 
+	ConfigureDatabase(config);
+
 	std::string pg_time_zone(pgddb::pg::GetConfigOption("TimeZone"));
 
 	{

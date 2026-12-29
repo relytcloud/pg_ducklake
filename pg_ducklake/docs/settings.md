@@ -11,6 +11,7 @@ Use `SELECT * FROM ducklake.options()` to list all DuckLake catalog options and 
 
 | Name | Default | Access |
 | :--- | :------ | :----- |
+| [`ducklake.allowed_directories`](#ducklakeallowed_directories) | `""` | Reload (`SIGHUP`) |
 | [`ducklake.azure_transport_option_type`](#ducklakeazure_transport_option_type) | `""` | Superuser-only |
 | [`ducklake.default_table_path`](#ducklakedefault_table_path) | `""` | Per-session |
 | [`ducklake.enable_direct_insert`](#ducklakeenable_direct_insert) | `true` | Per-session |
@@ -83,7 +84,7 @@ Sets the `azure_transport_option_type` setting for the DuckDB Azure extension. S
 
 ### `ducklake.default_table_path`
 
-Default directory path for DuckLake tables. If set, tables will be created under this path. Supports cloud storage paths (e.g., `s3://my-bucket/prefix/`). A local path is resolved on the database server and is not checked against the role's file privileges (see [access_control.md](access_control.md#server-files)).
+Default directory path for DuckLake tables. If set, tables will be created under this path. Supports cloud storage paths (e.g., `s3://my-bucket/prefix/`). A local path is resolved on the database server; outside the DuckLake data directories, creating a table under it requires the privileges of `pg_write_server_files` (see [access_control.md](access_control.md#who-decides-where-table-data-lives)).
 
 - **Default**: `""` (empty -- uses the catalog's data path, `pg_ducklake` under the PostgreSQL data directory after a fresh install)
 - **Access**: Per-session
@@ -300,6 +301,19 @@ Memory limit of the shared worker's DuckDB engine, in megabytes; `0` keeps DuckD
 - **Default**: `0`
 - **Access**: Reload (`SIGHUP`)
 
+### `ducklake.allowed_directories`
+
+Comma-separated list of absolute directory paths on the database server that count as DuckLake data directories in addition to `pg_ducklake` under the PostgreSQL data directory. Below them every member of a DuckLake role may read and write files through DuckDB and store table data; everywhere else that takes `pg_read_server_files` / `pg_write_server_files` (see [access_control.md](access_control.md#server-files)). List the local directories that hold table data of roles without those privileges, and nothing that holds other files.
+
+```
+ducklake.allowed_directories = '/mnt/lake, /srv/shared/parquet'
+```
+
+A change applies once the worker has processed the reload, to statements dispatched after that. Symbolic links are resolved, in the listed directories and in the paths checked against them.
+
+- **Default**: `""` (empty string)
+- **Access**: Reload (`SIGHUP`)
+
 ### `ducklake.worker_temp_directory`
 
 DuckDB temp directory of the shared worker's engine, so it can spill to disk under its memory limit. Empty disables spilling. Applied when the worker starts.
@@ -319,6 +333,8 @@ ALTER DATABASE mydb SET ducklake.worker_duckdb_settings =
 Only engine-wide settings are accepted: the ones DuckDB can only set globally (`threads`, `memory_limit`, `disabled_optimizers`, `enable_external_access`, `lock_configuration`, ...) and a few that DuckDB lets a session set although the engine reads only the global value (`allocator_background_threads`, `allocator_flush_threshold`, `wal_autocheckpoint_entries`, ...). These are exactly the settings a backend may not change through `ducklake.raw_query()`. A session-scoped setting is refused here; each backend sets it for itself with `ducklake.raw_query('SET ...')`.
 
 Validation happens in two steps. Setting the parameter fails on a malformed list, an unknown setting name, or a session-scoped DuckDB setting. A value DuckDB refuses, and the scope of an extension's setting, are only found when the worker starts: the worker then does not start, and every statement that needs it fails with `duckdb worker failed to start: ducklake.worker_duckdb_settings: cannot set "<name>": <reason>` until the parameter is corrected. Settings DuckDB only accepts before the engine is created (such as `allow_unsigned_extensions = true`) cannot be set this way.
+
+The list cannot give a role access to server files: DuckDB's `enable_external_access`, `allowed_directories` and `allowed_paths` only restrict the engine further, for every role and for remote paths too, and are not what enforces the [server file rule](access_control.md#server-files); [`ducklake.allowed_directories`](#ducklakeallowed_directories) is the setting that opens a directory. Do not move the engine's own directories (`temp_directory`, `extension_directory`, `secret_directory`) into a DuckLake data directory, where every role could change their files.
 
 `lock_configuration = true` is applied last, whatever its position. Backends can then no longer change any DuckDB setting, session-scoped ones included, except `schema`, `search_path` and the names listed in `allowed_configs`; the worker itself keeps applying each backend's time zone and default table path.
 

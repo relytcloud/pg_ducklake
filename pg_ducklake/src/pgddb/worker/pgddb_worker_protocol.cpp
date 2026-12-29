@@ -124,6 +124,7 @@ EncodeQueryFrame(const QueryFrame &frame) {
 		s.WriteProperty(109, "rewrite_output", frame.rewrite_output);
 		s.WriteProperty(110, "user_sql", frame.user_sql);
 		s.WriteProperty(111, "connection_epoch", frame.connection_epoch);
+		s.WriteProperty(112, "privileges", frame.privileges);
 	});
 }
 
@@ -203,6 +204,7 @@ DecodeQueryFrame(const char *data, size_t len) {
 		frame.rewrite_output = d.ReadProperty<bool>(109, "rewrite_output");
 		frame.user_sql = d.ReadProperty<bool>(110, "user_sql");
 		frame.connection_epoch = d.ReadProperty<uint32_t>(111, "connection_epoch");
+		frame.privileges = d.ReadProperty<uint32_t>(112, "privileges");
 	});
 	return frame;
 }

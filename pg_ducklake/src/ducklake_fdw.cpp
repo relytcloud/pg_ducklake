@@ -9,6 +9,7 @@
 #include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/ducklake_fdw.hpp"
 #include "pgducklake/ducklake_secret.hpp"
+#include "pgducklake/file_access.hpp"
 #include "pgducklake/guc.hpp"
 
 #include "pgddb/pgddb_types.hpp"
@@ -18,6 +19,7 @@
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/database.hpp>
 #include <duckdb/main/prepared_statement.hpp>
+#include <duckdb/parser/keyword_helper.hpp>
 
 #include "pgddb/utility/cpp_wrapper.hpp"
 
@@ -152,7 +154,8 @@ BuildAttachQuery(ForeignServer *server, const char *db_alias, bool if_not_exists
 
 	if (IsFrozenServer(server)) {
 		const char *url = GetOptionValue(server->options, "frozen_url");
-		return duckdb::StringUtil::Format("ATTACH%s 'ducklake:%s' AS \"%s\"", exists_clause, url, db_alias);
+		return duckdb::StringUtil::Format("ATTACH%s %s AS \"%s\"", exists_clause,
+		                                  duckdb::KeywordHelper::WriteQuoted(std::string("ducklake:") + url), db_alias);
 	}
 
 	const char *schema = GetOptionValue(server->options, "metadata_schema");
@@ -209,6 +212,12 @@ AttachDucklakeDatabase(ForeignServer *server) {
 	elog(DEBUG1, "ducklake_fdw: %s", query.c_str());
 
 	try {
+		if (IsFrozenServer(server)) {
+			// Whoever set frozen_url was allowed to read the file.
+			pgducklake::TrustedFileAccess trusted;
+			pgducklake::QueryInWorker(query);
+			return;
+		}
 		pgducklake::QueryInWorker(query);
 	} catch (const std::exception &e) {
 		elog(ERROR, "ducklake_fdw: ATTACH failed: %s", pgducklake::DuckDBErrorMessage(e).c_str());
@@ -584,6 +593,9 @@ DECLARE_PG_FUNCTION(ducklake_fdw_validator) {
 		if (has_frozen && updatable_val && pg_strcasecmp(updatable_val, "true") == 0)
 			ereport(ERROR, (errcode(ERRCODE_FDW_INVALID_OPTION_NAME),
 			                errmsg("\"frozen_url\" and \"updatable 'true'\" are mutually exclusive")));
+		if (has_frozen)
+			pgducklake::CheckPathAccess(GetOptionValue(options, "frozen_url"), pgducklake::FILE_ACCESS_READ,
+			                            "use a server file as frozen_url");
 	}
 
 	if (catalog == ForeignTableRelationId) {

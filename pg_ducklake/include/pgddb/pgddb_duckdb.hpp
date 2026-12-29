@@ -26,6 +26,10 @@ private:
 
 protected:
 	void Initialize();
+	// Before the instance is created.
+	virtual void
+	ConfigureDatabase(duckdb::DBConfig & /*config*/) {
+	}
 	virtual void
 	OnPostInit(duckdb::ClientContext & /*context*/) {
 	}

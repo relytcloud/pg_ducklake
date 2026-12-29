@@ -16,6 +16,7 @@
 #include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/ducklake_fdw.hpp"
+#include "pgducklake/file_access.hpp"
 #include "pgducklake/functions.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/pgducklake_metadata_manager.hpp"
@@ -62,6 +63,7 @@
 #include <duckdb/main/query_result.hpp>
 #include <duckdb/parser/statement/attach_statement.hpp>
 #include <duckdb/parser/statement/detach_statement.hpp>
+#include <duckdb/parser/statement/load_statement.hpp>
 #include <duckdb/parser/statement/pragma_statement.hpp>
 #include <duckdb/parser/statement/prepare_statement.hpp>
 #include <duckdb/parser/statement/set_statement.hpp>
@@ -95,6 +97,8 @@ namespace {
 
 /* Session setting of the worker's engine: see SessionConnection. */
 constexpr const char *CONNECTION_ID_SETTING = "pgducklake_connection_id";
+/* The id of the worker's own connection, which runs no user's statement. */
+constexpr uint64_t WORKER_CONNECTION_ID = UINT64_MAX;
 
 /*
  * Worker: the rows of a SELECT that the session's backend runs through a
@@ -541,6 +545,43 @@ OverrideQueryFunction(duckdb::DatabaseInstance &db) {
 	catalog.CreateTableFunction(transaction, info);
 }
 
+duckdb::table_function_bind_t g_enable_logging_bind;
+
+/* A log file would be written by whichever backend's statement flushes the log. */
+duckdb::unique_ptr<duckdb::FunctionData>
+EnableLoggingBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput &input,
+                  duckdb::vector<duckdb::LogicalType> &return_types, duckdb::vector<duckdb::Identifier> &names) {
+	for (auto &param : input.named_parameters) {
+		auto key = duckdb::StringUtil::Lower(param.first.c_str());
+		if (key == "storage_path" || key == "storage_config" ||
+		    (key == "storage" && duckdb::StringUtil::Lower(param.second.ToString()) == "file")) {
+			throw duckdb::NotImplementedException(
+			    "DuckDB cannot log to a file in the shared DuckDB worker: use storage => 'memory'");
+		}
+	}
+	return g_enable_logging_bind(context, input, return_types, names);
+}
+
+void
+OverrideEnableLogging(duckdb::DatabaseInstance &db) {
+	auto &catalog = duckdb::Catalog::GetSystemCatalog(db);
+	auto transaction = duckdb::CatalogTransaction::GetSystemTransaction(db);
+	auto entry =
+	    catalog.GetSchema(transaction, duckdb::Identifier(DEFAULT_SCHEMA))
+	        .GetEntry(transaction, duckdb::CatalogType::TABLE_FUNCTION_ENTRY, duckdb::Identifier("enable_logging"));
+	duckdb::TableFunctionSet functions {duckdb::Identifier("enable_logging")};
+	for (auto &builtin : entry->Cast<duckdb::TableFunctionCatalogEntry>().functions.functions) {
+		duckdb::TableFunction function = *builtin;
+		g_enable_logging_bind = function.bind;
+		function.bind = EnableLoggingBind;
+		functions.AddFunction(function);
+	}
+	duckdb::CreateTableFunctionInfo info(functions);
+	info.internal = true;
+	info.on_conflict = duckdb::OnCreateConflict::REPLACE_ON_CONFLICT;
+	catalog.CreateTableFunction(transaction, info);
+}
+
 } // namespace
 
 namespace {
@@ -564,10 +605,14 @@ struct SessionConnection {
 	duckdb::weak_ptr<duckdb::ClientContext> context;
 	// The attach of the connection's backend.
 	std::string catalog;
+	// FILE_ACCESS_* of the role that dispatched the connection's current statement.
+	uint32_t file_access = 0;
 };
 
-std::mutex g_session_connections_mutex;
-std::unordered_map<uint64_t, SessionConnection> g_session_connections;
+// Never destroyed: the engine's file system asks for a session's file access while the worker process exits.
+std::mutex &g_session_connections_mutex = *new std::mutex;
+std::unordered_map<uint64_t, SessionConnection> &g_session_connections =
+    *new std::unordered_map<uint64_t, SessionConnection>;
 uint64_t g_next_connection_id = 0;
 
 /* The id `context` carries: its own if it runs a backend's queries, else the one of the connection it was opened for.
@@ -590,18 +635,19 @@ SetConnectionId(duckdb::ClientContext &context, uint64_t id) {
 
 /* Session thread: before the connection runs anything of the session. */
 void
-RegisterSessionConnection(duckdb::ClientContext &context, const std::string &catalog) {
+RegisterSessionConnection(duckdb::ClientContext &context, const std::string &catalog, uint32_t file_access) {
 	uint64_t id = ConnectionId(context);
 	std::lock_guard<std::mutex> lock(g_session_connections_mutex);
 	if (id != 0) {
 		g_session_connections[id].catalog = catalog;
+		g_session_connections[id].file_access = file_access;
 		return;
 	}
 	for (auto entry = g_session_connections.begin(); entry != g_session_connections.end();) {
 		entry = entry->second.context.expired() ? g_session_connections.erase(entry) : std::next(entry);
 	}
 	id = ++g_next_connection_id;
-	g_session_connections[id] = {context.shared_from_this(), catalog};
+	g_session_connections[id] = {context.shared_from_this(), catalog, file_access};
 	SetConnectionId(context, id);
 }
 
@@ -713,10 +759,21 @@ SessionCatalogName(duckdb::ClientContext &context) {
 	return entry == g_session_connections.end() ? PGDUCKLAKE_DUCKDB_CATALOG : entry->second.catalog;
 }
 
+uint32_t
+SessionFileAccess(duckdb::ClientContext &context) {
+	uint64_t id = ConnectionId(context);
+	if (id == WORKER_CONNECTION_ID) {
+		return FILE_ACCESS_ALL;
+	}
+	std::lock_guard<std::mutex> lock(g_session_connections_mutex);
+	auto entry = g_session_connections.find(id);
+	return entry == g_session_connections.end() ? 0 : entry->second.file_access;
+}
+
 void
 DuckLakeWorker::ConfigureSession(duckdb::Connection &con, const pgddb::QueryFrame &frame) {
 	auto tag = ParseBackendTag(frame.backend_tag);
-	RegisterSessionConnection(*con.context, tag.catalog);
+	RegisterSessionConnection(*con.context, tag.catalog, frame.privileges);
 	EnsureBackendCatalog(con, tag);
 	// The connection outlives the statement; a table path it was given earlier must not.
 	bool has_table_path = false;
@@ -923,9 +980,24 @@ CheckWorkerDuckdbSettings(const char *value) {
  * of its backend's connection: SET and RESET are forced to the session scope
  * and refused for engine-wide settings (ducklake.worker_duckdb_settings sets
  * those), and the catalogs backends rely on cannot be attached or detached.
+ * Whoever wrote the statement, a database file is attached only for a role
+ * that may read and write server files (see file_access.hpp).
  */
 void
 DuckLakeWorker::VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &frame, duckdb::SQLStatement &statement) {
+	if (statement.type == duckdb::StatementType::PREPARE_STATEMENT) {
+		VetStatement(con, frame, *statement.Cast<duckdb::PrepareStatement>().statement);
+		return;
+	}
+	if (statement.type == duckdb::StatementType::ATTACH_STATEMENT) {
+		auto &info = *statement.Cast<duckdb::AttachStatement>().info;
+		bool constant =
+		    !info.parsed_path || info.parsed_path->GetExpressionClass() == duckdb::ExpressionClass::CONSTANT;
+		AuthorizeAttach(frame.privileges, constant,
+		                info.parsed_path && constant
+		                    ? info.parsed_path->Cast<duckdb::ConstantExpression>().GetLiteral().ToValue().ToString()
+		                    : info.path);
+	}
 	if (!frame.user_sql) {
 		return;
 	}
@@ -973,8 +1045,9 @@ DuckLakeWorker::VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &f
 		}
 		return;
 	}
-	case duckdb::StatementType::PREPARE_STATEMENT:
-		VetStatement(con, frame, *statement.Cast<duckdb::PrepareStatement>().statement);
+	case duckdb::StatementType::LOAD_STATEMENT:
+		// INSTALL and LOAD read and write server files outside the file system DuckDB queries use.
+		RequireSessionFileAccess(frame.privileges, FILE_ACCESS_ALL);
 		return;
 	default:
 		return;
@@ -1030,8 +1103,11 @@ DuckLakeWorker::Prime() {
 	auto &manager = DuckDBManager::Get();
 	manager.GetConnection();
 	RegisterBackendRowsFunction(*manager.GetDatabase().instance);
+	SetConnectionId(*manager.GetConnection()->context, WORKER_CONNECTION_ID);
 	OverrideQueryFunction(*manager.GetDatabase().instance);
+	OverrideEnableLogging(*manager.GetDatabase().instance);
 	ApplyWorkerDuckdbSettings(*manager.GetConnection());
+	WorkerEngineStarted(*manager.GetDatabase().instance);
 	return manager.GetDatabase();
 }
 
@@ -1051,6 +1127,7 @@ RefreshWorkerConnection() {
  * secrets stale) to the shared engine before a session starts. Failures only warn. */
 void
 DuckLakeWorker::BeforeSession() {
+	SyncAllowedDirectories();
 	StartTransactionCommand();
 	PushActiveSnapshot(GetTransactionSnapshot());
 	AcceptInvalidationMessages();
@@ -1252,8 +1329,12 @@ ResetWorkerSession() {
 
 static std::string backend_attach_options;
 
+/* The role's file access with the last statement; its transaction ends with it. */
+static uint32_t transaction_file_access = 0;
+
+/* `ends_transaction`: a COMMIT or ROLLBACK, sent where the catalogs cannot be read. */
 static pgddb::QueryFrame
-WorkerFrame(std::string sql) {
+WorkerFrame(std::string sql, bool check_table_path = false, bool ends_transaction = false) {
 	if (worker_catalog_stale) {
 		worker_catalog_stale = false;
 		backend_catalog_generation++;
@@ -1266,10 +1347,14 @@ WorkerFrame(std::string sql) {
 	frame.in_transaction = worker_transaction_open;
 	frame.connection_epoch = worker_connection_epoch;
 	frame.settings.emplace_back("TimeZone", duckdb::Value(pgddb::pg::GetConfigOption("TimeZone")));
-	auto table_path = DuckDBManager::DesiredTablePath();
-	if (!table_path.empty()) {
-		frame.settings.emplace_back("ducklake_default_table_path", duckdb::Value(table_path));
+	if (!ends_transaction) {
+		transaction_file_access = RoleFileAccess();
+		auto table_path = PermittedTablePath(check_table_path);
+		if (!table_path.empty()) {
+			frame.settings.emplace_back("ducklake_default_table_path", duckdb::Value(table_path));
+		}
 	}
+	frame.privileges = transaction_file_access;
 	return frame;
 }
 
@@ -1282,7 +1367,7 @@ QueryInWorker(const std::string &sql, bool user_sql, bool force_transaction) {
 	}
 	bool begins = !worker_transaction_open && (force_transaction || IsInTransactionBlock(true));
 	worker_transaction_open |= begins;
-	pgddb::QueryFrame frame = WorkerFrame(std::move(text));
+	pgddb::QueryFrame frame = WorkerFrame(std::move(text), user_sql);
 	frame.begins_transaction = begins;
 	frame.user_sql = user_sql;
 
@@ -1329,7 +1414,7 @@ ReattachWorkerCatalog(const std::string &attach_options) {
 /* The worker commits; DuckLake's metadata writes come back and join this transaction. */
 void
 CommitWorkerTransaction() {
-	auto result = DuckLakeWorker::Get().Dispatch(WorkerFrame("COMMIT"));
+	auto result = DuckLakeWorker::Get().Dispatch(WorkerFrame("COMMIT", false, true));
 	worker_transaction_open = false;
 	result->Schema();
 	while (result->Fetch()) {
@@ -1339,7 +1424,7 @@ CommitWorkerTransaction() {
 
 void
 RollbackWorkerTransaction() {
-	auto result = DuckLakeWorker::Get().Dispatch(WorkerFrame("ROLLBACK"));
+	auto result = DuckLakeWorker::Get().Dispatch(WorkerFrame("ROLLBACK", false, true));
 	worker_transaction_open = false;
 	result->Schema();
 	while (result->Fetch()) {

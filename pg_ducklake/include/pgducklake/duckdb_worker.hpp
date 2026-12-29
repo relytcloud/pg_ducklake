@@ -49,6 +49,9 @@ duckdb::shared_ptr<duckdb::ClientContext> WorkerSessionContext(duckdb::ClientCon
 // Worker: the DuckLake attach a query on `context` works on, the one of its backend.
 std::string SessionCatalogName(duckdb::ClientContext &context);
 
+// Worker: the FILE_ACCESS_* (see file_access.hpp) of the role whose statement `context` runs or serves.
+uint32_t SessionFileAccess(duckdb::ClientContext &context);
+
 // Backend: the worker holds a DuckDB transaction with this transaction's DuckLake writes.
 bool WorkerTransactionOpen();
 // Backend: answering a request of the worker, which runs this backend's statement meanwhile.

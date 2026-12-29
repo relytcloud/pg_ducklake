@@ -29,6 +29,13 @@ ThrowAsDuckdbException(const char *source_name, ErrorData *error_data) {
 	throw duckdb::Exception(extra_info, duckdb::ExceptionType::EXECUTOR, message);
 }
 
+void
+ThrowPermissionDenied(const std::string &message) {
+	duckdb::unordered_map<duckdb::string, duckdb::string> extra_info;
+	extra_info[SQLSTATE_INFO_KEY] = "42501";
+	throw duckdb::Exception(extra_info, duckdb::ExceptionType::PERMISSION, message);
+}
+
 static const char *
 CopyInfo(const duckdb::unordered_map<duckdb::string, duckdb::string> &extra_info, const char *key) {
 	auto entry = extra_info.find(key);

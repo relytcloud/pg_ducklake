@@ -49,6 +49,8 @@ struct QueryFrame {
 	// The worker keeps one connection per backend, with its session-local
 	// settings, variables and temporary objects; a new epoch asks for a fresh one.
 	uint32_t connection_epoch = 0;
+	// Extension-defined: what the dispatching role may do in the worker.
+	uint32_t privileges = 0;
 	// Filled in by Dispatch: identify the backend's transaction.
 	int64_t backend_start = 0;
 	uint32_t local_transaction_id = 0;

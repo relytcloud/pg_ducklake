@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 extern "C" {
 struct ErrorData;
 }
@@ -20,6 +22,9 @@ struct ErrorFields {
 
 // Throws a Postgres error as a DuckDB exception that carries its SQLSTATE, detail and hint.
 [[noreturn]] void ThrowAsDuckdbException(const char *source_name, ErrorData *error_data);
+
+// Throws a DuckDB permission error that reaches the client with SQLSTATE 42501. Callable from DuckDB threads.
+[[noreturn]] void ThrowPermissionDenied(const std::string &message);
 
 // Fields of the Postgres error that ThrowAsDuckdbException created `error` from, in the current memory context.
 ErrorFields GetErrorFields(const duckdb::ErrorData &error);

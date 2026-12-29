@@ -1,4 +1,5 @@
 #include "pgducklake/duckdb_worker.hpp"
+#include "pgducklake/file_access.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/maintenance_worker.hpp"
 
@@ -13,6 +14,7 @@ extern "C" {
 namespace pgducklake {
 
 char *default_table_path = strdup("");
+char *allowed_directories = strdup("");
 char *azure_transport_option_type = strdup("");
 double vacuum_delete_threshold = 0.1;
 bool enable_direct_insert = true;
@@ -72,12 +74,29 @@ CheckWorkerDuckdbSettingsHook(char **newval, void **, GucSource) {
 	return false;
 }
 
+static bool
+CheckAllowedDirectoriesHook(char **newval, void **, GucSource) {
+	auto problem = CheckAllowedDirectories(*newval);
+	if (problem.empty()) {
+		return true;
+	}
+	GUC_check_errdetail("%s", problem.c_str());
+	return false;
+}
+
 void
 InitGUCs() {
 	DefineCustomStringVariable("ducklake.default_table_path",
 	                           "Default directory path for DuckLake tables. If set, tables will be "
 	                           "created under this path.",
 	                           NULL, &default_table_path, "", PGC_USERSET, 0, NULL, NULL, NULL);
+
+	DefineCustomStringVariable("ducklake.allowed_directories",
+	                           "Server directories, besides the default data directory, that every DuckLake role "
+	                           "may read and write through DuckDB.",
+	                           "Comma-separated absolute paths. Outside them a statement touches local files only if "
+	                           "its role has pg_read_server_files or pg_write_server_files.",
+	                           &allowed_directories, "", PGC_SIGHUP, 0, CheckAllowedDirectoriesHook, NULL, NULL);
 
 	DefineCustomStringVariable("ducklake.azure_transport_option_type",
 	                           "Set the azure_transport_option_type for DuckDB Azure extension. Can be used to "

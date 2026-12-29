@@ -28,6 +28,7 @@ public:
 	static std::string DesiredTablePath();
 
 protected:
+	void ConfigureDatabase(duckdb::DBConfig &config) override;
 	void OnPostInit(duckdb::ClientContext &context) override;
 	// Reloads S3/Azure secrets per GetConnection so a catalog change reaches the
 	// next session; OnPostInit runs once per instance and would miss it.

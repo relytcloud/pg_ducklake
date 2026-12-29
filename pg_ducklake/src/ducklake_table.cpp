@@ -9,6 +9,7 @@
 #include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/ducklake_table.hpp"
+#include "pgducklake/file_access.hpp"
 #include "pgducklake/volatile_buffer.hpp"
 #include "pgducklake/ducklake_types.hpp"
 #include "pgducklake/guc.hpp"
@@ -622,6 +623,7 @@ DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
 		// The WITH (ducklake.table_path) override wins for this CREATE; the guard
 		// clears it (on success or error) before the CTAS INSERT runs below.
 		pgducklake::TablePathOverrideGuard table_path_guard(pending);
+		pgducklake::PermittedTablePath(true);
 
 		std::string create_table_ddl(pgducklake::Ruleutils().get_tabledef(relid));
 		elog(DEBUG1, "Creating DuckLake table: %s", create_table_ddl.c_str());

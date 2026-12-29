@@ -107,6 +107,22 @@ Secrets, databases a user attached with `ducklake.raw_query('ATTACH ...')` and
 the catalogs of `ducklake_fdw` servers are not per backend: the whole engine
 shares them (see [access_control.md](access_control.md#state-shared-by-all-backends)).
 
+## Server files
+
+The engine runs as the server's operating system user for every role, so the
+worker replaces its local file system with one that asks, for each file a
+statement touches, whether the role that dispatched the statement may: every
+dispatched query carries whether that role has the privileges of
+`pg_read_server_files` and `pg_write_server_files`, and outside the DuckLake
+data directories (`pg_ducklake` under the data directory and
+[`ducklake.allowed_directories`](settings.md#ducklakeallowed_directories))
+those decide. File access the engine makes outside any statement is limited to
+those directories, its own temporary, extension and secret directories, and
+database files whose `ATTACH` was authorized. `ATTACH` of a local database
+file, `INSTALL` and `LOAD` need both file roles, and `enable_logging()` cannot
+log to a file. [access_control.md](access_control.md#server-files) has the
+rule in full.
+
 ## Settings
 
 | GUC | Purpose |

@@ -10,9 +10,13 @@ In practice there are two levels of access:
 - A role that is **not** a member of one of the predefined roles cannot use
   DuckLake at all.
 - A role that **is** a member can read and modify the rows of every DuckLake
-  table of the database, and can read and write files on the database server
-  (see [Server files](#server-files)). Treat membership in any of the three
-  roles as trusted access.
+  table of the database. Treat membership in any of the three roles as trusted
+  access to the lake.
+
+Files on the database server are a separate matter: outside the DuckLake data
+directories a member reads and writes them only with PostgreSQL's
+`pg_read_server_files` and `pg_write_server_files` roles (see
+[Server files](#server-files)).
 
 See also the upstream
 [DuckLake Access Control guide](https://ducklake.select/docs/stable/duckdb/guides/access_control).
@@ -29,6 +33,9 @@ See also the upstream
 | `ducklake.flush_volatile_buffer()` | Table owner only |
 | `ducklake.query()`, `ducklake.raw_query()`, `ducklake.worker_stats()` | `EXECUTE` is granted to `ducklake_superuser` only |
 | `COPY ... TO/FROM '<server file>'` | PostgreSQL's own check (`pg_read_server_files` / `pg_write_server_files`) |
+| Reading or writing a local file through DuckDB | `pg_read_server_files` / `pg_write_server_files` outside the DuckLake data directories, whatever the statement (see [Server files](#server-files)) |
+| `ducklake.table_path`, `ducklake.default_table_path`, `ducklake.freeze()`, `frozen_url` with a local path | The same roles, checked when the path is given |
+| `ATTACH` of a database file, `INSTALL`, `LOAD` in `ducklake.raw_query()` | Both file roles |
 | `CREATE SERVER` on `ducklake_fdw` or `ducklake_secret` | `USAGE` on the foreign-data wrapper, which only superusers have by default |
 
 ## Known Gaps
@@ -37,8 +44,7 @@ See also the upstream
 |---|---|
 | `SELECT`, `UPDATE` and `DELETE` ignore table privileges, column privileges and row-level security | `pgddb::PlanNode()` sets `permInfos = NULL` in the plan, so the executor checks nothing, and the worker reads DuckLake data without consulting PostgreSQL privileges |
 | `ducklake.time_travel()` ignores table privileges | The table is an argument, not a range table entry |
-| Server files can be read and written | See [Server files](#server-files) |
-| `ducklake_reader` members can change the catalog | All three roles have full privileges on the metadata tables (the worker reads and writes them as the calling role), so a reader can call `ducklake.set_option()` or modify the metadata tables directly |
+| `ducklake_reader` members can change the catalog | All three roles have full privileges on the metadata tables (the worker reads and writes them as the calling role), so a reader can call `ducklake.set_option()` or modify the metadata tables directly. This includes the paths stored there: a member can point a table, a data file or a file scheduled for deletion at any local path. Its own statements still cannot use that path, but the statements of a role with file roles and the maintenance worker will (see [Server files](#server-files)) |
 | `ducklake_writer` members cannot `UPDATE` or `DELETE` rows that are stored in data files | The statement fails at commit with `permission denied for schema ducklake`; rows that are still inlined can be changed |
 | A table becomes unreadable for the other roles after a `ducklake_superuser` member deletes from it | The table that records inlined deletes is created by, and owned by, that member; the default privileges of the schema only cover tables created by the role that installed the extension. Reads then fail with `permission denied for table ducklake_inlined_delete_<n>` until its owner grants access |
 
@@ -48,22 +54,98 @@ planning and again at execution for cached plans.
 ## Server files
 
 DuckDB runs in a background worker under the operating system user of the
-PostgreSQL server, and pg_ducklake does not restrict its file access.
-Membership in `pg_read_server_files` or `pg_write_server_files` is neither
-required nor checked. A role that can use DuckLake can therefore:
+PostgreSQL server. pg_ducklake replaces the local file system of that engine
+with one that checks every file a statement opens, creates, lists, moves or
+removes, so the rule is the same for every way a path reaches DuckDB
+(`ducklake.read_csv()`, `ducklake.read_parquet()`, `COPY`, `EXPORT DATABASE`,
+`read_text()`, `glob()`, selecting from a file name, `file://` URLs, DuckDB
+settings that name a file, the data files of a table):
 
-- read any file the server user can read, with `ducklake.read_csv()` or
-  `ducklake.read_parquet()`, including the data files of other tables and
-  files in the data directory;
-- write a DuckDB database file to any path the server user can write, with
-  `CALL ducklake.freeze('<path>')`.
+- Below the **DuckLake data directories** every DuckLake role may read and
+  write. These are `pg_ducklake` under the PostgreSQL data directory, where
+  tables are stored unless told otherwise, and the directories a superuser
+  lists in [`ducklake.allowed_directories`](settings.md#ducklakeallowed_directories).
+- Anywhere else a statement reads a file only if the role that issued it has
+  the privileges of `pg_read_server_files`, and writes, creates, moves or
+  removes one only with those of `pg_write_server_files`, like `COPY` with a
+  file name. Superusers have both. The role is the current role of the
+  statement (`SET ROLE` and `SECURITY DEFINER` count), and a transaction that
+  commits or rolls back uses the role of its last statement.
 
-Members of `ducklake_superuser` can in addition run arbitrary DuckDB SQL
-(`ducklake.raw_query()`, `ducklake.query()`), which includes `COPY ... TO` a
-file, and can place table data anywhere with `ducklake.default_table_path` or
-`WITH (ducklake.table_path = ...)`.
+Paths are compared after `..`, relative paths (they start in the PostgreSQL
+data directory), `~` and symbolic links are resolved, so neither leads out of
+an allowed directory. A denied statement fails with SQLSTATE `42501`:
 
-Only grant the predefined roles to users who may act on the server's files.
+```
+permission denied to read a server file: only roles with privileges of the "pg_read_server_files" role may read files outside the DuckLake data directories (see "ducklake.allowed_directories")
+```
+
+A file that is only probed (does a table name denote a file, does a directory
+exist) is reported as missing instead.
+
+Remote storage (`s3://`, `gs://`, `az://`, `https://`, ...) is not a server
+file: it is governed by the secrets of the database, not by these roles.
+
+### Who decides where table data lives
+
+Naming a local directory for table data is a write to that directory, now or
+later. `CREATE TABLE ... WITH (ducklake.table_path = ...)`, a `CREATE TABLE`
+while `ducklake.default_table_path` is set and `ducklake.raw_query()` while it
+is set therefore fail for a role without `pg_write_server_files` when the path
+is local and outside the data directories:
+
+```
+ERROR:  permission denied to store table data in a server directory
+DETAIL:  Only roles with privileges of the "pg_write_server_files" role may write files outside the DuckLake data directories.
+HINT:  A superuser can add a directory to "ducklake.allowed_directories".
+```
+
+`ducklake.default_table_path` itself can still be set by anyone; other
+statements ignore it. `CALL ducklake.freeze()` checks its output path the same
+way, and `CREATE SERVER`/`ALTER SERVER` on `ducklake_fdw` require
+`pg_read_server_files` for a local `frozen_url`.
+
+A table that a role with `pg_write_server_files` stored outside the data
+directories is readable and writable only for roles with the file roles, until
+a superuser adds its directory to `ducklake.allowed_directories`. `count(*)`
+and other answers taken from the catalog need no file.
+
+### What does not go through the file check
+
+- **Database files.** DuckDB opens an attached database file outside any
+  statement, so the check is made when it is attached: `ATTACH` of anything
+  but an in-memory database, a `postgres:` connection or a remote URL needs
+  both file roles unless the file is in a data directory. The catalog file of a
+  `ducklake_fdw` server with `frozen_url` is attached for whichever role
+  queries it first, because the role that defined the server was checked. An
+  attached database is [shared by all backends](#state-shared-by-all-backends):
+  every `ducklake_superuser` member can read and write it.
+- **Extensions.** `INSTALL` and `LOAD` in `ducklake.raw_query()` need both
+  file roles. Extensions DuckDB loads on its own (`httpfs` for a remote path)
+  need none. An extension that reads files with its own code instead of
+  DuckDB's file system (for example `sqlite_scan()`) is not covered by the
+  check; only `ducklake_superuser` members can call such functions.
+- **The engine's own directories**: its temporary directory
+  ([`ducklake.worker_temp_directory`](settings.md#ducklakeworker_temp_directory)),
+  extension directory and directory of persistent secrets. Statements of roles
+  without file roles cannot name files there.
+- **DuckDB logging.** The log is engine-wide and is written by whichever
+  statement flushes it, so `enable_logging()` refuses file storage
+  (`storage => 'file'`, `storage_path`, `storage_config`) for every role;
+  logging to memory works as before.
+- **The maintenance worker** runs as the bootstrap superuser and so with both
+  file roles. Together with the first gap above this leaves one way around the
+  check: a role that changes the paths in the metadata tables can make the
+  maintenance worker, or a role with file roles that uses the table, write
+  DuckLake data files to, read Parquet files from, or (with
+  `ducklake.maintenance_cleanup_old_files`) remove a file at a local path of
+  its choosing.
+
+DuckDB's own `enable_external_access`, `allowed_directories` and
+`allowed_paths` are not what enforces this and are not needed for it. Set
+through [`ducklake.worker_duckdb_settings`](settings.md#ducklakeworker_duckdb_settings)
+they restrict the engine further, for all roles including superusers, and
+remote paths as well; they cannot widen what a role may do.
 
 ## State Shared by All Backends
 
@@ -82,7 +164,8 @@ following are shared by all backends and all roles of the database:
   the same way.
 - **Attached databases.** A database attached with
   `ducklake.raw_query('ATTACH ...')` is visible to every backend, and any
-  member of `ducklake_superuser` can detach it. The catalogs behind
+  member of `ducklake_superuser` can use and detach it, also when it is a
+  server file that only the attaching role was allowed to open. The catalogs behind
   `ducklake_fdw` servers are attached once and shared as well; a server
   defined with `dbname` connects with the name of the role whose statement
   attached it first.
@@ -131,9 +214,11 @@ the intent and take effect once those statements are checked.
 ## Regression Test
 
 `test/regression/sql/access_control.sql` verifies the `INSERT` enforcement and
-the `SELECT`/`UPDATE`/`DELETE` gaps.
+the `SELECT`/`UPDATE`/`DELETE` gaps; `test/regression/sql/file_access.sql`
+verifies the server file rules for each predefined role.
 
 ## References
 
 - [DuckLake Access Control guide](https://ducklake.select/docs/stable/duckdb/guides/access_control) -- DuckLake's native ACL model
 - `pg_ducklake/src/pgddb/pgddb_planner.cpp` -- `check_view_perms_recursive()` and `pgddb::PlanNode()`
+- `pg_ducklake/src/file_access.cpp` -- the worker's file system and the path checks

@@ -3,6 +3,7 @@
 #include "pgducklake/ducklake_secret.hpp"
 #include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/duckdb_worker.hpp"
+#include "pgducklake/file_access.hpp"
 #include "pgducklake/functions.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/pgducklake_metadata_manager.hpp"
@@ -14,6 +15,7 @@
 #include "pgddb/utility/signal_guard.hpp"
 #include "pgddb/worker/duckdb_worker.hpp"
 
+#include <duckdb/common/virtual_file_system.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/database.hpp>
 #include <duckdb/main/extension.hpp>
@@ -76,6 +78,11 @@ public:
 };
 
 namespace pgducklake {
+
+void
+DuckDBManager::ConfigureDatabase(duckdb::DBConfig &config) {
+	config.file_system = duckdb::make_uniq<duckdb::VirtualFileSystem>(CreateWorkerFileSystem());
+}
 
 void
 DuckDBManager::OnPostInit(duckdb::ClientContext &context) {
