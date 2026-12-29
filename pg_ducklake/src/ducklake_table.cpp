@@ -1082,24 +1082,32 @@ DuckLakeTypeToPgType(const char *dl_type) {
 
 } // anonymous namespace
 
-/* Emit CREATE TABLE ... USING ducklake for tables with begin_snapshot = sid not
- * already in pg_class. Caller must have an active SPI connection. */
+/* Emit CREATE TABLE ... USING ducklake for tables with begin_snapshot = sid, or all
+ * current tables if sid is NULL, not already in pg_class. Caller must have an active SPI connection. */
 void
 SyncNewTables(const char *sid) {
 	const char *metadata = MetadataSchemaIdentifier();
 	std::string query = duckdb::StringUtil::Format(R"(
 		SELECT s.schema_name, t.table_name,
-		       c.column_name, c.column_type, c.nulls_allowed
+		       c.column_name, COALESCE(e.column_type, c.column_type), c.nulls_allowed,
+		       e.column_type IS NOT NULL
 		FROM %s.ducklake_table t
 		JOIN %s.ducklake_schema s ON t.schema_id = s.schema_id
 		LEFT JOIN %s.ducklake_column c ON t.table_id = c.table_id
 		  AND c.parent_column IS NULL
 		  AND c.end_snapshot IS NULL
-		WHERE t.begin_snapshot = %s
+		LEFT JOIN %s.ducklake_column e ON c.column_type = 'list'
+		  AND e.table_id = c.table_id
+		  AND e.parent_column = c.column_id
+		  AND e.column_type NOT IN ('list', 'struct', 'map')
+		  AND e.end_snapshot IS NULL
+		WHERE %s
 		  AND s.end_snapshot IS NULL
 		ORDER BY t.table_id, c.column_order
 		)",
-	                                               metadata, metadata, metadata, sid);
+	                                               metadata, metadata, metadata, metadata,
+	                                               sid ? "t.begin_snapshot = " + std::string(sid)
+	                                                   : std::string("t.end_snapshot IS NULL"));
 
 	int ret = SPI_exec(query.c_str(), 0);
 	if (ret != SPI_OK_SELECT)
@@ -1108,7 +1116,7 @@ SyncNewTables(const char *sid) {
 	/* Save results -- SPI_exec invalidates previous tuptable */
 	struct ColInfo {
 		std::string schema_name, table_name, col_name, col_type;
-		bool not_null, has_col;
+		bool not_null, has_col, is_array;
 	};
 	std::vector<ColInfo> cols;
 	for (uint64_t i = 0; i < SPI_processed; ++i) {
@@ -1127,6 +1135,8 @@ SyncNewTables(const char *sid) {
 		ci.col_type = v ? v : "";
 		v = SPI_getvalue(tup, td, 5);
 		ci.not_null = (v && strcmp(v, "f") == 0);
+		v = SPI_getvalue(tup, td, 6);
+		ci.is_array = (v && strcmp(v, "t") == 0);
 		cols.push_back(std::move(ci));
 	}
 
@@ -1154,6 +1164,12 @@ SyncNewTables(const char *sid) {
 			/* Skip if table already exists in pg_class */
 			Oid nsp_oid = get_namespace_oid(ci.schema_name.c_str(), true);
 			if (OidIsValid(nsp_oid) && OidIsValid(get_relname_relid(ci.table_name.c_str(), nsp_oid))) {
+				if (!sid)
+					ereport(ERROR,
+					        (errcode(ERRCODE_DUPLICATE_TABLE),
+					         errmsg("relation \"%s.%s\" already exists, but the DuckLake catalog has a table with "
+					                "this name",
+					                ci.schema_name.c_str(), ci.table_name.c_str())));
 				skip_table = true;
 				prev_schema = ci.schema_name;
 				prev_table = ci.table_name;
@@ -1186,6 +1202,8 @@ SyncNewTables(const char *sid) {
 		ddl += quote_identifier(ci.col_name.c_str());
 		ddl += " ";
 		ddl += DuckLakeTypeToPgType(ci.col_type.c_str());
+		if (ci.is_array)
+			ddl += "[]";
 		if (ci.not_null)
 			ddl += " NOT NULL";
 		first_col = false;

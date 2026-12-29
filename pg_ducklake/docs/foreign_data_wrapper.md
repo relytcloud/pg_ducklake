@@ -49,7 +49,7 @@ CREATE SERVER frozen_snapshot
 |--------|---------|-------------|
 | `dbname` | server | Database name (simple local connection) |
 | `connection_string` | server | Full libpq connection string (remote connections) |
-| `metadata_schema` | server | Schema holding DuckLake metadata (default: `ducklake`) |
+| `metadata_schema` | server | Schema holding DuckLake metadata (default: `ducklake`); required if the remote lake uses another [`ducklake.metadata_schema`](settings.md#ducklakemetadata_schema) |
 | `frozen_url` | server | Path or URL to a frozen `.ducklake` file |
 | `updatable` | server, table | Allow INSERT/UPDATE/DELETE (default: `true`; `false` for frozen) |
 | `schema_name` | table | Remote DuckLake schema (default: `public`) |

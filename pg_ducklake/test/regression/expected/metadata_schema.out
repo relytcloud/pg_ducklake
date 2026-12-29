@@ -9,12 +9,12 @@ SELECT ducklake.metadata_schema();
 SELECT current_database() AS main_db \gset
 CREATE DATABASE metadata_schema_test;
 \c metadata_schema_test
--- The schema must be new
+-- The schema must be new, or hold a DuckLake catalog
 CREATE SCHEMA taken;
 SET ducklake.metadata_schema = 'taken';
 CREATE EXTENSION pg_ducklake;
-ERROR:  schema "taken" already exists
-HINT:  pg_ducklake creates the schema named by ducklake.metadata_schema itself. Choose a name that is not in use.
+ERROR:  schema "taken" already exists and holds no DuckLake catalog
+HINT:  Set ducklake.metadata_schema to a new name, or to the schema of an existing DuckLake catalog.
 CONTEXT:  SQL statement "SELECT ducklake._initialize()"
 PL/pgSQL function inline_code_block line 3 at PERFORM
 SET ducklake.metadata_schema = '';

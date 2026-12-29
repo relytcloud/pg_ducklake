@@ -64,6 +64,8 @@ CREATE PROCEDURE ducklake.flush_volatile_buffer(tbl regclass)
 -- The ducklake_* metadata tables live in the schema that the
 -- ducklake.metadata_schema setting named when the extension was created, by
 -- default ducklake. Everything else in this extension stays in ducklake.
+-- A catalog that already existed there is adopted: it is not an extension
+-- member, so it outlives DROP EXTENSION.
 
 -- native: the schema that holds the ducklake_* metadata tables.
 CREATE FUNCTION ducklake.metadata_schema()
@@ -132,9 +134,18 @@ BEGIN
 END
 $$;
 
+-- native: creates the tables of an adopted catalog; false if it is not adopted.
+CREATE FUNCTION ducklake._sync_adopted_catalog()
+    RETURNS boolean
+    SET search_path = pg_catalog, pg_temp
+    LANGUAGE C
+    AS 'MODULE_PATHNAME', 'ducklake_sync_adopted_catalog';
+
 -- The earlier scripts grant the predefined roles access to schema ducklake only.
 DO $$
 DECLARE
+    adopted boolean := ducklake._sync_adopted_catalog();
+    metadata_tables text;
     metadata_schema text := ducklake.metadata_schema();
     superuser_role text := current_setting('ducklake.superuser_role');
     role_name text;
@@ -142,6 +153,11 @@ BEGIN
     IF metadata_schema = 'ducklake' THEN
         RETURN;
     END IF;
+    -- An adopted schema can hold unrelated tables.
+    SELECT string_agg(format('%I.%I', metadata_schema, c.relname), ', ') INTO metadata_tables
+    FROM pg_catalog.pg_class c
+    WHERE c.relnamespace = (SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = metadata_schema)
+      AND c.relkind = 'r' AND c.relname LIKE 'ducklake\_%';
     FOREACH role_name IN ARRAY ARRAY[
         superuser_role,
         current_setting('ducklake.writer_role'),
@@ -149,8 +165,10 @@ BEGIN
     ] LOOP
         IF role_name != '' AND EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = role_name) THEN
             EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', metadata_schema, role_name);
-            EXECUTE format('GRANT ALL ON ALL TABLES IN SCHEMA %I TO %I', metadata_schema, role_name);
-            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT ALL ON TABLES TO %I', metadata_schema, role_name);
+            EXECUTE format('GRANT ALL ON %s TO %I', metadata_tables, role_name);
+            IF NOT adopted THEN
+                EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT ALL ON TABLES TO %I', metadata_schema, role_name);
+            END IF;
         END IF;
     END LOOP;
     IF superuser_role != '' AND EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = superuser_role) THEN

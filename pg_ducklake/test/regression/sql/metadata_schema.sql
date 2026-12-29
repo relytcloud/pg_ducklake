@@ -6,7 +6,7 @@ SELECT current_database() AS main_db \gset
 CREATE DATABASE metadata_schema_test;
 \c metadata_schema_test
 
--- The schema must be new
+-- The schema must be new, or hold a DuckLake catalog
 CREATE SCHEMA taken;
 SET ducklake.metadata_schema = 'taken';
 CREATE EXTENSION pg_ducklake;

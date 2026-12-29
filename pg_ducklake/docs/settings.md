@@ -81,7 +81,7 @@ Default directory path for DuckLake tables. If set, tables will be created under
 
 ### `ducklake.metadata_schema`
 
-Schema for the `ducklake_*` metadata tables. It is read once, by `CREATE EXTENSION`, which creates the schema; the schema must not exist yet. The extension's functions and types always stay in the `ducklake` schema.
+Schema for the `ducklake_*` metadata tables. It is read once, by `CREATE EXTENSION`, which creates the schema or uses the DuckLake catalog that the schema already holds. The extension's functions and types always stay in the `ducklake` schema.
 
 ```sql
 SET ducklake.metadata_schema = 'my_lake';
@@ -89,7 +89,17 @@ CREATE EXTENSION pg_ducklake;
 SELECT ducklake.metadata_schema();  -- my_lake
 ```
 
+To use a catalog that another DuckLake client created, name its schema. A few things to know first:
+
+- `CREATE EXTENSION` creates a PostgreSQL table for every table in the catalog. It fails if another relation already has that name. Views are not created.
+- A catalog in DuckLake format 1.0 is upgraded to 1.1, which cannot be undone. Older formats are refused.
+- `DROP EXTENSION ... CASCADE` removes the PostgreSQL tables, but keeps the catalog and its data.
+- The PostgreSQL server must be able to reach the catalog's data path.
+- A catalog in schema `ducklake` has to be moved first: `ALTER SCHEMA ducklake RENAME TO my_lake`.
+
 Changing the setting later does not move the metadata tables. `ducklake.metadata_schema()` returns the schema in use. `pg_dump` does not record it: set it again before you restore into a new database.
+
+If you rename the schema, reconnect: sessions that are already open keep looking for the old name.
 
 - **Default**: `"ducklake"`
 - **Access**: Per-session

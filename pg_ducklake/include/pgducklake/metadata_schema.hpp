@@ -14,7 +14,10 @@ const char *MetadataSchemaName();
 const char *MetadataSchemaIdentifier();
 Oid MetadataSchemaOid();
 
-/* Creates the schema during CREATE EXTENSION when it is not the extension's own. */
+/* Whether CREATE EXTENSION found the catalog instead of creating it. */
+bool MetadataSchemaIsAdopted();
+
+/* During CREATE EXTENSION: creates the schema, unless it already holds a DuckLake catalog. */
 void CreateMetadataSchema();
 
 } // namespace pgducklake

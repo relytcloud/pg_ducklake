@@ -563,7 +563,8 @@ HandleDropSortedIndex(const std::vector<SortedIndexDrop> &drops) {
 	PopActiveSnapshot();
 }
 
-/* Caller must have an active SPI connection with syncing_from_metadata = true. */
+/* sid is NULL to sync all current sort keys.
+ * Caller must have an active SPI connection with syncing_from_metadata = true. */
 void
 SyncSortKeys(const char *sid) {
 	/* When sort was set from PG, the pg_class index is already handled; re-running here would deadlock. */
@@ -580,12 +581,14 @@ SyncSortKeys(const char *sid) {
 		JOIN %s.ducklake_sort_expression se USING (sort_id)
 		JOIN %s.ducklake_table t ON si.table_id = t.table_id
 		JOIN %s.ducklake_schema s ON t.schema_id = s.schema_id
-		WHERE si.begin_snapshot = %s
+		WHERE %s
 		  AND t.end_snapshot IS NULL
 		  AND s.end_snapshot IS NULL
 		ORDER BY t.table_id, se.sort_key_index
 		)",
-	                                               metadata, metadata, metadata, metadata, sid);
+	                                               metadata, metadata, metadata, metadata,
+	                                               sid ? "si.begin_snapshot = " + std::string(sid)
+	                                                   : std::string("si.end_snapshot IS NULL"));
 
 	int ret = SPI_exec(query.c_str(), 0);
 	if (ret != SPI_OK_SELECT)
@@ -650,6 +653,11 @@ SyncSortKeys(const char *sid) {
 			}
 		}
 		flush();
+	}
+
+	if (!sid) {
+		SyncSortedIndexes(sort_creates, {});
+		return;
 	}
 
 	/* Sort keys reset */

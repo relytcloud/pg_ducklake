@@ -90,10 +90,6 @@ DECLARE_PG_FUNCTION(ducklake_initialize) {
 		                                                          "CREATE EXTENSION")));
 	}
 
-	if (pgducklake::PgDuckLakeMetadataManager::IsInitialized()) {
-		ereport(ERROR,
-		        (errcode(ERRCODE_DUPLICATE_SCHEMA), errmsg("DuckLake reserved schema \"ducklake\" is already in use")));
-	}
 	pgducklake::CreateMetadataSchema();
 
 	// First CREATE: SELECT 1 triggers Initialize() -> OnPostInit() -> attach. On
@@ -104,6 +100,8 @@ DECLARE_PG_FUNCTION(ducklake_initialize) {
 	pgducklake::DuckDBQueryOrThrow("SELECT 1");
 
 	if (duckdb_already_initialized) {
+		// A failed CREATE EXTENSION leaves its catalog attached.
+		ducklake_detach_catalog();
 		ducklake_attach_catalog();
 	}
 
@@ -145,12 +143,18 @@ DECLARE_PG_FUNCTION(ducklake_upgrade_ducklake_1_0_to_1_1) {
 		}
 	} migrate_scope;
 
+	/* Tables that the migration adds to an adopted catalog must outlive the extension. PostgreSQL
+	 * resets creating_extension itself on error. */
+	if (pgducklake::MetadataSchemaIsAdopted())
+		creating_extension = false;
+
 	if (pgducklake::DuckDBManager::IsInitialized()) {
 		ducklake_detach_catalog();
 		ducklake_attach_catalog(true);
 	} else {
 		pgducklake::DuckDBQueryOrThrow("SELECT 1");
 	}
+	creating_extension = true;
 
 	PG_RETURN_VOID();
 }

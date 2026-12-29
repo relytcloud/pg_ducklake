@@ -24,7 +24,7 @@ struct SkipSnapshotSyncGuard {
 };
 
 /* Per-object-type sync handler.  Caller guarantees: active SPI connection,
- * syncing_from_metadata = true. */
+ * syncing_from_metadata = true. A NULL snapshot_id means the whole current catalog. */
 using SyncHandler = void (*)(const char *snapshot_id);
 
 } // namespace pgducklake
