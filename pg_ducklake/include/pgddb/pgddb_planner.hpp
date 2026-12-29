@@ -10,7 +10,6 @@ namespace pgddb {
 
 extern bool explain_analyze;
 extern duckdb::ProfilerPrintFormat explain_format;
-extern bool explain_ctas;
 
 PlannedStmt *PlanNode(Query *parse, int cursor_options, bool throw_error);
 // The DuckDB SQL that runs for `query`.

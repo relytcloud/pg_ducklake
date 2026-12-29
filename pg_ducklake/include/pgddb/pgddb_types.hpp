@@ -59,21 +59,8 @@ extern "C" void Register_ConvertPostgresToBaseDuckColumnType(ConvertPostgresToBa
 typedef bool (*GetPostgresDuckDBType_hook_t)(const duckdb::LogicalType &type, Oid &out);
 extern "C" void Register_GetPostgresDuckDBType(GetPostgresDuckDBType_hook_t fn);
 
-// DuckDB element LogicalType -> PG array Oid. Fill out and return true if handled.
-typedef bool (*GetPostgresArrayDuckDBType_hook_t)(const duckdb::LogicalType &type, Oid &out);
-extern "C" void Register_GetPostgresArrayDuckDBType(GetPostgresArrayDuckDBType_hook_t fn);
-
 // DuckDB Value -> PG Datum stored into slot->tts_values[col]. Return true if handled.
 typedef bool (*ConvertDuckToPostgresValue_hook_t)(Oid pg_oid, duckdb::Value &value, TupleTableSlot *slot, uint64_t col);
 extern "C" void Register_ConvertDuckToPostgresValue(ConvertDuckToPostgresValue_hook_t fn);
-
-// PG attr Oid + result vector -> the per-column converter for that column. Set out and
-// return true if handled (the kernel calls out() for every row of the column).
-typedef bool (*GetPostgresToDuckValueFn_hook_t)(Oid attr_type, duckdb::Vector &result, PostgresToDuckValueFn &out);
-extern "C" void Register_GetPostgresToDuckValueFn(GetPostgresToDuckValueFn_hook_t fn);
-
-// When true, an unsupported-precision NUMERIC maps to DOUBLE instead of being
-// rejected as an UnsupportedPostgresType. Default false; per-consumer copy.
-extern bool convert_unsupported_numeric_to_double;
 
 } // namespace pgddb

@@ -5784,9 +5784,6 @@ get_with_clause(Query *query, deparse_context *context)
 	if (query->cteList == NIL)
 		return;
 
-	bool previous_outermost_query = outermost_query;
-	outermost_query = false;
-
 	if (PRETTY_INDENT(context))
 	{
 		context->indentLevel += PRETTYINDENT_STD;
@@ -5910,8 +5907,6 @@ get_with_clause(Query *query, deparse_context *context)
 	}
 	else
 		appendStringInfoChar(buf, ' ');
-
-	outermost_query = previous_outermost_query;
 }
 
 /* ----------
@@ -6268,21 +6263,11 @@ get_target_list(List *targetList, deparse_context *context)
 	sep = " ";
 	colno = 0;
 
-	StarReconstructionContext star_reconstruction_context = {0};
-	star_reconstruction_context.target_list = targetList;
-
-	bool outermost_targetlist = outermost_query;
-	outermost_query = false;
-
 	foreach(l, targetList)
 	{
 		TargetEntry *tle = (TargetEntry *) lfirst(l);
 		char	   *colname;
 		char	   *attname;
-
-		if (pgddb_reconstruct_star_step(&star_reconstruction_context, l)) {
-			continue;
-		}
 
 		if (tle->resjunk)
 			continue;			/* ignore junk entries */
@@ -6343,25 +6328,6 @@ get_target_list(List *targetList, deparse_context *context)
 		 * duckdb.row type.
 		 */
 		bool duckdb_skip_as = pgddb_var_is_duckdb_row(var);
-
-		/*
-		 * For r['abc'] expressions we don't want the column name to be r, but
-		 * instead we want it to be "abc". We can only to do this for the
-		 * target list of the outside most query though to make sure references
-		 * to the column name are still valid.
-		 */
-		if (!duckdb_skip_as && outermost_targetlist) {
-			Var *subscript_var = pgddb_duckdb_subscript_var(tle->expr);
-			if (subscript_var) {
-				/*
-				 * This cannot be moved to pgduckdb_ruleutils, because of
-				 * the reliance on the non-public deparse_namespace type.
-				 */
-				deparse_namespace* dpns = (deparse_namespace *) list_nth(context->namespaces,
-															subscript_var->varlevelsup);
-				duckdb_skip_as = !pgddb_subscript_has_custom_alias(dpns->plan, dpns->rtable, subscript_var, colname);
-			}
-		}
 
 		/* Show AS unless the column's name is correct as-is */
 		if (colname && !duckdb_skip_as)			/* resname could be NULL */
@@ -12527,9 +12493,6 @@ get_from_clause_item(Node *jtnode, Query *query, deparse_context *context)
 				break;
 			case RTE_SUBQUERY:
 				/* Subquery RTE */
-				if (pgddb_replace_subquery_with_view(rte->subquery, buf)) {
-					break;
-				}
 				appendStringInfoChar(buf, '(');
 				get_query_def(rte->subquery, buf, context->namespaces, NULL,
 							  true,

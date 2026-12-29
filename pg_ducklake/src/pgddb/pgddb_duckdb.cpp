@@ -4,11 +4,8 @@
 
 #include "duckdb.hpp"
 #include "duckdb/common/exception.hpp"
-#include "duckdb/main/database_manager.hpp"
-#include "duckdb/transaction/meta_transaction.hpp"
 
 #include "pgddb/pg/guc.hpp"
-#include "pgddb/pg/transactions.hpp"
 #include "pgddb/utility/signal_guard.hpp"
 
 extern "C" {
@@ -19,11 +16,6 @@ extern "C" {
 extern "C" int32_t duckdb_register_static_extensions(void);
 
 namespace pgddb {
-
-bool
-DuckDBManager::ShouldBeginTransaction() {
-	return pgddb::pg::IsInTransactionBlock(true);
-}
 
 namespace {
 
@@ -69,12 +61,8 @@ DuckDBManager::InitializeDatabase() {
 	config.SetOptionByName("default_null_order", "postgres");
 
 	SET_DUCKDB_OPTION(temp_directory);
-	SET_DUCKDB_OPTION(extension_directory);
 	if (duckdb_temp_directory && strlen(duckdb_temp_directory) > 0) {
 		std::filesystem::create_directories(duckdb_temp_directory);
-	}
-	if (duckdb_extension_directory && strlen(duckdb_extension_directory) > 0) {
-		std::filesystem::create_directories(duckdb_extension_directory);
 	}
 
 	if (duckdb_maximum_memory > 0) {
@@ -83,10 +71,6 @@ DuckDBManager::InitializeDatabase() {
 		std::string memory_limit = std::to_string(duckdb_maximum_memory) + "MiB";
 		config.options.maximum_memory = duckdb::DBConfig::ParseMemoryLimit(memory_limit).GetIndex();
 		elog(DEBUG2, "[pgddb] Set DuckDB option: 'maximum_memory'=%dMB", duckdb_maximum_memory);
-	}
-	if (duckdb_max_temp_directory_size != NULL && strlen(duckdb_max_temp_directory_size) != 0) {
-		config.SetOptionByName("max_temp_directory_size", duckdb_max_temp_directory_size);
-		elog(DEBUG2, "[pgddb] Set DuckDB option: 'max_temp_directory_size'=%s", duckdb_max_temp_directory_size);
 	}
 
 	if (duckdb_threads > -1) {
@@ -124,26 +108,8 @@ DuckDBManager::InitializeDatabase() {
 }
 
 duckdb::Connection *
-DuckDBManager::GetConnection(bool force_transaction) {
-	auto &context = *connection->context;
-
-	if (!context.transaction.HasActiveTransaction()) {
-		if (IsSubTransaction()) {
-			throw duckdb::NotImplementedException("SAVEPOINT and subtransactions are not supported in DuckDB");
-		}
-
-		if (force_transaction || ShouldBeginTransaction()) {
-			/*
-			 * Only open a DuckDB transaction when already in a PG transaction
-			 * block: always opening one costs a second MotherDuck round-trip
-			 * (the COMMIT) for single-statement queries.
-			 */
-			connection->BeginTransaction();
-		}
-	}
-
-	RefreshConnectionState(context);
-
+DuckDBManager::GetConnection() {
+	RefreshConnectionState(*connection->context);
 	return connection.get();
 }
 } // namespace pgddb

@@ -56,8 +56,6 @@ extern "C" {
 
 namespace pgddb {
 
-DispatchHook pgddb_dispatch_hook = nullptr;
-
 // Lets the file-local worker and backend code reach the extension's virtuals.
 struct WorkerInternals {
 	static const DuckdbWorker::Settings &

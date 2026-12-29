@@ -1389,8 +1389,7 @@ DeparseForWorker(const Query *query) {
 	return sql;
 }
 
-/* pgddb_dispatch_hook: every query the planner routes to DuckDB runs in the worker. */
-static duckdb::unique_ptr<pgddb::RemoteResult>
+duckdb::unique_ptr<pgddb::RemoteResult>
 DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefix, bool describe_only) {
 	CheckDispatchable(query);
 	CheckWorkerTransactionFree();
@@ -1426,7 +1425,6 @@ DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefi
 void
 InitDuckdbWorker() {
 	DuckLakeWorker::Get().Init();
-	pgddb::pgddb_dispatch_hook = DispatchToWorker;
 	RegisterXactCallback(BackendCatalogXactCallback, nullptr);
 	RegisterSubXactCallback(BackendCatalogSubXactCallback, nullptr);
 }

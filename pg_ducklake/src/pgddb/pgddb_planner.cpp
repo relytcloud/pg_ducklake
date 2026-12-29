@@ -3,7 +3,7 @@
 #include "duckdb.hpp"
 
 #include "pgddb/pgddb_types.hpp"
-#include "pgddb/worker/duckdb_worker.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 
 extern "C" {
 #include "postgres.h"
@@ -41,8 +41,6 @@ extern "C" {
 #include "pgddb/pgddb_table_am.hpp"
 #include "pgddb/vendor/pg_list.hpp"
 #include "pgddb/utility/cpp_wrapper.hpp"
-#include "pgddb/pgddb_types.hpp"
-#include "pgddb/worker/duckdb_worker.hpp"
 
 namespace pgddb {
 
@@ -180,7 +178,7 @@ DeparseQuery(const Query *query) {
 /* Has the worker prepare the query; false with `error` set if the query itself failed. */
 static bool
 DescribeQuery(const Query *query, ResultSchema &schema, duckdb::ErrorData &error) {
-	auto remote = pgddb_dispatch_hook(query, NULL, NULL, true);
+	auto remote = pgducklake::DispatchToWorker(query, NULL, NULL, true);
 	try {
 		schema = remote->Schema();
 		return true;

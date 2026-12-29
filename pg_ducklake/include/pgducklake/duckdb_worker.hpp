@@ -63,6 +63,11 @@ void RollbackWorkerTransaction();
 duckdb::unique_ptr<duckdb::QueryResult> QueryInWorker(const std::string &sql, bool user_sql = false,
                                                       bool force_transaction = false);
 
+// Backend: run a query the planner routed to DuckDB in the worker, for the planner (describe_only) or the
+// CustomScan node. `sql_prefix` is prepended to the deparsed query (the node's EXPLAIN prefix).
+duckdb::unique_ptr<pgddb::RemoteResult> DispatchToWorker(const Query *query, ParamListInfo params,
+                                                         const char *sql_prefix, bool describe_only);
+
 // Backend: attach this backend's DuckLake in the worker again, once with these extra ATTACH options.
 void ReattachWorkerCatalog(const std::string &attach_options);
 
@@ -72,7 +77,7 @@ void ResetWorkerSession();
 // Why `value` cannot be ducklake.worker_duckdb_settings, as far as that shows without an engine; empty if it can.
 std::string CheckWorkerDuckdbSettings(const char *value);
 
-// _PG_init: construct the singleton, register its hooks and install the dispatch gate.
+// _PG_init: construct the singleton and register its hooks.
 void InitDuckdbWorker();
 
 } // namespace pgducklake

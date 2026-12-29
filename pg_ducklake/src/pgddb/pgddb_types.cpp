@@ -43,11 +43,7 @@ namespace pgddb {
 // Type-extension hooks: each conversion handles built-in PG types first, then tries these in registration order.
 static std::vector<ConvertPostgresToBaseDuckColumnType_hook_t> g_pg_to_base_duck_hooks;
 static std::vector<GetPostgresDuckDBType_hook_t> g_duck_to_pg_hooks;
-static std::vector<GetPostgresArrayDuckDBType_hook_t> g_duck_to_pg_array_hooks;
 static std::vector<ConvertDuckToPostgresValue_hook_t> g_duck_value_to_pg_hooks;
-static std::vector<GetPostgresToDuckValueFn_hook_t> g_pg_to_duck_value_fn_hooks;
-
-bool convert_unsupported_numeric_to_double = false; // see pgddb_types.hpp
 
 void
 Register_ConvertPostgresToBaseDuckColumnType(ConvertPostgresToBaseDuckColumnType_hook_t fn) {
@@ -58,16 +54,8 @@ Register_GetPostgresDuckDBType(GetPostgresDuckDBType_hook_t fn) {
 	g_duck_to_pg_hooks.push_back(fn);
 }
 void
-Register_GetPostgresArrayDuckDBType(GetPostgresArrayDuckDBType_hook_t fn) {
-	g_duck_to_pg_array_hooks.push_back(fn);
-}
-void
 Register_ConvertDuckToPostgresValue(ConvertDuckToPostgresValue_hook_t fn) {
 	g_duck_value_to_pg_hooks.push_back(fn);
-}
-void
-Register_GetPostgresToDuckValueFn(GetPostgresToDuckValueFn_hook_t fn) {
-	g_pg_to_duck_value_fn_hooks.push_back(fn);
 }
 
 NumericVar FromNumeric(Numeric num);
@@ -1142,32 +1130,10 @@ ConvertPostgresToBaseDuckColumnType(Form_pg_attribute &attribute) {
 		auto precision = numeric_typmod_precision(type_modifier);
 		auto scale = numeric_typmod_scale(type_modifier);
 
-		// DuckDB decimals support at most 38 digits; higher precision is lossy, so only DOUBLE conversion is offered.
-		// https://duckdb.org/docs/stable/sql/data_types/numeric.html#fixed-point-decimals
+		// DuckDB decimals hold at most 38 digits; a NUMERIC that does not fit becomes a DOUBLE.
 		if (type_modifier == -1 || precision < 1 || precision > 38 || scale < 0 || scale > 38 || scale > precision) {
-			if (convert_unsupported_numeric_to_double) {
-				auto extra_type_info = duckdb::make_uniq<NumericAsDouble>();
-				return duckdb::LogicalType(duckdb::LogicalTypeId::DOUBLE, std::move(extra_type_info));
-			}
-
-			if (type_modifier == -1) {
-				return CreateUnsupportedPostgresType(
-				    "DuckDB requires the precision of a NUMERIC to be set. You can choose to convert these NUMERICs to "
-				    "a DOUBLE by using 'SET duckdb.convert_unsupported_numeric_to_double = true'");
-			} else if (precision < 1 || precision > 38) {
-				return CreateUnsupportedPostgresType(
-				    "DuckDB only supports NUMERIC with a precision of 1-38. You can choose to convert these NUMERICs "
-				    "to a DOUBLE by using 'SET duckdb.convert_unsupported_numeric_to_double = true'");
-			} else if (scale < 0 || scale > 38) {
-				return CreateUnsupportedPostgresType(
-				    "DuckDB only supports NUMERIC with a scale of 0-38. You can choose to convert these NUMERICs to a "
-				    "DOUBLE by using 'SET duckdb.convert_unsupported_numeric_to_double = true'");
-			} else {
-				return CreateUnsupportedPostgresType(
-				    "DuckDB does not support NUMERIC with a scale that is larger than the precision. You can choose to "
-				    "convert these NUMERICs to a DOUBLE by using 'SET duckdb.convert_unsupported_numeric_to_double = "
-				    "true'");
-			}
+			auto extra_type_info = duckdb::make_uniq<NumericAsDouble>();
+			return duckdb::LogicalType(duckdb::LogicalTypeId::DOUBLE, std::move(extra_type_info));
 		}
 
 		return duckdb::LogicalType::DECIMAL(precision, scale);
@@ -1280,13 +1246,6 @@ GetPostgresArrayDuckDBType(const duckdb::LogicalType &type, bool throw_error) {
 	case duckdb::LogicalTypeId::SQLNULL:
 		return INT4ARRAYOID;
 	default: {
-		// Non-built-in DuckDB type: try registered hooks in registration order.
-		for (auto fn : g_duck_to_pg_array_hooks) {
-			Oid out;
-			if (fn(type, out)) {
-				return out;
-			}
-		}
 		if (throw_error) {
 			throw duckdb::NotImplementedException("Unsupported DuckDB `LIST` subtype: " + type.ToString());
 		} else {
@@ -1731,13 +1690,6 @@ ConvertNumericParameter(Datum value) {
 		}
 	}
 
-	if (!convert_unsupported_numeric_to_double) {
-		elog(ERROR,
-		     "DuckDB only supports NUMERIC parameters with up to 38 digits that are not NaN or Infinity. You can "
-		     "choose to convert these NUMERICs to a DOUBLE by using 'SET "
-		     "duckdb.convert_unsupported_numeric_to_double = true'");
-	}
-
 	return duckdb::Value::DOUBLE(DatumGetFloat8(DirectFunctionCall1(numeric_float8, value)));
 }
 
@@ -1895,13 +1847,6 @@ GetPostgresToDuckValueFn(Oid attr_type, duckdb::Vector &result) {
 	case duckdb::LogicalTypeId::LIST:
 		return &AppendList;
 	default:
-		// Non-built-in type: try registered hooks in registration order.
-		for (auto fn : g_pg_to_duck_value_fn_hooks) {
-			PostgresToDuckValueFn out = nullptr;
-			if (fn(attr_type, result, out)) {
-				return out;
-			}
-		}
 		throw duckdb::NotImplementedException("(DuckDB/GetPostgresToDuckValueFn) Unsupported pgduckdb type: %s",
 		                                      type.ToString().c_str());
 	}

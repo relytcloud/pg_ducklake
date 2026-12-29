@@ -6,7 +6,7 @@
 #include "pgddb/pgddb_planner.hpp"
 #include "pgddb/pgddb_types.hpp"
 #include "pgddb/pgddb_utils.hpp"
-#include "pgddb/worker/duckdb_worker.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 #include "pgddb/vendor/pg_explain.hpp"
 #include "pgddb/pg/explain.hpp"
 
@@ -25,7 +25,6 @@ extern "C" {
 namespace pgddb {
 
 bool explain_analyze = false;
-bool explain_ctas = false;
 duckdb::ProfilerPrintFormat explain_format = duckdb::ProfilerPrintFormat::Default();
 
 #define NEED_JSON_PLAN(fmt) ((fmt) == duckdb::ProfilerPrintFormat::JSON())
@@ -142,10 +141,6 @@ Duckdb_BeginCustomScan_Cpp(CustomScanState *cscanstate, EState *estate, int /*ef
 			appendStringInfoChar(explain_prefix, '(');
 
 		if (explain_analyze) {
-			if (explain_ctas) {
-				throw duckdb::NotImplementedException(
-				    "Cannot use EXPLAIN ANALYZE with CREATE TABLE ... AS when using DuckDB execution");
-			}
 			if (NEED_JSON_PLAN(explain_format))
 				appendStringInfoString(explain_prefix, "ANALYZE, ");
 			else
@@ -165,7 +160,7 @@ Duckdb_BeginCustomScan_Cpp(CustomScanState *cscanstate, EState *estate, int /*ef
 
 	// The worker prepares and runs the query; its result schema is checked on the first fetch.
 	duckdb_scan_state->remote_result =
-	    pgddb_dispatch_hook(duckdb_scan_state->query, duckdb_scan_state->params, explain_prefix->data, false);
+	    pgducklake::DispatchToWorker(duckdb_scan_state->query, duckdb_scan_state->params, explain_prefix->data, false);
 }
 
 void

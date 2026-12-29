@@ -40,11 +40,6 @@ protected:
 	column_type_name(Oid /*type_oid*/, int32_t /*typemod*/) {
 		return nullptr;
 	}
-
-	// Validate the relation before CREATE TABLE is generated; ereport(ERROR) to reject.
-	virtual void
-	validate_create_table(Relation /*relation*/) {
-	}
 };
 
 } // namespace pgddb

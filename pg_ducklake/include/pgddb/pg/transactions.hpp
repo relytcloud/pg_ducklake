@@ -37,7 +37,6 @@ typedef void (*SubXactCallback)(SubXactEvent event, SubTransactionId mySubid, Su
 }
 
 namespace pgddb::pg {
-bool IsInTransactionBlock(bool top_level);
 void PreventInTransactionBlock(bool is_top_level, const char *statement_type);
 void RegisterXactCallback(XactCallback callback, void *arg);
 void RegisterSubXactCallback(SubXactCallback callback, void *arg);

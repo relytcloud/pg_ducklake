@@ -11,19 +11,10 @@ extern "C" {
 
 /* Forward decls only; consumers pull the full PG node definitions themselves. */
 struct Var;
-struct Expr;
 struct Const;
-struct Plan;
 struct Query;
 struct RangeTblFunction;
 struct SubscriptingRef;
-
-typedef struct StarReconstructionContext {
-	List *target_list;
-	int varno_star;
-	int varattno_star;
-	bool added_current_star;
-} StarReconstructionContext;
 
 /*
  * Deparser hook surface; stays C-compatible because the vendored ruleutils
@@ -46,7 +37,6 @@ void Register_pgddb_relation_name(pgddb_relation_name_hook_t fn);
 // (e.g. a parenthesized subquery); palloc'd text, or NULL to decline.
 typedef char *(*pgddb_query_relation_hook_t)(Oid relid);
 void Register_pgddb_query_relation(pgddb_query_relation_hook_t fn);
-bool pgddb_query_relation_is_replaced(Oid relid);
 
 // CREATE TABLE column-type-name override is a DdlUtils virtual; see pgddb/pgddb_ddl.hpp.
 
@@ -60,20 +50,10 @@ typedef bool (*pgddb_var_is_duckdb_row_hook_t)(Var *var);
 void Register_pgddb_var_is_duckdb_row(pgddb_var_is_duckdb_row_hook_t fn);
 bool pgddb_var_is_duckdb_row(Var *var);
 
-// Extract the subscript base Var from one of your subscripting exprs, or NULL.
-typedef Var *(*pgddb_duckdb_subscript_var_hook_t)(Expr *expr);
-void Register_pgddb_duckdb_subscript_var(pgddb_duckdb_subscript_var_hook_t fn);
-Var *pgddb_duckdb_subscript_var(Expr *expr);
-
 // Does this set-returning function return one of your "row" types?
 typedef bool (*pgddb_func_returns_duckdb_row_hook_t)(RangeTblFunction *rtfunc);
 void Register_pgddb_func_returns_duckdb_row(pgddb_func_returns_duckdb_row_hook_t fn);
 bool pgddb_func_returns_duckdb_row(RangeTblFunction *rtfunc);
-
-// Replace a subquery with a view reference; write into buf and return true if handled.
-typedef bool (*pgddb_replace_subquery_with_view_hook_t)(Query *query, StringInfo buf);
-void Register_pgddb_replace_subquery_with_view(pgddb_replace_subquery_with_view_hook_t fn);
-bool pgddb_replace_subquery_with_view(Query *query, StringInfo buf);
 
 // Decide the showtype for a Const cast: -1 suppresses the cast, the passed-in
 // showtype keeps it.
@@ -87,21 +67,11 @@ const char *pgddb_const_type_name(Const *constval, const char *extval);
 // writes to buf and returns true if handled, else deparser uses simple_quote_literal.
 bool pgddb_deparse_const_literal(Const *constval, StringInfo buf);
 
-// Star reconstruction step. Mutate ctx and return true if handled.
-typedef bool (*pgddb_reconstruct_star_step_hook_t)(StarReconstructionContext *ctx, ListCell *tle_cell);
-void Register_pgddb_reconstruct_star_step(pgddb_reconstruct_star_step_hook_t fn);
-bool pgddb_reconstruct_star_step(StarReconstructionContext *ctx, ListCell *tle_cell);
-
 // Strip the first subscript of a `r['c']` ref into buf (-> `r.c`). Return the
 // shortened ref if handled, or the input sbsref unchanged to decline.
 typedef SubscriptingRef *(*pgddb_strip_first_subscript_hook_t)(SubscriptingRef *sbsref, StringInfo buf);
 void Register_pgddb_strip_first_subscript(pgddb_strip_first_subscript_hook_t fn);
 SubscriptingRef *pgddb_strip_first_subscript(SubscriptingRef *sbsref, StringInfo buf);
-
-// Does this subscript Var carry a custom column alias?
-typedef bool (*pgddb_subscript_has_custom_alias_hook_t)(Plan *plan, List *rtable, Var *subscript_var, char *colname);
-void Register_pgddb_subscript_has_custom_alias(pgddb_subscript_has_custom_alias_hook_t fn);
-bool pgddb_subscript_has_custom_alias(Plan *plan, List *rtable, Var *subscript_var, char *colname);
 
 // db.schema resolution: return (db_name, schema_name) 2-list for relations of
 // YOUR table-AM, or NULL to decline. Unclaimed relations fall back to the
@@ -128,8 +98,6 @@ const char *pgddb_db_and_schema_string(const char *postgres_schema_name, const c
  * pgddb::DdlUtils in pgddb/pgddb_ddl.hpp, invoked directly by consumers rather
  * than through this (C) vendored-ruleutils surface.
  */
-
-extern bool outermost_query;
 
 #ifdef __cplusplus
 }

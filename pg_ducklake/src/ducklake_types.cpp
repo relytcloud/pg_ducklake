@@ -333,10 +333,6 @@ InitTypeHooks() {
 	pgddb::Register_GetPostgresDuckDBType(GetPostgresDuckDBTypeHook);
 	pgddb::Register_ConvertDuckToPostgresValue(ConvertDuckToPostgresValueHook);
 
-	// DuckLake catalog queries return unsupported-precision NUMERICs (e.g. SUM()
-	// aggregates in the count(*) row-count optimization) that must map to DOUBLE.
-	pgddb::convert_unsupported_numeric_to_double = true;
-
 	Register_pgddb_is_fake_type(IsFakeTypeHook);
 	Register_pgddb_show_type(ShowTypeHook);
 	Register_pgddb_var_is_duckdb_row(VarIsRowHook);

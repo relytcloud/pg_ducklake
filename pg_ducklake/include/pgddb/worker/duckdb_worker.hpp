@@ -120,13 +120,6 @@ private:
 	Settings settings_;
 };
 
-// Called by the planner (describe_only) and by the CustomScan node to run a
-// query in the worker; the extension installs it in _PG_init. `sql_prefix` is
-// prepended to the deparsed query (the node's EXPLAIN prefix).
-using DispatchHook = duckdb::unique_ptr<RemoteResult> (*)(const Query *query, ParamListInfo params,
-                                                          const char *sql_prefix, bool describe_only);
-extern DispatchHook pgddb_dispatch_hook;
-
 // PG $n parameters as DuckDB values named "n", for a QueryFrame.
 std::vector<std::pair<std::string, duckdb::Value>> DispatchParameters(ParamListInfo params);
 

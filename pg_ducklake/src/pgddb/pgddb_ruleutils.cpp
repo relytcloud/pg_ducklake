@@ -44,24 +44,15 @@ extern "C" {
 
 extern "C" {
 
-bool outermost_query = true;
-
-/*
- * Deparser hooks: extensions append in _PG_init; wrappers apply the generic
- * kernel rule then try hooks in registration order.
- */
+/* Deparser hooks, registered in _PG_init and tried in registration order. */
 static std::vector<pgddb_function_name_hook_t> g_function_name_hooks;
 static std::vector<pgddb_relation_name_hook_t> g_relation_name_hooks;
 static std::vector<pgddb_query_relation_hook_t> g_query_relation_hooks;
 static std::vector<pgddb_is_fake_type_hook_t> g_is_fake_type_hooks;
 static std::vector<pgddb_var_is_duckdb_row_hook_t> g_var_is_duckdb_row_hooks;
-static std::vector<pgddb_duckdb_subscript_var_hook_t> g_duckdb_subscript_var_hooks;
 static std::vector<pgddb_func_returns_duckdb_row_hook_t> g_func_returns_duckdb_row_hooks;
-static std::vector<pgddb_replace_subquery_with_view_hook_t> g_replace_subquery_with_view_hooks;
 static std::vector<pgddb_show_type_hook_t> g_show_type_hooks;
-static std::vector<pgddb_reconstruct_star_step_hook_t> g_reconstruct_star_step_hooks;
 static std::vector<pgddb_strip_first_subscript_hook_t> g_strip_first_subscript_hooks;
-static std::vector<pgddb_subscript_has_custom_alias_hook_t> g_subscript_has_custom_alias_hooks;
 static std::vector<pgddb_db_and_schema_hook_t> g_db_and_schema_hooks;
 
 void
@@ -85,32 +76,16 @@ Register_pgddb_var_is_duckdb_row(pgddb_var_is_duckdb_row_hook_t fn) {
 	g_var_is_duckdb_row_hooks.push_back(fn);
 }
 void
-Register_pgddb_duckdb_subscript_var(pgddb_duckdb_subscript_var_hook_t fn) {
-	g_duckdb_subscript_var_hooks.push_back(fn);
-}
-void
 Register_pgddb_func_returns_duckdb_row(pgddb_func_returns_duckdb_row_hook_t fn) {
 	g_func_returns_duckdb_row_hooks.push_back(fn);
-}
-void
-Register_pgddb_replace_subquery_with_view(pgddb_replace_subquery_with_view_hook_t fn) {
-	g_replace_subquery_with_view_hooks.push_back(fn);
 }
 void
 Register_pgddb_show_type(pgddb_show_type_hook_t fn) {
 	g_show_type_hooks.push_back(fn);
 }
 void
-Register_pgddb_reconstruct_star_step(pgddb_reconstruct_star_step_hook_t fn) {
-	g_reconstruct_star_step_hooks.push_back(fn);
-}
-void
 Register_pgddb_strip_first_subscript(pgddb_strip_first_subscript_hook_t fn) {
 	g_strip_first_subscript_hooks.push_back(fn);
-}
-void
-Register_pgddb_subscript_has_custom_alias(pgddb_subscript_has_custom_alias_hook_t fn) {
-	g_subscript_has_custom_alias_hooks.push_back(fn);
 }
 void
 Register_pgddb_db_and_schema(pgddb_db_and_schema_hook_t fn) {
@@ -148,31 +123,10 @@ pgddb_var_is_duckdb_row(Var *var) {
 	return false;
 }
 
-Var *
-pgddb_duckdb_subscript_var(Expr *expr) {
-	for (auto fn : g_duckdb_subscript_var_hooks) {
-		Var *result = fn(expr);
-		if (result) {
-			return result;
-		}
-	}
-	return NULL;
-}
-
 bool
 pgddb_func_returns_duckdb_row(RangeTblFunction *rtfunc) {
 	for (auto fn : g_func_returns_duckdb_row_hooks) {
 		if (fn(rtfunc)) {
-			return true;
-		}
-	}
-	return false;
-}
-
-bool
-pgddb_replace_subquery_with_view(Query *query, StringInfo buf) {
-	for (auto fn : g_replace_subquery_with_view_hooks) {
-		if (fn(query, buf)) {
 			return true;
 		}
 	}
@@ -231,9 +185,7 @@ pgddb_const_type_name(Const *constval, const char *extval) {
 			return type_name;
 		}
 		// NaN and the infinities fit no DECIMAL.
-		if (pgddb::convert_unsupported_numeric_to_double) {
-			return "double";
-		}
+		return "double";
 	}
 	return format_type_with_typemod(constval->consttype, constval->consttypmod);
 }
@@ -257,16 +209,6 @@ pgddb_deparse_const_literal(Const *constval, StringInfo buf) {
 	return true;
 }
 
-bool
-pgddb_reconstruct_star_step(StarReconstructionContext *ctx, ListCell *tle_cell) {
-	for (auto fn : g_reconstruct_star_step_hooks) {
-		if (fn(ctx, tle_cell)) {
-			return true;
-		}
-	}
-	return false;
-}
-
 SubscriptingRef *
 pgddb_strip_first_subscript(SubscriptingRef *sbsref, StringInfo buf) {
 	for (auto fn : g_strip_first_subscript_hooks) {
@@ -276,16 +218,6 @@ pgddb_strip_first_subscript(SubscriptingRef *sbsref, StringInfo buf) {
 		}
 	}
 	return sbsref;
-}
-
-bool
-pgddb_subscript_has_custom_alias(Plan *plan, List *rtable, Var *subscript_var, char *colname) {
-	for (auto fn : g_subscript_has_custom_alias_hooks) {
-		if (fn(plan, rtable, subscript_var, colname)) {
-			return true;
-		}
-	}
-	return false;
 }
 
 // Emit `<ref>.*` at top level so DuckDB returns the underlying columns, else the
@@ -372,7 +304,7 @@ pgddb_query_relation_name(Oid relation_oid) {
 	return pgddb_relation_name(relation_oid);
 }
 
-bool
+static bool
 pgddb_query_relation_is_replaced(Oid relation_oid) {
 	for (auto fn : g_query_relation_hooks) {
 		if (fn(relation_oid))
@@ -409,15 +341,11 @@ AliasReplacedRelations(Node *node, void *context) {
 #endif
 }
 
-/*
- * Forces ISO date format (the only one DuckDB understands) and flags
- * outermost_query for the deparser's target-list logic.
- */
+/* Forces ISO date format, the only one DuckDB understands. */
 char *
 pgddb_get_querydef(Query *query) {
 	if (!g_query_relation_hooks.empty())
 		AliasReplacedRelations((Node *)query, NULL);
-	outermost_query = true;
 	auto save_nestlevel = NewGUCNestLevel();
 	SetConfigOption("DateStyle", "ISO, YMD", PGC_USERSET, PGC_S_SESSION);
 	char *result = pgddb_pg_get_querydef_internal(query, false);
@@ -593,8 +521,6 @@ DuckdbRuleutils::get_tabledef(Oid relation_oid) {
 	if (relation->rd_rel->relispartition) {
 		ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED), errmsg("DuckDB tables cannot be used as a partition")));
 	}
-
-	validate_create_table(relation);
 
 	appendStringInfo(&buffer, "CREATE SCHEMA IF NOT EXISTS %s; ", db_and_schema);
 

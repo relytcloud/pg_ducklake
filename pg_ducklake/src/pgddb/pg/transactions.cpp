@@ -10,11 +10,6 @@ extern "C" {
 
 namespace pgddb::pg {
 
-bool
-IsInTransactionBlock(bool is_top_level) {
-	return PostgresFunctionGuard(::IsInTransactionBlock, is_top_level);
-}
-
 void
 PreventInTransactionBlock(bool is_top_level, const char *statement_type) {
 	return PostgresFunctionGuard(::PreventInTransactionBlock, is_top_level, statement_type);
