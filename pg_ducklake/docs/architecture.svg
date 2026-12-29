@@ -27,7 +27,7 @@
   <text x="140" y="130" font-size="13">hooks, catalog, heap tables</text>
   <text x="140" y="152" fill="#57606a" font-size="13">no DuckDB engine</text>
   <rect x="385" y="80" width="230" height="95" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5" stroke-dasharray="5 4"/>
-  <text x="500" y="169" text-anchor="middle" fill="#57606a" font-size="12">dsm segment</text>
+  <text x="500" y="169" text-anchor="middle" fill="#57606a" font-size="12">dsm segment: control plane</text>
   <rect x="425" y="92" width="150" height="24" rx="12" fill="#ddf4ff" stroke="#1f2328" stroke-width="1.5"/>
   <text x="500" y="109" text-anchor="middle" font-size="13">request ring</text>
   <line x1="325" y1="104" x2="423" y2="104" stroke="#1f2328" stroke-width="2" marker-end="url(#arrow)"/>
@@ -44,7 +44,7 @@
   <text x="140" y="245" font-size="13">hooks, catalog, heap tables</text>
   <text x="140" y="267" fill="#57606a" font-size="13">no DuckDB engine</text>
   <rect x="385" y="195" width="230" height="95" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5" stroke-dasharray="5 4"/>
-  <text x="500" y="284" text-anchor="middle" fill="#57606a" font-size="12">dsm segment</text>
+  <text x="500" y="284" text-anchor="middle" fill="#57606a" font-size="12">dsm segment: control plane</text>
   <rect x="425" y="207" width="150" height="24" rx="12" fill="#ddf4ff" stroke="#1f2328" stroke-width="1.5"/>
   <text x="500" y="224" text-anchor="middle" font-size="13">request ring</text>
   <line x1="325" y1="219" x2="423" y2="219" stroke="#1f2328" stroke-width="2" marker-end="url(#arrow)"/>
@@ -61,7 +61,7 @@
   <text x="140" y="360" font-size="13">hooks, catalog, heap tables</text>
   <text x="140" y="382" fill="#57606a" font-size="13">no DuckDB engine</text>
   <rect x="385" y="310" width="230" height="95" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5" stroke-dasharray="5 4"/>
-  <text x="500" y="399" text-anchor="middle" fill="#57606a" font-size="12">dsm segment</text>
+  <text x="500" y="399" text-anchor="middle" fill="#57606a" font-size="12">dsm segment: control plane</text>
   <rect x="425" y="322" width="150" height="24" rx="12" fill="#ddf4ff" stroke="#1f2328" stroke-width="1.5"/>
   <text x="500" y="339" text-anchor="middle" font-size="13">request ring</text>
   <line x1="325" y1="334" x2="423" y2="334" stroke="#1f2328" stroke-width="2" marker-end="url(#arrow)"/>
@@ -71,7 +71,7 @@
   <line x1="680" y1="368" x2="577" y2="368" stroke="#1f2328" stroke-width="2" marker-end="url(#arrow)"/>
   <line x1="425" y1="368" x2="327" y2="368" stroke="#1f2328" stroke-width="2" marker-end="url(#arrow)"/>
 
-  <!-- Result page arena -->
+  <!-- Page arena -->
   <rect x="385" y="412" width="230" height="62" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
   <rect x="397" y="421" width="22" height="18" rx="3" fill="#fff8c5" stroke="#1f2328" stroke-width="1.2"/>
   <rect x="423" y="421" width="22" height="18" rx="3" fill="#fff8c5" stroke="#1f2328" stroke-width="1.2"/>
@@ -81,9 +81,9 @@
   <rect x="527" y="421" width="22" height="18" rx="3" fill="#ffffff" stroke="#1f2328" stroke-width="1.2"/>
   <rect x="553" y="421" width="22" height="18" rx="3" fill="#ffffff" stroke="#1f2328" stroke-width="1.2"/>
   <rect x="579" y="421" width="22" height="18" rx="3" fill="#ffffff" stroke="#1f2328" stroke-width="1.2"/>
-  <text x="500" y="463" text-anchor="middle" font-size="13">result page arena</text>
-  <polyline points="790,405 790,443 617,443" fill="none" stroke="#1f2328" stroke-width="2" marker-end="url(#arrow)"/>
-  <polyline points="385,443 345,443 345,390 327,390" fill="none" stroke="#1f2328" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="500" y="463" text-anchor="middle" font-size="13">page arena: data plane</text>
+  <polyline points="790,407 790,443 617,443" fill="none" stroke="#1f2328" stroke-width="2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <polyline points="383,443 345,443 345,390 327,390" fill="none" stroke="#1f2328" stroke-width="2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
 
   <!-- DuckDB worker -->
   <rect x="680" y="80" width="220" height="325" rx="16" fill="#ffffff" stroke="#1f2328" stroke-width="2"/>

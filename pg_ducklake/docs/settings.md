@@ -327,7 +327,7 @@ Validation happens in two steps. Setting the parameter fails on a malformed list
 
 ### `ducklake.worker_page_size`
 
-Size of one result page of the shared worker's arena. The worker writes each result chunk into a page and the dispatching backend reads it in place; a chunk that does not fit is split across pages, and a single row larger than a page is sent through the message queue instead. Applied when the worker starts.
+Size of one page of the shared worker's arena. Every row that crosses between a backend and the worker travels in a page: the worker writes result rows into pages and the backend reads them in place, and the backend writes the rows the worker asks for (heap table scans, DuckLake metadata, inlined rows) into pages that the worker reads in place. Rows that do not fit a page are split across pages; a single row larger than a page, and rows with nested types, are serialized through as many pages as they need. Applied when the worker starts.
 
 - **Default**: `1MB`
 - **Range**: `64kB` to `1GB`
@@ -335,21 +335,21 @@ Size of one result page of the shared worker's arena. The worker writes each res
 
 ### `ducklake.worker_arena_pages`
 
-Number of result pages in the shared worker's arena, shared by every dispatched query of the database. Together with `ducklake.worker_page_size` it bounds the memory that results in flight can take; a query whose backend consumes slowly waits for a page instead of buffering. Applied when the worker starts.
+Number of pages in the shared worker's arena, shared by every dispatched query of the database and used for rows in both directions. Together with `ducklake.worker_page_size` it bounds the memory that rows in flight between backends and the worker can take; a query whose backend consumes slowly waits for a page instead of buffering. Applied when the worker starts.
 
 - **Default**: `64`
 - **Access**: Reload (`SIGHUP`)
 
 ### `ducklake.worker_reserved_pages`
 
-Arena pages reserved for each dispatched query. A query is admitted only once that many pages are free for it, and it always makes progress on them, so a client that stops reading its result never blocks the other queries; the pages beyond `ducklake.max_worker_sessions` times this value are a shared overflow. Read each time a query is admitted.
+Arena pages reserved for each dispatched query. A query is admitted only once that many pages are free for it, and it always makes progress on them, for its result and for the rows it reads from its backend at once, so a client that stops reading its result never blocks the other queries; the pages beyond `ducklake.max_worker_sessions` times this value are a shared overflow. Rows a backend wrote are used in place only in overflow pages; from a reserved page they are copied out, so a larger overflow saves copies. Read each time a query is admitted.
 
 - **Default**: `1`
 - **Access**: Reload (`SIGHUP`)
 
 ### `ducklake.worker_scan_batch_size`
 
-Size of one batch of rows that a backend reads for the shared worker. A query in the worker reads PostgreSQL tables and the inlined rows of DuckLake tables through a cursor of its backend, one batch per round trip, so this bounds the memory such a read takes in the backend and in the worker whatever the size of the table. A row larger than a batch travels alone; a single row over 512MB cannot be read.
+Upper bound on the rows that a backend fetches and writes into one arena page for the shared worker. A query in the worker reads PostgreSQL tables and the inlined rows of DuckLake tables through a cursor of its backend, one page per round trip, so a page of `ducklake.worker_page_size` already bounds the memory such a read takes whatever the size of the table; this setting only lowers that bound, and a value above the page size has no effect. A smaller value makes a scan stop sooner after a `LIMIT` is satisfied, at the price of more round trips. A row larger than the bound travels alone, over several pages if it has to.
 
 - **Default**: `4MB`
 - **Range**: `1kB` to `128MB`
