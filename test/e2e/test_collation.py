@@ -94,3 +94,45 @@ async def test_text_join_filter_byte_ordered_column(cluster, db, collation):
         )
     finally:
         await conn.close()
+
+
+async def test_text_join_filter_collation_cte(cluster, db):
+    """The join filters of all uses of a CTE are combined with OR"""
+    conn = await connect(cluster, db)
+    try:
+        if not await conn.fetchval(
+            "SELECT EXISTS (SELECT FROM pg_collation WHERE collprovider = 'i')"
+        ):
+            pytest.skip("Postgres was built without ICU collations")
+
+        await conn.execute(
+            "CREATE COLLATION scan_order (provider = icu, locale = 'en')"
+        )
+        await conn.execute("CREATE TABLE probe_keys (k text COLLATE scan_order)")
+        await conn.execute(
+            "INSERT INTO probe_keys SELECT prefix || n "
+            "FROM (VALUES ('A'), ('Z'), ('a'), ('z')) prefixes(prefix), "
+            "generate_series(100, 299) n, generate_series(1, 10)"
+        )
+        # More keys than dynamic_or_filter_threshold (50), so that DuckDB uses
+        # bounds. They are reversed in this collation.
+        for table, start in (("build_keys1", 100), ("build_keys2", 150)):
+            await conn.execute(f"CREATE TABLE {table} (k text) USING ducklake")
+            await conn.execute(
+                f"INSERT INTO {table} SELECT DISTINCT k FROM probe_keys "
+                "WHERE left(k, 1) IN ('Z', 'a') "
+                f"AND substr(k, 2)::int BETWEEN {start} AND {start + 99}"
+            )
+        await conn.execute("ANALYZE probe_keys")
+
+        rows = await conn.fetch(
+            """
+            WITH c AS MATERIALIZED (SELECT k FROM probe_keys)
+            SELECT count(*) FROM c WHERE k IN (SELECT k FROM build_keys1)
+            UNION ALL
+            SELECT count(*) FROM c WHERE k IN (SELECT k FROM build_keys2)
+            """
+        )
+        assert [row[0] for row in rows] == [2000, 2000]
+    finally:
+        await conn.close()

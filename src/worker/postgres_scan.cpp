@@ -336,6 +336,21 @@ ExtractQueryFilters(const duckdb::Expression &expr, const char *column_name, boo
 		return "(" + FilterJoin(child_filters, " AND ") + ")";
 	}
 
+	/* DuckDB combines the join filters of all uses of a CTE with OR, so the optional filters can be in its branches. */
+	if (expr.GetExpressionType() == duckdb::ExpressionType::CONJUNCTION_OR) {
+		duckdb::vector<duckdb::string> child_filters;
+		for (auto &child : expr.Cast<duckdb::BoundConjunctionExpression>().GetChildren()) {
+			auto child_filter =
+			    ExtractQueryFilters(*child, column_name, is_byte_ordered_column, is_inside_optional_filter);
+			/* A branch that cannot be written as SQL can match any row, and so can the whole OR. */
+			if (!child_filter) {
+				return std::nullopt;
+			}
+			child_filters.emplace_back(*child_filter);
+		}
+		return "(" + FilterJoin(child_filters, " OR ") + ")";
+	}
+
 	/* Postgres can only use an index of the column for a comparison with the collation of the column. */
 	bool byte_order = is_inside_optional_filter && !is_byte_ordered_column;
 	auto filter = ExpressionToString(expr, column_name, byte_order);
