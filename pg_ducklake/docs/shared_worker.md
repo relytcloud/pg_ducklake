@@ -269,10 +269,11 @@ does not notice that its client left; a `COMMIT` it was running still
 completes.
 
 **The worker exits cleanly.** This is what `pg_terminate_backend()` on its
-pid does, `pg_cancel_backend()` as well, and an internal error of DuckDB that
-invalidates the engine (the statement that hit it gets the error first). The
-server and every session stay, and the workers of other databases are not
-affected.
+pid does, and an internal error of DuckDB that invalidates the engine (the
+statement that hit it gets the error first). The server and every session
+stay, and the workers of other databases are not affected. The worker ignores
+`pg_cancel_backend()` on its pid: a statement is cancelled through the backend
+that issued it.
 
 - Statements the worker was running fail with `duckdb worker exited while
   the query was running`, statements that waited for a free session with

@@ -595,13 +595,13 @@ async def test_backend_sigkill_restarts_the_server(site, state):
 # ---------------------------------------------------------------------------
 # B. The worker goes away
 
-CLEAN_WORKER_EXITS = ["pg_terminate_backend", "SIGTERM", "pg_cancel_backend"]
+CLEAN_WORKER_EXITS = ["pg_terminate_backend", "SIGTERM"]
 
 
 @pytest.mark.parametrize("how", CLEAN_WORKER_EXITS)
 async def test_worker_clean_exit(site, how):
-    """The worker exits with an error (terminated, or cancelled, which ends it
-    the same way): the server and every session stay. Statements the worker was
+    """The worker exits with an error: the server and every session stay.
+    Statements the worker was
     running fail, transactions it held are lost and can only roll back, their
     data files are deleted, and the next statement starts a new worker."""
     admin = await site.connect()
@@ -677,6 +677,26 @@ async def test_worker_clean_exit(site, how):
     assert await worker_pid(admin) == replacement
     await worker_idle(admin)
     assert site.data_files() == files
+
+
+async def test_cancel_of_the_worker_is_ignored(site):
+    """A cancel sent to the worker ends nothing: statements are cancelled
+    through their backends."""
+    admin = await site.connect()
+    worker = await start_worker(admin)
+    writer = await park_write(site, "kept")
+    busy = await park_busy(site, admin)
+
+    assert await admin.fetchval(f"SELECT pg_cancel_backend({worker})")
+    os.kill(worker, signal.SIGINT)
+    await still_running(busy.task)
+    assert await worker_pid(admin) == worker
+
+    assert await admin.fetchval(f"SELECT pg_cancel_backend({busy.pid})")
+    await fails(busy.task, "57014", "canceling statement due to user request")
+    await writer.conn.execute("COMMIT")
+    assert await tagged(admin, "kept") == BATCH
+    assert await worker_pid(admin) == worker
 
 
 async def test_worker_exit_fails_statements_waiting_for_admission(site):

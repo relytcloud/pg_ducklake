@@ -1670,6 +1670,8 @@ PGDLLEXPORT void
 pgducklake_duckdb_worker_main(Datum main_arg) {
 	pqsignal(SIGHUP, SignalHandlerForConfigReload);
 	pqsignal(SIGTERM, die);
+	// A cancel belongs to a statement, and those are cancelled through their backends.
+	pqsignal(SIGINT, SIG_IGN);
 	BackgroundWorkerUnblockSignals();
 
 	// Main connects to the database itself and never returns.
