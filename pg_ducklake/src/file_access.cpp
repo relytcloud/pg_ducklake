@@ -149,7 +149,11 @@ StoredDataPath(bool &known) {
 	char *data_path = nullptr;
 	Snapshot snapshot = RegisterSnapshot(GetLatestSnapshot());
 	TupleTableSlot *slot = table_slot_create(rel, NULL);
+#if PG_VERSION_NUM >= 190000
+	TableScanDesc scan = table_beginscan(rel, snapshot, 0, NULL, 0);
+#else
 	TableScanDesc scan = table_beginscan(rel, snapshot, 0, NULL);
+#endif
 	while (!data_path && table_scan_getnextslot(scan, ForwardScanDirection, slot)) {
 		bool key_null, value_null, scope_null;
 		Datum key = slot_getattr(slot, key_column, &key_null);
