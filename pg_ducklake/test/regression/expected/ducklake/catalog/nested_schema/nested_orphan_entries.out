@@ -34,7 +34,7 @@ $$);
 
 \set VERBOSITY sqlstate
 SELECT * FROM upstream_noe_b.t;
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%does not exist%' AS expected_error;
  expected_error 
@@ -48,7 +48,7 @@ UPDATE ducklake.ducklake_partition_info SET table_id = 4242 WHERE table_id = :t_
 CALL ducklake.recycle_ddb();
 \set VERBOSITY sqlstate
 SELECT k FROM upstream_noe_keep;
-ERROR:  XX000
+ERROR:  22023
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Could not find matching table for partition entry%' AS expected_error;
  expected_error 

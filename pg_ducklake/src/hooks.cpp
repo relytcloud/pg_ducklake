@@ -718,7 +718,8 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 				if (index_end != std::string::npos)
 					error.erase(index_start, index_end + 1 - index_start);
 			}
-			ereport(ERROR, (errmsg("pg_ducklake commit hook failed to commit DuckDB: %s", error.c_str())));
+			ereport(ERROR, (pgducklake::DuckDBErrorFields(e),
+			                errmsg("pg_ducklake commit hook failed to commit DuckDB: %s", error.c_str())));
 		}
 	}
 
@@ -741,7 +742,7 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 			} catch (const std::exception &e) {
 				PopActiveSnapshot();
 				ereport(ERROR,
-				        (errcode(ERRCODE_INTERNAL_ERROR), errmsg("%s", pgducklake::DuckDBErrorMessage(e).c_str())));
+				        (pgducklake::DuckDBErrorFields(e), errmsg("%s", pgducklake::DuckDBErrorMessage(e).c_str())));
 			}
 			PopActiveSnapshot();
 			if (qc)

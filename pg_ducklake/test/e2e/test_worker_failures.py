@@ -34,6 +34,8 @@ WORKER_EXITED_RUNNING = "duckdb worker exited while the query was running"
 WORKER_EXITED_WAITING = "duckdb worker exited before accepting the query"
 TRANSACTION_LOST = "the duckdb worker no longer holds this transaction"
 COMMIT_FAILED = "pg_ducklake commit hook failed to commit DuckDB"
+WORKER_EXITED = "57P01"  # retry the statement
+RETRY_TRANSACTION = "40001"
 CONNECTION_LOST = (
     asyncpg.PostgresConnectionError,
     asyncpg.InterfaceError,
@@ -632,15 +634,15 @@ async def test_worker_clean_exit(site, how):
     assert site.data_files() == files
 
     # A statement that waits for the worker fails at once.
-    await fails(busy.task, "XX000", WORKER_EXITED_RUNNING)
+    await fails(busy.task, WORKER_EXITED, WORKER_EXITED_RUNNING)
     # A backend busy with its own part of a statement finds out when it is done.
     await still_running(scan.task)
     await gate.open()
-    await fails(scan.task, "XX000", WORKER_EXITED_RUNNING)
+    await fails(scan.task, WORKER_EXITED, WORKER_EXITED_RUNNING)
     await still_running(committer.task)
     await blocker.execute("ROLLBACK")
     await fails(
-        committer.task, "XX000", f"{COMMIT_FAILED}: IO Error: {WORKER_EXITED_RUNNING}"
+        committer.task, WORKER_EXITED, f"{COMMIT_FAILED}: IO Error: {WORKER_EXITED_RUNNING}"
     )
 
     # Nothing restarts the worker but a statement that needs it.
@@ -654,11 +656,13 @@ async def test_worker_clean_exit(site, how):
     await reader.execute("COMMIT")
 
     # A block that wrote has lost its transaction in the worker.
-    await fails(writer.conn.fetchval("SELECT count(*) FROM lake"), "XX000", TRANSACTION_LOST)
+    await fails(writer.conn.fetchval("SELECT count(*) FROM lake"), RETRY_TRANSACTION, TRANSACTION_LOST)
     await fails(writer.conn.fetchval("SELECT 1"), "25P02", "current transaction is aborted")
     assert await writer.conn.execute("COMMIT") == "ROLLBACK"
     await fails(
-        leaver.conn.execute("COMMIT"), "XX000", f"{COMMIT_FAILED}: IO Error: {TRANSACTION_LOST}"
+        leaver.conn.execute("COMMIT"),
+        RETRY_TRANSACTION,
+        f"{COMMIT_FAILED}: IO Error: {TRANSACTION_LOST}",
     )
     # A COMMIT that failed leaves the block aborted, like any failed statement.
     for conn in (leaver.conn, committer.conn):
@@ -667,7 +671,7 @@ async def test_worker_clean_exit(site, how):
 
     # Rows of pages the backend still maps are read; the next page fails.
     assert len(await cursor.conn.fetch("FETCH 2 FROM c")) == 2
-    await fails(cursor.conn.fetch("FETCH ALL FROM c"), "XX000", WORKER_EXITED_RUNNING)
+    await fails(cursor.conn.fetch("FETCH ALL FROM c"), WORKER_EXITED, WORKER_EXITED_RUNNING)
     await cursor.conn.execute("ROLLBACK")
 
     for conn in (writer.conn, leaver.conn, committer.conn, cursor.conn, scan.conn, busy.conn):
@@ -719,7 +723,7 @@ async def test_worker_exit_fails_statements_waiting_for_admission(site):
     await still_running(task)
 
     await kill_worker(admin, worker, "pg_terminate_backend")
-    await fails(task, "XX000", WORKER_EXITED_WAITING)
+    await fails(task, WORKER_EXITED, WORKER_EXITED_WAITING)
     assert await waiter.fetchval("SELECT count(*) FROM lake") == ROWS
 
 
@@ -925,7 +929,7 @@ async def test_out_of_memory_fails_one_statement(site):
         for _ in range(2):
             with pytest.raises(asyncpg.PostgresError) as error:
                 await asyncio.wait_for(session.fetchval(big), WAIT)
-            assert error.value.sqlstate == "XX000"
+            assert error.value.sqlstate == "53200"
             assert "Out of Memory Error" in str(error.value) and reason in str(error.value)
 
         assert await worker_pid(admin) == worker
@@ -977,8 +981,8 @@ async def test_engine_invalidation_restarts_the_worker(site):
 
     assert await idle.conn.fetchval("SELECT count(*) FROM lake") == ROWS
     await gate.open()
-    await fails(scan.task, "XX000", WORKER_EXITED_RUNNING)
-    await fails(writer.conn.execute("COMMIT"), "XX000", TRANSACTION_LOST)
+    await fails(scan.task, WORKER_EXITED, WORKER_EXITED_RUNNING)
+    await fails(writer.conn.execute("COMMIT"), RETRY_TRANSACTION, TRANSACTION_LOST)
     await writer.conn.execute("ROLLBACK")
 
     await admin.execute(stats, 2, table_id)
@@ -1005,7 +1009,7 @@ async def test_worker_that_cannot_start(site):
         session = await site.connect()
         await fails(
             session.fetchval("SELECT count(*) FROM lake"),
-            "XX000",
+            "F0000",
             'duckdb worker failed to start: Invalid Input Error: ducklake.worker_duckdb_settings:'
             ' cannot set "threads": Must have at least 1 thread!',
         )
@@ -1050,7 +1054,7 @@ async def test_worker_terminated_while_starting(site):
     admin = await site.connect()
     blocker, starter, worker = await park_starting_worker(site, admin)
     await kill_worker(admin, worker, "pg_terminate_backend")
-    await fails(starter.task, "XX000", "failed to start; see the server log")
+    await fails(starter.task, "57P03", "failed to start; see the server log")
     await blocker.execute("ROLLBACK")
     assert await starter.conn.fetchval("SELECT count(*) FROM lake") == ROWS
 
@@ -1124,7 +1128,7 @@ async def test_waits_for_a_frozen_worker_can_be_cancelled(site):
     commit = asyncio.ensure_future(writer.conn.execute("COMMIT"))
     await waiting_for_worker(writer.pid)
     assert await admin.fetchval(f"SELECT pg_cancel_backend({writer.pid})")
-    await fails(commit, "XX000", f"{COMMIT_FAILED}:")
+    await fails(commit, "57014", f"{COMMIT_FAILED}:")
     await writer.conn.execute("ROLLBACK")
 
     terminated_pid = await pid_of(terminated)

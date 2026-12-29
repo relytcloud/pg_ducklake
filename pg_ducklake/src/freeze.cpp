@@ -82,10 +82,12 @@ DetachFrozenDB() {
 }
 
 static void
-FreezeFail(const char *step, const char *error_msg) {
+FreezeFail(const char *step, const std::exception &e) {
+	auto error_fields = pgddb::pg::GetErrorFields(e);
+	auto message = DuckDBErrorMessage(e);
 	DetachFrozenDB();
-	ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-	                errmsg("failed to freeze DuckLake at %s: %s", step, error_msg ? error_msg : "unknown error")));
+	ereport(ERROR, (pgddb::pg::AddErrorFields(error_fields),
+	                errmsg("failed to freeze DuckLake at %s: %s", step, message.c_str())));
 }
 
 } // namespace pgducklake
@@ -123,7 +125,7 @@ DECLARE_PG_FUNCTION(ducklake_freeze) {
 		pgducklake::TrustedFileAccess trusted;
 		pgducklake::QueryInWorker(batch);
 	} catch (const std::exception &e) {
-		pgducklake::FreezeFail("copy metadata", pgducklake::DuckDBErrorMessage(e).c_str());
+		pgducklake::FreezeFail("copy metadata", e);
 	}
 
 	pgducklake::DetachFrozenDB();

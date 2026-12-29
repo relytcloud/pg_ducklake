@@ -759,7 +759,7 @@ ExecuteMetadataCommitLocally(const duckdb::string &sql) {
 static void
 RequireWorkerSpiAccess() {
 	if (!(pgddb::OnWorkerMainThread() && IsTransactionState())) {
-		throw duckdb::IOException("DuckLake metadata query issued outside a worker session");
+		pgddb::pg::ThrowProtocolError("DuckLake metadata query issued outside a worker session");
 	}
 }
 
@@ -886,7 +886,7 @@ duckdb::unique_ptr<duckdb::QueryResult>
 PgDuckLakeMetadataManager::QueryInlinedData(duckdb::DuckLakeSnapshot snapshot, duckdb::string query) {
 	auto context = WorkerSessionContext();
 	if (!context) {
-		throw duckdb::IOException("DuckLake inlined data read outside a worker session");
+		pgddb::pg::ThrowProtocolError("DuckLake inlined data read outside a worker session");
 	}
 	return QueryInlinedDataInWorker(*context, snapshot, query);
 }

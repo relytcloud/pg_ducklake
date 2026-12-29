@@ -9,7 +9,7 @@ UPDATE ducklake.ducklake_table SET schema_id = 999999 WHERE table_id = :tid;
 CALL ducklake.recycle_ddb();
 \set VERBOSITY sqlstate
 SELECT * FROM upstream_load_inconsistent;
-ERROR:  XX000
+ERROR:  22023
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%table with id ' || :tid || ' references schema id 999999 that does not exist%' AS missing_schema_error;
  missing_schema_error 

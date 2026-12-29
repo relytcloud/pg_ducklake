@@ -292,7 +292,7 @@ that issued it.
 - Nothing restarts the worker but the next statement that needs it, which
   takes some tens of milliseconds longer.
 
-All these errors have SQLSTATE `XX000`.
+[Error codes](#error-codes) lists the SQLSTATE of each of these errors.
 
 **The worker cannot start.** Each statement that needs it makes one attempt
 and fails with the reason (`duckdb worker failed to start: ...`); nothing
@@ -330,6 +330,40 @@ below what the system grants the process.
 **A worker that makes no progress.** A backend never waits for the worker
 uninterruptibly: `statement_timeout`, a cancel and `pg_terminate_backend()`
 end every wait.
+
+## Error codes
+
+An error keeps the SQLSTATE PostgreSQL raised it with. Errors of the worker
+and of DuckDB have these, chosen by what a client should do; `XX000` is left
+for internal errors.
+
+| Condition | SQLSTATE | What to do |
+| :-- | :-- | :-- |
+| The worker exited while the statement ran or waited for it | `57P01` | Retry the statement; in a transaction block that wrote DuckLake tables, the transaction |
+| The worker did not start in time, or exited while starting | `57P03` | Retry the statement |
+| `the duckdb worker no longer holds this transaction` | `40001` | Roll back and retry the transaction |
+| A DuckLake commit conflict, and any other DuckDB `TransactionContext Error` | `40001` | Roll back and retry the transaction |
+| Query cancel, `statement_timeout`, also during `COMMIT` | `57014` | |
+| DuckDB `Out of Memory Error`: over the memory limit, or over the limit of the spill directory | `53200` | Retry later, or raise the limit |
+| No free background worker slot (`max_worker_processes`), more than 16 databases with a worker | `53400` | Raise the limit |
+| The worker cannot start because DuckDB refuses an entry of `ducklake.worker_duckdb_settings` | `F0000` | Correct the setting |
+| The library is not in `shared_preload_libraries` | `55000` | |
+| A file outside the DuckLake data directories without the file roles | `42501` | |
+| A statement the worker cannot run (see [above](#statements-the-worker-cannot-run)), an engine-wide `SET` from a backend, DuckDB `Not implemented Error` | `0A000` | |
+| DuckDB `Parser Error` | `42601` | |
+| DuckDB `Catalog Error`: a missing or existing table or view, schema, function, other object | `42P01`, `3F000`, `42883`, `42704`; `42P07`, `42P06`, `42723`, `42710` | |
+| DuckDB `Binder Error`: unknown column, no matching function, any other | `42703`, `42883`, `42000` | |
+| Any other DuckDB `Catalog Error` | `42000` | |
+| DuckDB `Conversion Error`, `Out of Range Error`, division by zero, `Invalid Input Error` | `22000`, `22003`, `22012`, `22023` | |
+| DuckDB `Constraint Error`, `Dependency Error` | `23000`, `2BP01` | |
+| DuckDB `Mismatch Type Error`, `Invalid type Error`, a parameter whose type cannot be resolved | `42804`, `42804`, `42P18` | |
+| DuckDB `IO Error`, `HTTP Error` | `58030` | |
+| DuckDB `INTERNAL Error`, `FATAL Error`, a violated protocol between backend and worker, every other DuckDB error | `XX000` | Report it |
+
+The code follows the type of the DuckDB error, never its text. DuckDB does not
+tell a `NOT NULL` violation from a unique one, nor an invalid text
+representation from an overflow in a cast, so those share the code of their
+class.
 
 ## Limitations
 

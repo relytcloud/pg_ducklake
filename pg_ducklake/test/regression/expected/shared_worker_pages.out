@@ -320,6 +320,7 @@ BEGIN
 END $$;
 FETCH 5000 FROM swp_c;
 ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) IO Error: duckdb worker exited while the query was running
+HINT:  Retry the statement: the next one that needs the worker starts a new one.
 ROLLBACK;
 SELECT count(*), sum(h.id) FROM swp_heap h, swp_lake l WHERE l.id = 1;
  count |    sum    

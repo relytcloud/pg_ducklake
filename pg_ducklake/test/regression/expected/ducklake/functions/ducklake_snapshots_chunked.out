@@ -70,7 +70,7 @@ FROM ducklake.snapshots() r WHERE r['snapshot_id']::bigint > :base;
 
 \set VERBOSITY sqlstate
 SELECT r['changes'] FROM ducklake.snapshots() r WHERE r['snapshot_id']::bigint = :base + 4097;
-ERROR:  XX000
+ERROR:  22023
 \set VERBOSITY default
 ROLLBACK;
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;

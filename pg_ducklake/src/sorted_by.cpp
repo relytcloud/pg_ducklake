@@ -440,8 +440,7 @@ ApplyCreateSortedIndex(const std::string &query) {
 		QueryInWorker(query);
 	} catch (const std::exception &e) {
 		PopActiveSnapshot();
-		ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-		                errmsg("failed to set sort order: %s", DuckDBErrorMessage(e).c_str())));
+		ereport(ERROR, (DuckDBErrorFields(e), errmsg("failed to set sort order: %s", DuckDBErrorMessage(e).c_str())));
 	}
 	PopActiveSnapshot();
 }
@@ -556,8 +555,8 @@ HandleDropSortedIndex(const std::vector<SortedIndexDrop> &drops) {
 			QueryInWorker(query);
 		} catch (const std::exception &e) {
 			PopActiveSnapshot();
-			ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-			                errmsg("failed to reset sort order: %s", DuckDBErrorMessage(e).c_str())));
+			ereport(ERROR,
+			        (DuckDBErrorFields(e), errmsg("failed to reset sort order: %s", DuckDBErrorMessage(e).c_str())));
 		}
 	}
 	PopActiveSnapshot();

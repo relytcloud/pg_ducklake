@@ -41,7 +41,7 @@ SELECT ducklake.raw_query($$
 SELECT ducklake.raw_query($$
   CALL ducklake_add_data_files('pgducklake', 'upstream_add_variant',
     '/tmp/pg_ducklake_testdata/upstream_add_variant/variant_shape.parquet', schema => 'public', allow_missing => true) $$);
-ERROR:  XX000
+ERROR:  22023
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Expected VARIANT, found type STRUCT%' AS struct_as_variant_rejected;
  struct_as_variant_rejected 
 ----------------------------
@@ -94,7 +94,7 @@ CREATE TABLE upstream_add_variant_not_null (v ducklake.variant NOT NULL) USING d
 SELECT ducklake.raw_query($$
   CALL ducklake_add_data_files('pgducklake', 'upstream_add_variant_not_null',
     '/tmp/pg_ducklake_testdata/upstream_add_variant/variant_null.parquet', schema => 'public') $$);
-ERROR:  XX000
+ERROR:  23000
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%NOT NULL constraint failed%' AS null_variant_rejected;
  null_variant_rejected 
 -----------------------

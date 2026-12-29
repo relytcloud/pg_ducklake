@@ -627,3 +627,4 @@ test: shared_worker_postgres_stream
 test: shared_worker_pages
 test: shared_worker_lending
 test: shared_worker_rings
+test: error_codes

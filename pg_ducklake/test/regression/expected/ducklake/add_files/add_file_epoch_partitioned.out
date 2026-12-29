@@ -99,7 +99,7 @@ SELECT ducklake.raw_query($$
 SELECT ducklake.raw_query($$
   CALL ducklake_add_data_files('pgducklake', 'upstream_add_file_epoch',
     '/tmp/pg_ducklake_testdata/upstream_add_file_epoch/subset/epoch_month=649/subset.parquet', schema => 'public') $$);
-ERROR:  XX000
+ERROR:  22023
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%contains an invalid partition value for the table configuration%' AS rejected;
  rejected 
 ----------

@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 
+#include "pgddb/pg/error_data.hpp"
 #include "pgddb/pg/transactions.hpp"
 #include "pgddb/utility/signal_guard.hpp"
 #include "pgddb/worker/duckdb_worker.hpp"
@@ -66,7 +67,8 @@ ducklake_attach_catalog(bool migrate) {
 	try {
 		pgducklake::ReattachWorkerCatalog(options);
 	} catch (const std::exception &e) {
-		elog(ERROR, "Failed to attach DuckLake catalog: %s", pgducklake::DuckDBErrorMessage(e).c_str());
+		ereport(ERROR, (pgducklake::DuckDBErrorFields(e),
+		                errmsg("Failed to attach DuckLake catalog: %s", pgducklake::DuckDBErrorMessage(e).c_str())));
 	}
 }
 
@@ -125,10 +127,10 @@ DuckDBManager::AttachDuckLake() {
 	};
 	set_threads(1);
 	try {
-		DuckDBQueryOrThrow(*connection->context, "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG
-		                                         ":' AS " PGDUCKLAKE_DUCKDB_CATALOG
-		                                         " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED
-		                                         ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG ")");
+		DuckDBQueryOrThrow(*connection->context,
+		                   "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " PGDUCKLAKE_DUCKDB_CATALOG
+		                   " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED
+		                   ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG ")");
 	} catch (...) {
 		set_threads(config.options.maximum_threads);
 		throw;
@@ -351,6 +353,11 @@ DuckDBErrorMessage(const std::exception &e) {
 	return what ? what : "unknown error";
 }
 
+int
+DuckDBErrorFields(const std::exception &e) {
+	return pgddb::pg::AddErrorFields(pgddb::pg::GetErrorFields(e));
+}
+
 } // namespace pgducklake
 
 /*
@@ -379,7 +386,7 @@ ducklake_duckdb_raw_query(PG_FUNCTION_ARGS) {
 	try {
 		pgducklake::QueryInWorker(query, true);
 	} catch (const std::exception &e) {
-		ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR), errmsg("%s", pgducklake::DuckDBErrorMessage(e).c_str())));
+		ereport(ERROR, (pgducklake::DuckDBErrorFields(e), errmsg("%s", pgducklake::DuckDBErrorMessage(e).c_str())));
 	}
 	PG_RETURN_VOID();
 }

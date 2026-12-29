@@ -18,7 +18,7 @@ SELECT ducklake.raw_query($$ ALTER TABLE pgducklake.public.upstream_sort_nextval
 
 \set VERBOSITY sqlstate
 INSERT INTO upstream_sort_nextval SELECT 2;
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%The sort keys of table upstream_sort_nextval use database%' AS rejected;
  rejected 
@@ -41,7 +41,7 @@ SELECT ducklake.raw_query($$ ALTER TABLE pgducklake.public.upstream_sort_nextval
 
 \set VERBOSITY sqlstate
 INSERT INTO upstream_sort_nextval SELECT 2;
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%The sort keys of table upstream_sort_nextval use database%' AS rejected;
  rejected 
@@ -57,7 +57,7 @@ SELECT ducklake.raw_query($$ ALTER TABLE pgducklake.public.upstream_sort_nextval
 
 \set VERBOSITY sqlstate
 INSERT INTO upstream_sort_nextval SELECT 2;
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%The sort keys of table upstream_sort_nextval use database%' AS rejected;
  rejected 
@@ -76,7 +76,7 @@ SELECT ducklake.raw_query($$ ALTER TABLE pgducklake.public.upstream_sort_nextval
 
 \set VERBOSITY sqlstate
 EXECUTE upstream_sort_nextval_ins(2);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%The sort keys of table upstream_sort_nextval use database%' AS rejected;
  rejected 

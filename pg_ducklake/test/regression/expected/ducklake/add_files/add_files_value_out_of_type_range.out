@@ -23,7 +23,7 @@ CREATE TABLE upstream_add_out_of_range (x numeric(4, 2)) USING ducklake;
 SELECT ducklake.raw_query($$
   CALL ducklake_add_data_files('pgducklake', 'upstream_add_out_of_range',
     '/tmp/pg_ducklake_testdata/upstream_add_out_of_range/decimal_large.parquet', schema => 'public') $$);
-ERROR:  XX000
+ERROR:  22023
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%The value 999.9 of type DECIMAL(4,1) in the file does not fit type DECIMAL(4,2)%'
     AS large_value_rejected;
  large_value_rejected 

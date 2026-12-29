@@ -18,7 +18,7 @@ FROM ducklake.query($$SELECT * FROM ducklake_delete_orphaned_files('pgducklake',
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_cleanup_old_files('pgducklake', cleanup_all => true, older_than => now())$$);
-ERROR:  XX000
+ERROR:  22023
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                                             error                                                                             
@@ -28,7 +28,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_delete_orphaned_files('pgducklake', cleanup_all => true, older_than => now())$$);
-ERROR:  XX000
+ERROR:  22023
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                                               error                                                                               

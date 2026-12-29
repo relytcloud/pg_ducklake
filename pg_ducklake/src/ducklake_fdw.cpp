@@ -220,7 +220,8 @@ AttachDucklakeDatabase(ForeignServer *server) {
 		}
 		pgducklake::QueryInWorker(query);
 	} catch (const std::exception &e) {
-		elog(ERROR, "ducklake_fdw: ATTACH failed: %s", pgducklake::DuckDBErrorMessage(e).c_str());
+		ereport(ERROR, (pgducklake::DuckDBErrorFields(e),
+		                errmsg("ducklake_fdw: ATTACH failed: %s", pgducklake::DuckDBErrorMessage(e).c_str())));
 	}
 }
 
@@ -333,6 +334,7 @@ DescribeRemoteTable(const duckdb::string &db_alias, const char *schema_name, con
 	                               duckdb::KeywordHelper::WriteOptionallyQuoted(schema_name).c_str(),
 	                               duckdb::KeywordHelper::WriteOptionallyQuoted(table_name).c_str());
 	duckdb::string error;
+	pgddb::pg::ErrorFields error_fields = {0, nullptr, nullptr};
 	try {
 		auto result = pgducklake::QueryInWorker(select_query);
 		for (auto &name : result->GetNames()) {
@@ -342,8 +344,10 @@ DescribeRemoteTable(const duckdb::string &db_alias, const char *schema_name, con
 		return;
 	} catch (const std::exception &e) {
 		error = pgducklake::DuckDBErrorMessage(e);
+		error_fields = pgddb::pg::GetErrorFields(e);
 	}
-	elog(ERROR, "ducklake_fdw: cannot read table \"%s\".\"%s\": %s", schema_name, table_name, error.c_str());
+	ereport(ERROR, (pgddb::pg::AddErrorFields(error_fields), errmsg("ducklake_fdw: cannot read table \"%s\".\"%s\": %s",
+	                                                                schema_name, table_name, error.c_str())));
 }
 
 /* Reuses the runtime alias with IF NOT EXISTS to avoid file-handle conflicts
@@ -394,6 +398,7 @@ DucklakeImportForeignSchema(ImportForeignSchemaStmt *stmt, Oid serverOid) {
 
 	duckdb::vector<duckdb::string> all_tables;
 	duckdb::string error;
+	pgddb::pg::ErrorFields error_fields = {0, nullptr, nullptr};
 	bool listed = false;
 	try {
 		auto list_result = pgducklake::QueryInWorker(list_query);
@@ -403,9 +408,12 @@ DucklakeImportForeignSchema(ImportForeignSchemaStmt *stmt, Oid serverOid) {
 		listed = true;
 	} catch (const std::exception &e) {
 		error = pgducklake::DuckDBErrorMessage(e);
+		error_fields = pgddb::pg::GetErrorFields(e);
 	}
 	if (!listed)
-		elog(ERROR, "ducklake_fdw: cannot list tables in schema \"%s\": %s", stmt->remote_schema, error.c_str());
+		ereport(ERROR,
+		        (pgddb::pg::AddErrorFields(error_fields),
+		         errmsg("ducklake_fdw: cannot list tables in schema \"%s\": %s", stmt->remote_schema, error.c_str())));
 
 	List *commands = NIL;
 	for (auto &tname : all_tables) {

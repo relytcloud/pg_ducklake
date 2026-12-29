@@ -29,7 +29,7 @@ SELECT ducklake.raw_query($$ COPY (SELECT 42 AS x) TO (getvariable('upstream_del
 
 \set VERBOSITY sqlstate
 SELECT sum(i) FROM upstream_delete_file_corrupt;
-ERROR:  XX000
+ERROR:  22023
 \set VERBOSITY default
 SELECT regexp_replace(:'LAST_ERROR_MESSAGE', 'delete file \S+', 'delete file <path>') AS error;
                                                                               error                                                                              

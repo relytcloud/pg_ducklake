@@ -172,7 +172,7 @@ public:
 			}
 			auto session = session_.lock();
 			if (!session) {
-				throw duckdb::IOException("the duckdb worker session of a backend cursor is gone");
+				pgddb::pg::ThrowProtocolError("the duckdb worker session of a backend cursor is gone");
 			}
 			Request(*session, FetchRequest(), false);
 		}
@@ -204,7 +204,7 @@ private:
 			auto reply = pgddb::WorkerSessionRequest(session, request, lend_, &pages);
 			lend_ = duckdb::MinValue<uint32_t>(lend_ * 2, pgddb::MAX_LENT_PAGES);
 			if (reply.empty()) {
-				throw duckdb::IOException("malformed duckdb worker cursor reply");
+				pgddb::pg::ThrowProtocolError("malformed duckdb worker cursor reply");
 			}
 			if (reply[0] == ROWS_REPLY_ERROR) {
 				Fail(pgddb::DecodeErrorFrame(reply.data() + 1, reply.size() - 1));
@@ -212,7 +212,7 @@ private:
 			}
 			size_t header = 1 + sizeof(id_) + (opens ? 1 : 0);
 			if (reply.size() < header) {
-				throw duckdb::IOException("malformed duckdb worker cursor reply");
+				pgddb::pg::ThrowProtocolError("malformed duckdb worker cursor reply");
 			}
 			memcpy(&id_, reply.data() + 1, sizeof(id_));
 			if (opens) {
@@ -248,7 +248,7 @@ private:
 				return;
 			}
 			if (id_ == 0) {
-				throw duckdb::IOException("the backend closed a cursor in the middle of a row");
+				pgddb::pg::ThrowProtocolError("the backend closed a cursor in the middle of a row");
 			}
 			request = FetchRequest();
 		}
@@ -289,7 +289,7 @@ struct BackendQuery {
 		}
 		auto context = session.lock();
 		if (!context) {
-			throw duckdb::IOException("the duckdb worker session of a backend query is gone");
+			pgddb::pg::ThrowProtocolError("the duckdb worker session of a backend query is gone");
 		}
 		return duckdb::make_shared_ptr<BackendCursor>(*context, kind, sql);
 	}
@@ -409,7 +409,7 @@ BackendTableBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput 
 	auto reply = pgddb::WorkerSessionRequest(context, WORKER_REQUEST_DESCRIBE + RelationRequest(schema, table));
 	uint64_t cardinality;
 	if (reply.size() < sizeof(cardinality)) {
-		throw duckdb::IOException("malformed duckdb worker describe reply");
+		pgddb::pg::ThrowProtocolError("malformed duckdb worker describe reply");
 	}
 	memcpy(&cardinality, reply.data(), sizeof(cardinality));
 	auto frame = reply.data() + sizeof(cardinality);
@@ -531,7 +531,9 @@ struct RequestedRelation {
 		rest = request.substr(table_end + 1);
 		Oid relid = pgddb::GetRelidFromSchemaAndTable(schema.c_str(), table.c_str());
 		if (!pgddb::IsValidOid(relid)) {
-			throw duckdb::CatalogException("relation \"%s.%s\" does not exist", schema, table);
+			pgddb::pg::ThrowWithSqlState(
+			    duckdb::ExceptionType::CATALOG, "42P01",
+			    duckdb::StringUtil::Format("relation \"%s.%s\" does not exist", schema, table));
 		}
 		rel = pgddb::PostgresTable::OpenRelation(relid);
 	}
@@ -581,7 +583,7 @@ IndexSupportsOrder(const std::string &request) {
 		for (auto &key : duckdb::StringUtil::Split(keys, ';')) {
 			auto fields = duckdb::StringUtil::Split(key, ' ');
 			if (fields.size() != 3) {
-				throw duckdb::IOException("malformed duckdb worker index order request");
+				pgddb::pg::ThrowProtocolError("malformed duckdb worker index order request");
 			}
 			pgddb::PostgresOrderBySpec spec;
 			spec.order_type = (duckdb::OrderType)std::stoi(fields[1]);
@@ -761,7 +763,7 @@ ParseBackendTag(const std::string &tag) {
 	auto pid_end = tag.find(':', catalog_end + 1);
 	auto generation_end = tag.find(':', pid_end + 1);
 	if (catalog_end == std::string::npos || pid_end == std::string::npos || generation_end == std::string::npos) {
-		throw duckdb::IOException("malformed duckdb worker backend tag");
+		pgddb::pg::ThrowProtocolError("malformed duckdb worker backend tag");
 	}
 	return {tag.substr(0, catalog_end), std::stoi(tag.substr(catalog_end + 1, pid_end - catalog_end - 1)),
 	        tag.substr(pid_end + 1, generation_end - pid_end - 1), tag.substr(generation_end + 1)};
@@ -1051,8 +1053,10 @@ ApplyWorkerDuckdbSettings(duckdb::Connection &con) {
 			}
 		}
 	} catch (std::exception &ex) {
-		throw duckdb::InvalidInputException("ducklake.worker_duckdb_settings: cannot set \"%s\": %s", name,
-		                                    duckdb::ErrorData(ex).RawMessage());
+		pgddb::pg::ThrowWithSqlState(
+		    duckdb::ExceptionType::INVALID_INPUT, "F0000",
+		    duckdb::StringUtil::Format("ducklake.worker_duckdb_settings: cannot set \"%s\": %s", name,
+		                               duckdb::ErrorData(ex).RawMessage()));
 	}
 }
 
@@ -1338,7 +1342,7 @@ std::string
 DuckLakeWorker::ServeRequest(uint64_t dispatch, const std::string &request, const std::vector<char *> &pages,
                              size_t page_size, uint32_t &pages_used) {
 	if (request.empty()) {
-		throw duckdb::IOException("empty duckdb worker request");
+		pgddb::pg::ThrowProtocolError("empty duckdb worker request");
 	}
 	CloseDroppedCursors();
 	duckdb::string sql = request.substr(1);
@@ -1354,7 +1358,7 @@ DuckLakeWorker::ServeRequest(uint64_t dispatch, const std::string &request, cons
 	rows.page_size = page_size;
 	auto require_page = [&] {
 		if (pages.empty()) {
-			throw duckdb::IOException("duckdb worker request for rows without a page");
+			pgddb::pg::ThrowProtocolError("duckdb worker request for rows without a page");
 		}
 	};
 	// An error reply tells the worker to ignore what the pages hold.
@@ -1381,7 +1385,7 @@ DuckLakeWorker::ServeRequest(uint64_t dispatch, const std::string &request, cons
 	case WORKER_REQUEST_FETCH: {
 		require_page();
 		if (sql.size() != sizeof(rows.cursor)) {
-			throw duckdb::IOException("malformed duckdb worker fetch request");
+			pgddb::pg::ThrowProtocolError("malformed duckdb worker fetch request");
 		}
 		memcpy(&rows.cursor, sql.data(), sizeof(rows.cursor));
 		FetchRowsLocally(rows, dispatch);
@@ -1404,7 +1408,8 @@ DuckLakeWorker::ServeRequest(uint64_t dispatch, const std::string &request, cons
 		break;
 	}
 	default:
-		throw duckdb::IOException("unknown duckdb worker request kind %d", (int)request[0]);
+		pgddb::pg::ThrowProtocolError(
+		    duckdb::StringUtil::Format("unknown duckdb worker request kind %d", (int)request[0]));
 	}
 	if (TransactionIdIsValid(GetTopTransactionIdIfAny())) {
 		dispatched_after_write = true;

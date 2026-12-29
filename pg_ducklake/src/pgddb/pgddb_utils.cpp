@@ -26,7 +26,7 @@ ThrowQueryInterrupt(const char *name) {
 		__PostgresFunctionGuard__<decltype(&ProcessInterrupts), &ProcessInterrupts>(name);
 	}
 	// Postgres did not raise an error after all, but the query is stopped already.
-	throw duckdb::Exception(duckdb::ExceptionType::EXECUTOR, "Query cancelled");
+	pg::ThrowWithSqlState(duckdb::ExceptionType::EXECUTOR, "57014", "Query cancelled");
 }
 
 // Stops a statement that DuckDB still executes or that failed, and destroys its result.

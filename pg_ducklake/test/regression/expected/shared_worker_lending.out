@@ -305,6 +305,7 @@ BEGIN
 END $$;
 MOVE 60000 FROM swl_c;
 ERROR:  (PGDuckDB/Duckdb_ExecCustomScan_Cpp) IO Error: duckdb worker exited while the query was running
+HINT:  Retry the statement: the next one that needs the worker starts a new one.
 ROLLBACK;
 SELECT count(*), sum(h.id) FROM swl_heap h, swl_lake l WHERE l.id = 1;
  count |    sum     

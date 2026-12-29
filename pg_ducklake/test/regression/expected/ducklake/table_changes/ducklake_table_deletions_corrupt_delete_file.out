@@ -25,7 +25,7 @@ SELECT ducklake.raw_query(format($$ COPY (SELECT 'f' AS file_path, 100::BIGINT A
 \set VERBOSITY sqlstate
 SELECT r['rowid'] AS rowid, r['i'] AS i
 FROM ducklake.table_deletions('upstream_corrupt_del_t'::regclass, :delete_snapshot, :delete_snapshot) AS r;
-ERROR:  XX000
+ERROR:  22023
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%is out of range for data file%' AS out_of_range_error;
  out_of_range_error 
@@ -65,7 +65,7 @@ SELECT ducklake.raw_query(format($$
 \set VERBOSITY sqlstate
 SELECT count(*), min(r['i']::integer)
 FROM ducklake.table_deletions('upstream_corrupt_del_t2'::regclass, :file_delete, :file_delete) AS r;
-ERROR:  XX000
+ERROR:  22023
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%is out of range for data file%' AS out_of_range_error;
  out_of_range_error 

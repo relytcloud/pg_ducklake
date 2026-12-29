@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "pgddb/pg/error_data.hpp"
 #include "pgddb/pg/interrupts.hpp"
 #include "pgddb/pgddb_types.hpp"
 #include "pgddb/pgddb_utils.hpp"
@@ -135,6 +136,7 @@ struct WorkerEntry {
 	uint32 mailbox_count;
 	MailboxEntry mailbox[MAILBOX_CAP];
 	char start_error[512]; // why the worker claimed for this entry could not start
+	char start_sqlstate[6];
 };
 
 struct WorkerShmem {
@@ -424,6 +426,19 @@ BackendSession::Release() {
 	}
 }
 
+[[noreturn]] static void
+ThrowWorkerExited(bool running) {
+	pg::ThrowWithSqlState(duckdb::ExceptionType::IO, "57P01",
+	                      running ? "duckdb worker exited while the query was running"
+	                              : "duckdb worker exited before accepting the query",
+	                      "Retry the statement: the next one that needs the worker starts a new one.");
+}
+
+[[noreturn]] static void
+ThrowWorkerNotStarted(const std::string &message) {
+	pg::ThrowWithSqlState(duckdb::ExceptionType::IO, "57P03", message, "Retry the statement.");
+}
+
 // Finds the database's worker or spawns one; waits until it is running.
 void
 BackendSession::EnsureWorker() {
@@ -449,7 +464,8 @@ BackendSession::EnsureWorker() {
 				continue;
 			}
 			if (waited_ms > SPAWN_TIMEOUT_MS) {
-				throw duckdb::IOException("duckdb worker for database %u did not start", dboid_);
+				ThrowWorkerNotStarted(
+				    duckdb::StringUtil::Format("duckdb worker for database %u did not start", dboid_));
 			}
 			CheckInterrupts();
 			WaitLatch(MyLatch, WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH, 10, PG_WAIT_EXTENSION);
@@ -465,7 +481,9 @@ BackendSession::EnsureWorker() {
 		}
 		if (!entry) {
 			SpinLockRelease(&g_shmem->lock);
-			throw duckdb::IOException("too many databases with a duckdb worker (maximum %d)", MAX_WORKERS);
+			pg::ThrowWithSqlState(
+			    duckdb::ExceptionType::IO, "53400",
+			    duckdb::StringUtil::Format("too many databases with a duckdb worker (maximum %d)", MAX_WORKERS));
 		}
 		MemSet(entry, 0, sizeof(WorkerEntry));
 		entry->dboid = dboid_;
@@ -496,7 +514,8 @@ BackendSession::EnsureWorker() {
 				entry->state = WORKER_EMPTY;
 			}
 			SpinLockRelease(&g_shmem->lock);
-			throw duckdb::IOException("could not register the duckdb worker; consider raising max_worker_processes");
+			pg::ThrowWithSqlState(duckdb::ExceptionType::IO, "53400",
+			                      "could not register the duckdb worker; consider raising max_worker_processes");
 		}
 
 		for (int spawn_ms = 0;; spawn_ms += 10) {
@@ -513,8 +532,10 @@ BackendSession::EnsureWorker() {
 				entry->state = WORKER_EMPTY;
 			}
 			char start_error[sizeof(entry->start_error)] = "";
+			char start_sqlstate[sizeof(entry->start_sqlstate)] = "";
 			if (stopped && !running && entry->claim == claim) {
 				strlcpy(start_error, entry->start_error, sizeof(start_error));
+				strlcpy(start_sqlstate, entry->start_sqlstate, sizeof(start_sqlstate));
 			}
 			SpinLockRelease(&g_shmem->lock);
 			if (running) {
@@ -522,9 +543,11 @@ BackendSession::EnsureWorker() {
 			}
 			if (stopped) {
 				if (start_error[0]) {
-					throw duckdb::IOException("duckdb worker failed to start: %s", start_error);
+					pg::ThrowWithSqlState(duckdb::ExceptionType::IO, start_sqlstate,
+					                      duckdb::StringUtil::Format("duckdb worker failed to start: %s", start_error));
 				}
-				throw duckdb::IOException("duckdb worker for database %u failed to start; see the server log", dboid_);
+				ThrowWorkerNotStarted(duckdb::StringUtil::Format(
+				    "duckdb worker for database %u failed to start; see the server log", dboid_));
 			}
 			if (spawn_ms > SPAWN_TIMEOUT_MS) {
 				TerminateBackgroundWorker(handle);
@@ -533,7 +556,8 @@ BackendSession::EnsureWorker() {
 					entry->state = WORKER_EMPTY;
 				}
 				SpinLockRelease(&g_shmem->lock);
-				throw duckdb::IOException("duckdb worker for database %u did not start", dboid_);
+				ThrowWorkerNotStarted(
+				    duckdb::StringUtil::Format("duckdb worker for database %u did not start", dboid_));
 			}
 			CheckInterrupts();
 			WaitLatch(MyLatch, WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH, 10, PG_WAIT_EXTENSION);
@@ -560,7 +584,7 @@ BackendSession::Post() {
 		}
 		SpinLockRelease(&g_shmem->lock);
 		if (gone) {
-			throw duckdb::IOException("duckdb worker exited before accepting the query");
+			ThrowWorkerExited(false);
 		}
 		if (latch) {
 			SetLatch(latch);
@@ -596,7 +620,7 @@ BackendSession::Send(const std::string &frame) {
 			return;
 		}
 		if (res == SHM_MQ_DETACHED) {
-			throw duckdb::IOException("duckdb worker exited while the query was running");
+			ThrowWorkerExited(true);
 		}
 		WaitForWorker();
 	}
@@ -611,8 +635,7 @@ BackendSession::WaitForWorker() {
 	bool gone = !entry || entry->state != WORKER_RUNNING || entry->generation != worker_gen_;
 	SpinLockRelease(&g_shmem->lock);
 	if (gone) {
-		throw duckdb::IOException(WorkerAttached() ? "duckdb worker exited while the query was running"
-		                                           : "duckdb worker exited before accepting the query");
+		ThrowWorkerExited(WorkerAttached());
 	}
 	WaitLatch(MyLatch, WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH, 1000, PG_WAIT_EXTENSION);
 	ResetLatch(MyLatch);
@@ -642,11 +665,11 @@ BackendSession::Open(QueryFrame &frame) {
 
 	arena_seg_ = AttachArena(arena_handle_);
 	if (!arena_seg_) {
-		throw duckdb::IOException("duckdb worker exited before accepting the query");
+		ThrowWorkerExited(false);
 	}
 	auto *arena = (ArenaHeader *)dsm_segment_address(arena_seg_);
 	if (ARENA_PAGES_OFFSET + (Size)arena->page_size * arena->page_count > dsm_segment_map_length(arena_seg_)) {
-		throw duckdb::IOException("duckdb worker arena header does not match its segment");
+		pg::ThrowProtocolError("duckdb worker arena header does not match its segment");
 	}
 	arena_page_size_ = arena->page_size;
 	arena_page_count_ = arena->page_count;
@@ -690,7 +713,7 @@ BackendSession::FreePage(uint32 page) {
 char *
 BackendSession::PageAddress(uint32 page) {
 	if (page >= arena_page_count_) {
-		throw duckdb::IOException("duckdb worker referenced an invalid arena page");
+		pg::ThrowProtocolError("duckdb worker referenced an invalid arena page");
 	}
 	return arena_base_ + (size_t)page * arena_page_size_;
 }
@@ -701,7 +724,7 @@ BackendSession::ReceiveOne(bool &received) {
 	void *data;
 	received = false;
 	if (released_) {
-		throw duckdb::IOException("duckdb worker session was closed with its transaction");
+		pg::ThrowProtocolError("duckdb worker session was closed with its transaction");
 	}
 	shm_mq_result res = shm_mq_receive(resp_, &len, &data, true);
 	if (res == SHM_MQ_WOULD_BLOCK) {
@@ -709,7 +732,7 @@ BackendSession::ReceiveOne(bool &received) {
 		return nullptr;
 	}
 	if (res == SHM_MQ_DETACHED) {
-		throw duckdb::IOException("duckdb worker exited while the query was running");
+		ThrowWorkerExited(true);
 	}
 	received = true;
 	auto *bytes = (const char *)data;
@@ -760,7 +783,7 @@ BackendSession::ReceiveOne(bool &received) {
 		return nullptr;
 	}
 	default:
-		throw duckdb::IOException("unexpected frame from the duckdb worker");
+		pg::ThrowProtocolError("unexpected frame from the duckdb worker");
 	}
 }
 
@@ -770,7 +793,7 @@ BackendSession::Schema() {
 		bool received;
 		auto chunk = ReceiveOne(received);
 		if (chunk) {
-			throw duckdb::IOException("duckdb worker sent a chunk before the schema");
+			pg::ThrowProtocolError("duckdb worker sent a chunk before the schema");
 		}
 	}
 	return schema_;
@@ -984,7 +1007,8 @@ AcquireConnection(WorkerSession &s) {
 		return;
 	}
 	if (!frame.begins_transaction) {
-		throw duckdb::IOException("the duckdb worker no longer holds this transaction");
+		pg::ThrowWithSqlState(duckdb::ExceptionType::IO, "40001", "the duckdb worker no longer holds this transaction",
+		                      "Roll back and retry the transaction.");
 	}
 	s.con->BeginTransaction();
 	g_transactions[s.backend_pid] = {frame.backend_start, frame.local_transaction_id, s.con, 1, nullptr};
@@ -1697,9 +1721,13 @@ WorkerMainLoop(DuckdbWorker &worker, Oid dboid) {
 	try {
 		g_db = &WorkerInternals::Prime(worker);
 	} catch (std::exception &ex) {
-		auto message = duckdb::ErrorData(ex).Message();
+		duckdb::ErrorData error(ex);
+		auto message = error.Message();
+		int sqlerrcode = pg::GetErrorFields(error).sqlerrcode;
 		SpinLockAcquire(&g_shmem->lock);
 		strlcpy(entry->start_error, message.c_str(), sizeof(entry->start_error));
+		strlcpy(entry->start_sqlstate, unpack_sql_state(sqlerrcode ? sqlerrcode : ERRCODE_INTERNAL_ERROR),
+		        sizeof(entry->start_sqlstate));
 		SpinLockRelease(&g_shmem->lock);
 		ereport(FATAL, (errmsg("duckdb worker failed to initialize: %s", message.c_str())));
 	}
@@ -1784,7 +1812,8 @@ DuckdbWorker::Init() {
 duckdb::unique_ptr<RemoteResult>
 DuckdbWorker::Dispatch(QueryFrame frame) {
 	if (!g_shmem) {
-		throw duckdb::IOException("the duckdb worker needs the extension in shared_preload_libraries");
+		pg::ThrowWithSqlState(duckdb::ExceptionType::IO, "55000",
+		                      "the duckdb worker needs the extension in shared_preload_libraries");
 	}
 	frame.backend_start = MyStartTimestamp;
 	if (frame.in_transaction) {
@@ -1894,7 +1923,7 @@ WorkerSessionRequest(duckdb::ClientContext &context, const std::string &request,
                      SessionPages *pages) {
 	WorkerSession *s = SessionFor(context);
 	if (!s) {
-		throw duckdb::IOException("no duckdb worker session for this connection");
+		pg::ThrowProtocolError("no duckdb worker session for this connection");
 	}
 	std::unique_lock<std::mutex> lock(s->mu);
 	s->cv.wait(lock, [&] { return s->cancelled || s->rpc == WorkerSession::RPC_NONE; });
@@ -1948,7 +1977,7 @@ WorkerSessionRequest(duckdb::ClientContext &context, const std::string &request,
 		throw duckdb::InterruptException();
 	}
 	if (pages_used > lent.size()) {
-		throw duckdb::IOException("the backend wrote more pages than the duckdb worker lent");
+		pg::ThrowProtocolError("the backend wrote more pages than the duckdb worker lent");
 	}
 	// The pages the backend did not write are free again at once.
 	lent.resize(pages_used);

@@ -12,7 +12,7 @@ PREPARE upstream_commit_prepared AS
 SELECT count(*) FROM ducklake.query($$SELECT * FROM ducklake_commit('upstream_missing_schema', 1)$$);
 \set VERBOSITY sqlstate
 EXECUTE upstream_commit_prepared;
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Server-side ducklake_commit%upstream_missing_schema%' AS reached_commit;
  reached_commit 
@@ -22,7 +22,7 @@ SELECT :'LAST_ERROR_MESSAGE' LIKE '%Server-side ducklake_commit%upstream_missing
 
 \set VERBOSITY sqlstate
 EXECUTE upstream_commit_prepared;
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Server-side ducklake_commit%upstream_missing_schema%' AS reached_commit;
  reached_commit 

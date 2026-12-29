@@ -27,7 +27,7 @@ SELECT ducklake.raw_query($$ SET VARIABLE allow_sort = false $$);
 
 \set VERBOSITY sqlstate
 EXECUTE upstream_sort_rebind_ins;
-ERROR:  XX000
+ERROR:  22023
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%sort disabled%' AS sort_disabled;
  sort_disabled 
@@ -37,7 +37,7 @@ SELECT :'LAST_ERROR_MESSAGE' LIKE '%sort disabled%' AS sort_disabled;
 
 \set VERBOSITY sqlstate
 INSERT INTO upstream_sort_rebind VALUES (3);
-ERROR:  XX000
+ERROR:  22023
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%sort disabled%' AS sort_disabled;
  sort_disabled 

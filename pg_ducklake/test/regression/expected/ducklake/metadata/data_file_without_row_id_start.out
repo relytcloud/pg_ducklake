@@ -16,7 +16,7 @@ SELECT id FROM upstream_no_row_id_start ORDER BY id;
 
 \set VERBOSITY sqlstate
 SELECT ducklake.rowid(), id FROM upstream_no_row_id_start;
-ERROR:  XX000
+ERROR:  22023
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%does not have row_id_start defined%' AS missing_row_id_start_error;
  missing_row_id_start_error 

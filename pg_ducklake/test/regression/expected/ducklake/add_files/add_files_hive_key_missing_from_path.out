@@ -37,7 +37,7 @@ WHERE path LIKE '%upstream_add_hive_missing_hive/part=7%';
 CALL ducklake.recycle_ddb();
 \set VERBOSITY sqlstate
 SELECT part, val FROM upstream_add_hive_missing;
-ERROR:  XX000
+ERROR:  22023
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%should have been read from hive partitions%' AS fails_cleanly;
  fails_cleanly 
 ---------------

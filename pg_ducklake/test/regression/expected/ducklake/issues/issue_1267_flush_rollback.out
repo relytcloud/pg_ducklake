@@ -88,7 +88,7 @@ INSERT INTO upstream_issue_1267_t VALUES (100);
 CALL ducklake.set_option('require_commit_message', true);
 \set VERBOSITY sqlstate
 SELECT count(*) AS flushed_tables FROM ducklake.flush_inlined_data('upstream_issue_1267_t'::regclass);
-ERROR:  XX000
+ERROR:  40001
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Commit Information for the snapshot is required%' AS expected_error;
  expected_error 

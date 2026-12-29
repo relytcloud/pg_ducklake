@@ -48,6 +48,9 @@ duckdb::unique_ptr<duckdb::QueryResult> DuckDBQueryOrThrow(duckdb::ClientContext
 /* Unwraps the JSON-serialized duckdb ErrorData in e.what() to the plain message. */
 std::string DuckDBErrorMessage(const std::exception &e);
 
+/* Inside ereport(): gives the error the SQLSTATE, detail and hint of the DuckDB exception. */
+int DuckDBErrorFields(const std::exception &e);
+
 } // namespace pgducklake
 
 /* Backend: attach its DuckLake catalog in the worker again (CREATE EXTENSION, ALTER EXTENSION UPDATE). */
