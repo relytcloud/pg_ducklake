@@ -1,4 +1,21 @@
 -- ============================================================
+-- Data path
+-- ============================================================
+-- CREATE EXTENSION stores <data directory>/pg_ducklake/<database oid>/ as the
+-- data path of a new catalog, so every database has its own directory. A
+-- catalog that exists keeps the path it has stored: before 1.2.0 that was
+-- <data directory>/pg_ducklake/ for every database of a cluster.
+
+--
+-- ducklake.cleanup_orphaned_files() (defined in 1.0.0) deletes every data file
+-- below the data path that the catalog does not know and returns their paths.
+-- It now fails without deleting anything where another database of the
+-- cluster may store files below the same path, because those would be deleted
+-- too: a data path that is <data directory>/pg_ducklake/ while the cluster has
+-- other databases, or the directory of a database this one was copied from or
+-- to (CREATE DATABASE ... TEMPLATE).
+
+-- ============================================================
 -- Volatile buffer
 -- ============================================================
 -- A pg_ducklake-only write tier, enabled per table with

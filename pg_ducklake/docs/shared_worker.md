@@ -114,9 +114,11 @@ worker replaces its local file system with one that asks, for each file a
 statement touches, whether the role that dispatched the statement may: every
 dispatched query carries whether that role has the privileges of
 `pg_read_server_files` and `pg_write_server_files`, and outside the DuckLake
-data directories (`pg_ducklake` under the data directory and
+data directories (the database's own `pg_ducklake/<database oid>` under the
+data directory and
 [`ducklake.allowed_directories`](settings.md#ducklakeallowed_directories))
-those decide. File access the engine makes outside any statement is limited to
+those decide. The worker serves one database, so the directories of the other
+databases are outside. File access the engine makes outside any statement is limited to
 those directories, its own temporary, extension and secret directories, and
 database files whose `ATTACH` was authorized. `ATTACH` of a local database
 file, `INSTALL` and `LOAD` need both file roles, and `enable_logging()` cannot
@@ -312,8 +314,9 @@ of transactions that had not committed: nobody was left to delete them. No
 metadata refers to them, and they stay on disk until
 `ducklake.cleanup_orphaned_files()` is called; background maintenance does
 not remove them. That function deletes every file below the data path that
-the calling database does not know, and all databases of a cluster share the
-default data path, so call it only where a single database stores its files.
+the calling database does not know. Each database has its own data path by
+default, and the function refuses to run where another database may store
+files below the same one (see [`data_path`](settings.md#data_path)).
 
 **Shutdown.** In a fast shutdown the worker rolls back the open transactions
 and deletes their files, and so does a worker that finds its postmaster

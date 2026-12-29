@@ -28,8 +28,15 @@ GRANT SELECT, INSERT ON fa_local TO ducklake_writer;
 GRANT ALL ON fa_local TO ducklake_superuser;
 GRANT ALL ON ALL TABLES IN SCHEMA ducklake TO ducklake_superuser, ducklake_writer, ducklake_reader;
 
-SELECT current_setting('data_directory') || '/pg_ducklake/fa_inside' AS inside_path \gset
-SELECT current_setting('data_directory') || '/pg_ducklake/fa_inside.ducklake' AS inside_file \gset
+-- The data directory of a database is named after its oid.
+SELECT current_setting('data_directory') || '/pg_ducklake' AS shared_root \gset
+SELECT :'shared_root' || '/' || oid AS database_directory FROM pg_database WHERE datname = current_database() \gset
+SELECT value = :'database_directory' || '/' AS own_data_path FROM ducklake.ducklake_metadata WHERE key = 'data_path';
+SELECT :'database_directory' || '/fa_inside' AS inside_path \gset
+SELECT :'database_directory' || '/fa_inside.ducklake' AS inside_file \gset
+-- template1 is another database.
+SELECT :'shared_root' || '/1/fa_other' AS other_database_path \gset
+SELECT :'shared_root' || '/fa_shared' AS shared_root_path \gset
 
 -- ============================================================
 -- 1. Reader without file roles
@@ -122,6 +129,9 @@ INSERT INTO fa_inside SELECT i FROM generate_series(1, 50) i;
 SELECT count(*), sum(a) FROM fa_inside;
 DROP TABLE fa_inside;
 CALL ducklake.freeze(:'inside_file');
+-- Not below the directory of another database, nor next to the directories of the databases.
+CREATE TABLE fa_other (a int) USING ducklake WITH (ducklake.table_path = :'other_database_path');
+CREATE TABLE fa_shared (a int) USING ducklake WITH (ducklake.table_path = :'shared_root_path');
 -- A remote path needs no file role.
 CREATE SERVER fa_remote FOREIGN DATA WRAPPER ducklake_fdw
     OPTIONS (frozen_url 'https://example.invalid/lake.ducklake');

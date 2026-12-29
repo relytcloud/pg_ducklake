@@ -85,7 +85,7 @@ Sets the `azure_transport_option_type` setting for the DuckDB Azure extension. S
 
 Default directory path for DuckLake tables. If set, tables will be created under this path. Supports cloud storage paths (e.g., `s3://my-bucket/prefix/`). A local path is resolved on the database server; outside the DuckLake data directories, creating a table under it requires the privileges of `pg_write_server_files` (see [access_control.md](access_control.md#who-decides-where-table-data-lives)).
 
-- **Default**: `""` (empty -- uses the catalog's data path, `pg_ducklake` under the PostgreSQL data directory after a fresh install)
+- **Default**: `""` (empty -- uses the catalog's [data path](#data_path), `pg_ducklake/<database oid>` under the PostgreSQL data directory after a fresh install)
 - **Access**: Per-session
 
 ### `ducklake.maintenance_enabled`
@@ -302,7 +302,7 @@ Memory limit of the shared worker's DuckDB engine, in megabytes; `0` keeps DuckD
 
 ### `ducklake.allowed_directories`
 
-Comma-separated list of absolute directory paths on the database server that count as DuckLake data directories in addition to `pg_ducklake` under the PostgreSQL data directory. Below them every member of a DuckLake role may read and write files through DuckDB and store table data; everywhere else that takes `pg_read_server_files` / `pg_write_server_files` (see [access_control.md](access_control.md#server-files)). List the local directories that hold table data of roles without those privileges, and nothing that holds other files.
+Comma-separated list of absolute directory paths on the database server that count as DuckLake data directories in addition to the database's own directory, `pg_ducklake/<database oid>` under the PostgreSQL data directory. Below them every member of a DuckLake role may read and write files through DuckDB and store table data; everywhere else that takes `pg_read_server_files` / `pg_write_server_files` (see [access_control.md](access_control.md#server-files)). List the local directories that hold table data of roles without those privileges, and nothing that holds other files.
 
 ```
 ducklake.allowed_directories = '/mnt/lake, /srv/shared/parquet'
@@ -396,6 +396,24 @@ CALL ducklake.set_option('data_inlining_row_limit', 50, 'my_table'::regclass);
 Directory where data files are written. Usually set per-session with the [`ducklake.default_table_path`](#ducklakedefault_table_path) GUC or per-table with `WITH (ducklake.table_path = ...)`.
 
 - **Default**: unset
+
+Without it, files go below the data path of the catalog, which `CREATE EXTENSION pg_ducklake` stores in `ducklake.ducklake_metadata` as an absolute path: `<data directory>/pg_ducklake/<oid of the database>/`. Schemas and tables are directories relative to it (`public/my_table/`). Each database of a cluster therefore has its own directory, and its roles reach only that one (see [access_control.md](access_control.md#server-files)).
+
+The stored path is never changed for an existing catalog, and files are never moved:
+
+- **A catalog created by pg_ducklake 1.1 or earlier** keeps `<data directory>/pg_ducklake/`, the directory all databases of a cluster shared then, and its files stay where they are. Its roles keep access to that directory, except to the directories of other databases in it.
+- **`ALTER DATABASE ... RENAME`** changes nothing: the directory is named after the oid.
+- **`DROP DATABASE`** leaves the directory behind. Note the oid (`SELECT oid FROM pg_database WHERE datname = ...`) before dropping and remove `pg_ducklake/<oid>` afterwards. `DROP EXTENSION` and `DROP TABLE` leave files behind as well, like any DuckLake table that is dropped before its files are cleaned up.
+- **`CREATE DATABASE ... TEMPLATE`** of a database with DuckLake tables is not supported. The default `WAL_LOG` strategy fails; with `STRATEGY file_copy` the copy's catalog points at the directory of its template and the two databases share data files without knowing of each other. Orphan cleanup then refuses to run in both, and roles of the copy without the file roles cannot read its tables until the template's directory is in `ducklake.allowed_directories`; but when one of them drops a table or expires snapshots and cleans up old files, the files are gone for the other as well.
+- **`pg_dump`** does not dump the catalog: restoring creates a new catalog with the data path of the database it is restored into and loads the rows again, without their snapshot history.
+- **`pg_upgrade`**, a base backup and a physical standby carry the catalog as it is, with the absolute path it has stored. `pg_upgrade` does not copy the `pg_ducklake` directory: the upgraded catalog keeps pointing into the old data directory, which is outside the DuckLake data directories of the new cluster until it is listed in `ducklake.allowed_directories`, and must not be deleted.
+
+`ducklake.cleanup_orphaned_files()` deletes every data file below the data path that the catalog does not know. It refuses to do so (SQLSTATE `55000`) where another database of the cluster may store files below the same path, since those would be deleted too:
+
+- the data path is the shared `<data directory>/pg_ducklake/` and the cluster has another database besides `template0` and `template1`;
+- the data path is the directory of another database that still exists (a copy made from a template), or another database that still exists has used the directory (the template of such a copy; a worker leaves a file `pg_ducklake_user.<oid>` in a directory it writes to that is not its own).
+
+A remote data path, and a local one outside `pg_ducklake` that no other database of the cluster was seen using, is cleaned as before. `ducklake_delete_orphaned_files(..., dry_run => true)` through `ducklake.query()` lists the files in every case. Cleanup of old files, snapshot expiration and the maintenance worker only delete files the catalog lists, never by directory.
 
 ### `parquet_compression`
 

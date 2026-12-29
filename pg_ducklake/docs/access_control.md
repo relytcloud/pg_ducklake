@@ -62,9 +62,16 @@ removes, so the rule is the same for every way a path reaches DuckDB
 settings that name a file, the data files of a table):
 
 - Below the **DuckLake data directories** every DuckLake role may read and
-  write. These are `pg_ducklake` under the PostgreSQL data directory, where
-  tables are stored unless told otherwise, and the directories a superuser
-  lists in [`ducklake.allowed_directories`](settings.md#ducklakeallowed_directories).
+  write. These are the directory of the database, `pg_ducklake/<database
+  oid>` under the PostgreSQL data directory, where its tables are stored
+  unless told otherwise, and the directories a superuser lists in
+  [`ducklake.allowed_directories`](settings.md#ducklakeallowed_directories).
+  The directory of another database is not among them, so a role of one
+  database does not read the tables of another by naming their files.
+  A database whose catalog still stores its files in `pg_ducklake` itself
+  (created by pg_ducklake 1.1 or earlier, see
+  [`data_path`](settings.md#data_path)) has that directory as well, without
+  the subdirectories that are named like a database oid.
 - Anywhere else a statement reads a file only if the role that issued it has
   the privileges of `pg_read_server_files`, and writes, creates, moves or
   removes one only with those of `pg_write_server_files`, like `COPY` with a

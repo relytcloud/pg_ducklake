@@ -1,10 +1,13 @@
+#include "pgducklake/constants.hpp"
 #include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/file_access.hpp"
 #include "pgducklake/guc.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <unordered_set>
@@ -25,9 +28,18 @@
 extern "C" {
 #include "postgres.h"
 
+#include "access/table.h"
+#include "access/tableam.h"
+#include "access/xact.h"
+#include "catalog/namespace.h"
 #include "catalog/pg_authid.h"
+#include "executor/tuptable.h"
 #include "miscadmin.h"
+#include "storage/lmgr.h"
 #include "utils/acl.h"
+#include "utils/builtins.h"
+#include "utils/lsyscache.h"
+#include "utils/snapmgr.h"
 }
 
 namespace pgducklake {
@@ -39,6 +51,12 @@ std::mutex &g_directories_mutex = *new std::mutex;
 // Canonical. Every role may read and write below the allowed ones; the engine's
 // own (temporary files, extensions, persistent secrets) are for the engine.
 std::vector<std::string> &g_allowed_directories = *new std::vector<std::string>;
+// <data directory>/pg_ducklake, the data path of catalogs created before each database had its own
+// directory below it; allowed, but for the directories of other databases, while this catalog uses it.
+std::string &g_shared_root = *new std::string;
+bool g_shared_root_allowed = false;
+// The name of this database's directory below the shared root: its oid.
+std::string &g_database_directory = *new std::string;
 std::vector<std::string> &g_engine_directories = *new std::vector<std::string>;
 // Database files a session was allowed to ATTACH; the engine opens them outside any session.
 std::unordered_set<std::string> &g_database_files = *new std::unordered_set<std::string>;
@@ -72,6 +90,18 @@ Within(const std::string &path, const std::string &directory) {
 	       (path.size() == directory.size() || path[directory.size()] == '/');
 }
 
+// The database whose directory below the shared root `canonical` is in; empty if it is in none.
+std::string
+DatabaseDirectoryOf(const std::string &canonical, const std::string &shared_root) {
+	if (!Within(canonical, shared_root) || canonical.size() == shared_root.size()) {
+		return "";
+	}
+	auto start = shared_root.size() + 1;
+	auto name = canonical.substr(start, canonical.find('/', start) - start);
+	bool is_oid = !name.empty() && name.find_first_not_of("0123456789") == std::string::npos;
+	return is_oid ? name : "";
+}
+
 // `leads_there`: the directories above an allowed one count too (they may be probed and created).
 bool
 WithinAllowedDirectories(const std::string &canonical, bool leads_there = false) {
@@ -81,7 +111,59 @@ WithinAllowedDirectories(const std::string &canonical, bool leads_there = false)
 			return true;
 		}
 	}
-	return false;
+	return g_shared_root_allowed && Within(canonical, g_shared_root) &&
+	       DatabaseDirectoryOf(canonical, g_shared_root).empty();
+}
+
+// The data path the catalog of this database has stored; empty without a catalog. `known` is false if
+// it could not be read now.
+std::string
+StoredDataPath(bool &known) {
+	known = false;
+	if (!IsTransactionState()) {
+		return "";
+	}
+	known = true;
+	Oid schema = get_namespace_oid(PGDUCKLAKE_PG_SCHEMA, true);
+	Oid table = OidIsValid(schema) ? get_relname_relid("ducklake_metadata", schema) : InvalidOid;
+	if (!OidIsValid(table)) {
+		return "";
+	}
+	// Never waits: the holder of a lock on the table may be waiting for this process.
+	if (!ConditionalLockRelationOid(table, AccessShareLock)) {
+		known = false;
+		return "";
+	}
+	Relation rel = try_table_open(table, NoLock);
+	if (!rel) {
+		UnlockRelationOid(table, AccessShareLock);
+		return "";
+	}
+	AttrNumber key_column = get_attnum(table, "key");
+	AttrNumber value_column = get_attnum(table, "value");
+	AttrNumber scope_column = get_attnum(table, "scope");
+	if (key_column == InvalidAttrNumber || value_column == InvalidAttrNumber || scope_column == InvalidAttrNumber) {
+		table_close(rel, AccessShareLock);
+		return "";
+	}
+	char *data_path = nullptr;
+	Snapshot snapshot = RegisterSnapshot(GetLatestSnapshot());
+	TupleTableSlot *slot = table_slot_create(rel, NULL);
+	TableScanDesc scan = table_beginscan(rel, snapshot, 0, NULL);
+	while (!data_path && table_scan_getnextslot(scan, ForwardScanDirection, slot)) {
+		bool key_null, value_null, scope_null;
+		Datum key = slot_getattr(slot, key_column, &key_null);
+		Datum value = slot_getattr(slot, value_column, &value_null);
+		slot_getattr(slot, scope_column, &scope_null);
+		if (!key_null && !value_null && scope_null && strcmp(TextDatumGetCString(key), "data_path") == 0) {
+			data_path = TextDatumGetCString(value);
+		}
+	}
+	table_endscan(scan);
+	ExecDropSingleTupleTableSlot(slot);
+	UnregisterSnapshot(snapshot);
+	table_close(rel, AccessShareLock);
+	return data_path ? data_path : "";
 }
 
 // What the engine does outside any session.
@@ -339,15 +421,114 @@ CheckAllowedDirectories(const char *value) {
 	return "";
 }
 
+std::string
+DatabaseDataDirectory() {
+	return duckdb::StringUtil::Format("%s/pg_ducklake/%u", DataDir, MyDatabaseId);
+}
+
 void
 SyncAllowedDirectories() {
 	std::vector<std::string> directories;
-	directories.push_back(Canonical(std::string(DataDir) + "/pg_ducklake"));
+	directories.push_back(Canonical(DatabaseDataDirectory()));
 	for (auto &directory : SplitDirectories(allowed_directories)) {
 		directories.push_back(Canonical(directory));
 	}
+	auto shared_root = Canonical(std::string(DataDir) + "/pg_ducklake");
+	bool known;
+	auto data_path = StoredDataPath(known);
+	bool uses_shared_root = !data_path.empty() && !duckdb::FileSystem::IsRemoteFile(data_path) &&
+	                        Canonical(duckdb::FileSystem::ExpandPath(data_path, nullptr)) == shared_root;
 	std::lock_guard<std::mutex> lock(g_directories_mutex);
 	g_allowed_directories = std::move(directories);
+	g_shared_root = shared_root;
+	g_database_directory = std::to_string(MyDatabaseId);
+	if (known) {
+		g_shared_root_allowed = uses_shared_root;
+	}
+}
+
+static const char *const DATA_PATH_USER_PREFIX = "pg_ducklake_user.";
+
+void
+RegisterDataPathUser(const std::string &data_path) {
+	if (data_path.empty() || duckdb::FileSystem::IsRemoteFile(data_path)) {
+		return;
+	}
+	SyncAllowedDirectories();
+	auto canonical = Canonical(duckdb::FileSystem::ExpandPath(data_path, nullptr));
+	auto shared_root = Canonical(std::string(DataDir) + "/pg_ducklake");
+	auto own = std::to_string(MyDatabaseId);
+	// Its own directory needs no mark, and every database may use the shared root anyway.
+	if (Within(shared_root, canonical) || DatabaseDirectoryOf(canonical, shared_root) == own) {
+		return;
+	}
+	// Only where every role of the database may write.
+	if (!Within(canonical, shared_root) && !WithinAllowedDirectories(canonical)) {
+		return;
+	}
+	auto name = DATA_PATH_USER_PREFIX + own;
+	std::error_code error;
+	if (std::filesystem::is_directory(canonical, error)) {
+		std::ofstream(canonical + "/" + name, std::ios::app);
+	}
+}
+
+void
+RequireExclusiveDataPath(const std::string &data_path,
+                         const std::vector<std::pair<std::string, std::string>> &other_databases) {
+	if (data_path.empty() || duckdb::FileSystem::IsRemoteFile(data_path)) {
+		return;
+	}
+	auto canonical = Canonical(duckdb::FileSystem::ExpandPath(data_path, nullptr));
+	std::string shared_root, own;
+	{
+		std::lock_guard<std::mutex> lock(g_directories_mutex);
+		shared_root = g_shared_root;
+		own = g_database_directory;
+	}
+	duckdb::vector<std::string> users;
+	auto add_database = [&](const std::string &oid) {
+		for (auto &database : other_databases) {
+			if (database.first == oid && oid != own) {
+				users.push_back("\"" + database.second + "\"");
+			}
+		}
+	};
+	if (Within(shared_root, canonical)) {
+		// The shared root or a directory above it: every database may have files below.
+		for (auto &database : other_databases) {
+			if (database.second != "template0" && database.second != "template1") {
+				users.push_back("\"" + database.second + "\"");
+			}
+		}
+	} else {
+		add_database(DatabaseDirectoryOf(canonical, shared_root));
+		std::error_code error;
+		for (auto &entry : std::filesystem::directory_iterator(canonical, error)) {
+			auto name = entry.path().filename().string();
+			if (duckdb::StringUtil::StartsWith(name, DATA_PATH_USER_PREFIX)) {
+				add_database(name.substr(strlen(DATA_PATH_USER_PREFIX)));
+			}
+		}
+	}
+	if (users.empty()) {
+		return;
+	}
+	std::sort(users.begin(), users.end());
+	users.erase(std::unique(users.begin(), users.end()), users.end());
+	bool several = users.size() > 1;
+	if (users.size() > 3) {
+		auto more = users.size() - 3;
+		users.resize(3);
+		users.push_back(duckdb::StringUtil::Format("%llu more", (unsigned long long)more));
+	}
+	pgddb::pg::ThrowWithSqlState(
+	    duckdb::ExceptionType::INVALID_INPUT, "55000",
+	    duckdb::StringUtil::Format("cannot delete orphaned files below \"%s\": %s %s may store files there too, and "
+	                               "files this catalog does not know cannot be told from theirs",
+	                               canonical, several ? "databases" : "database",
+	                               duckdb::StringUtil::Join(users, ", ")),
+	    "ducklake_delete_orphaned_files(..., dry_run => true) lists the files without deleting them.");
 }
 
 duckdb::unique_ptr<duckdb::FileSystem>

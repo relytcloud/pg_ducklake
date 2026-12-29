@@ -9,6 +9,8 @@
 #include "duckdb.hpp"
 
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace pgducklake {
 
@@ -36,8 +38,19 @@ std::string PermittedTablePath(bool check);
 
 // Why `value` cannot be ducklake.allowed_directories; empty if it can.
 std::string CheckAllowedDirectories(const char *value);
-// Reads ducklake.allowed_directories; in the worker, on its main thread only.
+// Reads ducklake.allowed_directories and, inside a transaction, whether the catalog stores its files in the
+// directory all databases shared; in the worker, on its main thread only.
 void SyncAllowedDirectories();
+
+// <data directory>/pg_ducklake/<database oid>: the data path of a catalog created in this database.
+std::string DatabaseDataDirectory();
+// Worker main thread: leaves a mark in a data path that is not the database's own directory, for the
+// databases it shares the directory with.
+void RegisterDataPathUser(const std::string &data_path);
+// Worker: throws if another database may store files below `data_path`. `other_databases`: oid and name
+// of every other database of the cluster.
+void RequireExclusiveDataPath(const std::string &data_path,
+                              const std::vector<std::pair<std::string, std::string>> &other_databases);
 
 // Worker: the engine's local file system.
 duckdb::unique_ptr<duckdb::FileSystem> CreateWorkerFileSystem();

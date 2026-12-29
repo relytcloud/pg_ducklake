@@ -1206,11 +1206,6 @@ async def test_postmaster_sigkill(site):
 # Orphaned files
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="every database of a cluster stores its data files under <PGDATA>/pg_ducklake,"
-    " so ducklake.cleanup_orphaned_files() in one database deletes the files of the others",
-)
 async def test_orphan_cleanup_spares_other_databases(site):
     admin = await site.connect()
     other_db = f"{site.db}_other"

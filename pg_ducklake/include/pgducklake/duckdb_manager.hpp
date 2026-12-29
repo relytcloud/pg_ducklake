@@ -19,6 +19,8 @@ public:
 
 	// Attach the worker's own "pgducklake" catalog.
 	void AttachDuckLake();
+	// Its data path; empty while it is not attached.
+	std::string BaseCatalogDataPath();
 
 	// Backend: per-table CREATE ... WITH (ducklake.table_path=...) override; while
 	// set, statements sent to the worker carry it instead of ducklake.default_table_path.

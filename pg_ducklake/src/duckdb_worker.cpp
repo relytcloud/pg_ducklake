@@ -70,6 +70,8 @@
 #include <duckdb/parser/statement/prepare_statement.hpp>
 #include <duckdb/parser/statement/set_statement.hpp>
 #include <duckdb/transaction/transaction_context.hpp>
+#include <functions/ducklake_table_functions.hpp>
+#include <storage/ducklake_catalog.hpp>
 
 extern "C" {
 #include "postgres.h"
@@ -659,6 +661,56 @@ EnableLoggingBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput
 	return g_enable_logging_bind(context, input, return_types, names);
 }
 
+duckdb::table_function_bind_t g_delete_orphaned_files_bind;
+
+/* Everything below the data path that the catalog does not know is deleted: files of other databases too. */
+duckdb::unique_ptr<duckdb::FunctionData>
+DeleteOrphanedFilesBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput &input,
+                        duckdb::vector<duckdb::LogicalType> &return_types, duckdb::vector<duckdb::Identifier> &names) {
+	bool dry_run = false;
+	for (auto &param : input.named_parameters) {
+		if (duckdb::StringUtil::Lower(param.first.c_str()) == "dry_run" && !param.second.IsNull()) {
+			dry_run = duckdb::BooleanValue::Get(param.second.DefaultCastAs(duckdb::LogicalType::BOOLEAN));
+		}
+	}
+	if (!dry_run) {
+		auto &catalog = duckdb::DuckLakeBaseMetadataFunction::GetCatalog(context, input);
+		auto session = WorkerSessionContext(context);
+		if (!session) {
+			pgddb::pg::ThrowProtocolError("orphaned files deleted outside a worker session");
+		}
+		auto databases = BackendQueryResult(*session, R"(
+			SELECT oid::text, datname::text FROM pg_database
+			WHERE datname <> current_database()
+		)");
+		if (databases->HasError()) {
+			databases->ThrowError();
+		}
+		std::vector<std::pair<std::string, std::string>> other_databases;
+		for (auto &row : *databases) {
+			other_databases.emplace_back(row.GetValue<duckdb::string>(0), row.GetValue<duckdb::string>(1));
+		}
+		RequireExclusiveDataPath(catalog.DataPath(), other_databases);
+	}
+	return g_delete_orphaned_files_bind(context, input, return_types, names);
+}
+
+void
+OverrideDeleteOrphanedFiles(duckdb::DatabaseInstance &db) {
+	auto &catalog = duckdb::Catalog::GetSystemCatalog(db);
+	auto transaction = duckdb::CatalogTransaction::GetSystemTransaction(db);
+	auto entry = catalog.GetSchema(transaction, duckdb::Identifier(DEFAULT_SCHEMA))
+	                 .GetEntry(transaction, duckdb::CatalogType::TABLE_FUNCTION_ENTRY,
+	                           duckdb::Identifier("ducklake_delete_orphaned_files"));
+	duckdb::TableFunction function = *entry->Cast<duckdb::TableFunctionCatalogEntry>().functions.functions[0];
+	g_delete_orphaned_files_bind = function.bind;
+	function.bind = DeleteOrphanedFilesBind;
+	duckdb::CreateTableFunctionInfo info(function);
+	info.internal = true;
+	info.on_conflict = duckdb::OnCreateConflict::REPLACE_ON_CONFLICT;
+	catalog.CreateTableFunction(transaction, info);
+}
+
 void
 OverrideEnableLogging(duckdb::DatabaseInstance &db) {
 	auto &catalog = duckdb::Catalog::GetSystemCatalog(db);
@@ -1230,6 +1282,7 @@ DuckLakeWorker::Prime() {
 	SetConnectionId(*manager.GetConnection()->context, WORKER_CONNECTION_ID);
 	OverrideQueryFunction(*manager.GetDatabase().instance);
 	OverrideEnableLogging(*manager.GetDatabase().instance);
+	OverrideDeleteOrphanedFiles(*manager.GetDatabase().instance);
 	ApplyWorkerDuckdbSettings(*manager.GetConnection());
 	WorkerEngineStarted(*manager.GetDatabase().instance);
 	return manager.GetDatabase();
@@ -1251,10 +1304,10 @@ RefreshWorkerConnection() {
  * secrets stale) to the shared engine before a session starts. Failures only warn. */
 void
 DuckLakeWorker::BeforeSession() {
-	SyncAllowedDirectories();
 	StartTransactionCommand();
 	PushActiveSnapshot(GetTransactionSnapshot());
 	AcceptInvalidationMessages();
+	SyncAllowedDirectories();
 
 	volatile bool ok = false;
 	PG_TRY();

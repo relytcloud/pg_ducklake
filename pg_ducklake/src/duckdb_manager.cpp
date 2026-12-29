@@ -18,12 +18,15 @@
 
 #include <duckdb/common/virtual_file_system.hpp>
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/main/attached_database.hpp>
 #include <duckdb/main/database.hpp>
+#include <duckdb/main/database_manager.hpp>
 #include <duckdb/main/extension.hpp>
 #include <duckdb/main/settings.hpp>
 #include <duckdb/parallel/task_scheduler.hpp>
 #include <duckdb/parser/keyword_helper.hpp>
 #include <ducklake_extension.hpp>
+#include <storage/ducklake_catalog.hpp>
 
 extern "C" {
 #include "postgres.h"
@@ -51,9 +54,9 @@ ducklake_attach_catalog(bool migrate) {
 		options += ", DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION true";
 	} else if (creating_extension) {
 		/* First-time init: pass DATA_PATH so DuckLake stores it in catalog metadata. */
-		auto data_path = duckdb::StringUtil::Format("%s/pg_ducklake", DataDir);
+		auto data_path = pgducklake::DatabaseDataDirectory();
 		try {
-			std::filesystem::create_directory(data_path);
+			std::filesystem::create_directories(data_path);
 		} catch (const std::filesystem::filesystem_error &e) {
 			ereport(ERROR, (errcode(ERRCODE_IO_ERROR), errmsg("failed to create DuckLake data directory \"%s\": %s",
 			                                                  data_path.c_str(), e.what())));
@@ -136,6 +139,13 @@ DuckDBManager::AttachDuckLake() {
 		throw;
 	}
 	set_threads(config.options.maximum_threads);
+	RegisterDataPathUser(BaseCatalogDataPath());
+}
+
+std::string
+DuckDBManager::BaseCatalogDataPath() {
+	auto catalog = duckdb::DatabaseManager::Get(*database->instance).GetDatabase(PGDUCKLAKE_DUCKDB_CATALOG);
+	return catalog ? catalog->GetCatalog().Cast<duckdb::DuckLakeCatalog>().DataPath() : "";
 }
 
 void
