@@ -21,7 +21,7 @@ Native data lakehouse in PostgreSQL, powered by [DuckLake](https://ducklake.sele
 
 ![pg_ducklake architecture](pg_ducklake/docs/architecture.svg)
 
-PostgreSQL backends plan each statement and keep the DuckLake catalog, inlined data and heap tables. Statements on DuckLake tables run in a DuckDB worker, one per database, that every session shares over shared memory: it reads and writes the Parquet files and asks the calling backend for catalog and heap rows. See [shared_worker.md](pg_ducklake/docs/shared_worker.md).
+PostgreSQL backends plan each statement and keep the DuckLake catalog, inlined data and heap tables. Statements on DuckLake tables run in a DuckDB worker, one per database, that every session shares. Each backend talks to it through its own shared memory segment with a request ring and a response ring, and result rows travel in a page arena that the worker writes once and the backend reads in place. The worker reads and writes the Parquet files and asks the calling backend for catalog and heap rows. See [shared_worker.md](pg_ducklake/docs/shared_worker.md).
 
 ## See it in action
 
