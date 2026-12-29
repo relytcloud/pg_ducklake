@@ -22,6 +22,7 @@ Use `SELECT * FROM ducklake.options()` to list all DuckLake catalog options and 
 | [`ducklake.maintenance_flush_volatile_buffer`](#ducklakemaintenance_flush_volatile_buffer) | `true` | Reload (`SIGHUP`) |
 | [`ducklake.maintenance_max_workers`](#ducklakemaintenance_max_workers) | `3` | Requires restart |
 | [`ducklake.maintenance_naptime`](#ducklakemaintenance_naptime) | `60` | Reload (`SIGHUP`) |
+| [`ducklake.metadata_schema`](#ducklakemetadata_schema) | `"ducklake"` | Per-session; read by `CREATE EXTENSION` |
 | [`ducklake.native_writer_max_retry_count`](#ducklakenative_writer_retry_settings) | `10` | Per-session |
 | [`ducklake.native_writer_reservation_queue`](#ducklakenative_writer_reservation_queue) | `true` | Per-session |
 | [`ducklake.native_writer_reservation_queue_capacity`](#ducklakenative_writer_reservation_queue_capacity) | `256` | Requires restart; superuser only |
@@ -76,6 +77,21 @@ Sets the `azure_transport_option_type` setting for the DuckDB Azure extension. S
 Default directory path for DuckLake tables. If set, tables will be created under this path. Supports cloud storage paths (e.g., `s3://my-bucket/prefix/`).
 
 - **Default**: `""` (empty -- uses local storage)
+- **Access**: Per-session
+
+### `ducklake.metadata_schema`
+
+Schema for the `ducklake_*` metadata tables. It is read once, by `CREATE EXTENSION`, which creates the schema; the schema must not exist yet. The extension's functions and types always stay in the `ducklake` schema.
+
+```sql
+SET ducklake.metadata_schema = 'my_lake';
+CREATE EXTENSION pg_ducklake;
+SELECT ducklake.metadata_schema();  -- my_lake
+```
+
+Changing the setting later does not move the metadata tables. `ducklake.metadata_schema()` returns the schema in use. `pg_dump` does not record it: set it again before you restore into a new database.
+
+- **Default**: `"ducklake"`
 - **Access**: Per-session
 
 ### `ducklake.maintenance_enabled`

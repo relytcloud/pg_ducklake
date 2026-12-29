@@ -1,6 +1,7 @@
 #include "pgducklake/direct_insert/native_writer_queue.hpp"
 
 #include "pgducklake/guc.hpp"
+#include "pgducklake/metadata_schema.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -116,8 +117,7 @@ SameOwner(const OwnerIdentity &left, const OwnerIdentity &right) {
 
 CatalogKey
 CurrentCatalogKey() {
-	Oid namespace_oid = get_namespace_oid("ducklake", false);
-	Oid snapshot_oid = get_relname_relid("ducklake_snapshot", namespace_oid);
+	Oid snapshot_oid = get_relname_relid("ducklake_snapshot", MetadataSchemaOid());
 	if (!OidIsValid(snapshot_oid)) {
 		return {InvalidOid, InvalidOid};
 	}

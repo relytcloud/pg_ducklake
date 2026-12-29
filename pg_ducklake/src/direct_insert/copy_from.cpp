@@ -6,6 +6,7 @@
 #include "pgducklake/direct_insert/inline_col_stats.hpp"
 #include "pgducklake/direct_insert/native_inline_writer.hpp"
 #include "pgducklake/ducklake_types.hpp"
+#include "pgducklake/metadata_schema.hpp"
 #include "pgducklake/pgducklake_metadata_manager.hpp"
 
 extern "C" {
@@ -183,8 +184,7 @@ OpenInlinedDataTable(uint64_t table_id, uint64_t schema_version, LOCKMODE lockmo
 	snprintf(relname, sizeof(relname), "ducklake_inlined_data_%llu_%llu", (unsigned long long)table_id,
 	         (unsigned long long)schema_version);
 
-	Oid ducklake_nsp = get_namespace_oid("ducklake", false);
-	Oid relid = get_relname_relid(relname, ducklake_nsp);
+	Oid relid = get_relname_relid(relname, pgducklake::MetadataSchemaOid());
 	if (!OidIsValid(relid)) {
 		ereport(ERROR, (errcode(ERRCODE_UNDEFINED_TABLE), errmsg("inlined data table \"%s\" does not exist", relname),
 		                errhint("Call ducklake.ensure_inlined_data_table() first.")));

@@ -57,3 +57,104 @@ $$;
 CREATE PROCEDURE ducklake.flush_volatile_buffer(tbl regclass)
     AS 'MODULE_PATHNAME', 'ducklake_flush_volatile_buffer'
     LANGUAGE C;
+
+-- ============================================================
+-- Metadata schema
+-- ============================================================
+-- The ducklake_* metadata tables live in the schema that the
+-- ducklake.metadata_schema setting named when the extension was created, by
+-- default ducklake. Everything else in this extension stays in ducklake.
+
+-- native: the schema that holds the ducklake_* metadata tables.
+CREATE FUNCTION ducklake.metadata_schema()
+    RETURNS text
+    SET search_path = pg_catalog, pg_temp
+    LANGUAGE C STABLE PARALLEL SAFE
+    AS 'MODULE_PATHNAME', 'ducklake_metadata_schema';
+
+CREATE OR REPLACE FUNCTION ducklake.get_partition(
+    scope regclass,
+    OUT partition_key_index bigint,
+    OUT column_name varchar,
+    OUT transform varchar
+)
+RETURNS SETOF record
+LANGUAGE plpgsql STABLE PARALLEL SAFE ROWS 16
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    RETURN QUERY EXECUTE format($query$
+        SELECT pc.partition_key_index, c.column_name, pc.transform
+        FROM %1$I.ducklake_partition_info pi
+        JOIN %1$I.ducklake_partition_column pc USING (partition_id)
+        JOIN %1$I.ducklake_column c
+          ON pc.column_id = c.column_id AND pc.table_id = c.table_id
+        JOIN %1$I.ducklake_table t ON pi.table_id = t.table_id
+        JOIN %1$I.ducklake_schema s ON t.schema_id = s.schema_id
+        WHERE t.table_name = (SELECT relname FROM pg_class WHERE oid = $1)
+          AND s.schema_name = (SELECT nspname FROM pg_namespace
+                                WHERE oid = (SELECT relnamespace FROM pg_class WHERE oid = $1))
+          AND pi.end_snapshot IS NULL
+          AND c.end_snapshot IS NULL
+          AND t.end_snapshot IS NULL
+          AND s.end_snapshot IS NULL
+        ORDER BY pc.partition_key_index
+    $query$, ducklake.metadata_schema()) USING scope;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION ducklake.get_sort(
+    scope regclass,
+    OUT sort_key_index bigint,
+    OUT expression varchar,
+    OUT direction varchar,
+    OUT null_order varchar
+)
+RETURNS SETOF record
+LANGUAGE plpgsql STABLE PARALLEL SAFE ROWS 16
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    RETURN QUERY EXECUTE format($query$
+        SELECT se.sort_key_index, se.expression, se.sort_direction, se.null_order
+        FROM %1$I.ducklake_sort_info si
+        JOIN %1$I.ducklake_sort_expression se USING (sort_id)
+        JOIN %1$I.ducklake_table t ON si.table_id = t.table_id
+        JOIN %1$I.ducklake_schema s ON t.schema_id = s.schema_id
+        WHERE t.table_name = (SELECT relname FROM pg_class WHERE oid = $1)
+          AND s.schema_name = (SELECT nspname FROM pg_namespace
+                                WHERE oid = (SELECT relnamespace FROM pg_class WHERE oid = $1))
+          AND si.end_snapshot IS NULL
+          AND t.end_snapshot IS NULL
+          AND s.end_snapshot IS NULL
+        ORDER BY se.sort_key_index
+    $query$, ducklake.metadata_schema()) USING scope;
+END
+$$;
+
+-- The earlier scripts grant the predefined roles access to schema ducklake only.
+DO $$
+DECLARE
+    metadata_schema text := ducklake.metadata_schema();
+    superuser_role text := current_setting('ducklake.superuser_role');
+    role_name text;
+BEGIN
+    IF metadata_schema = 'ducklake' THEN
+        RETURN;
+    END IF;
+    FOREACH role_name IN ARRAY ARRAY[
+        superuser_role,
+        current_setting('ducklake.writer_role'),
+        current_setting('ducklake.reader_role')
+    ] LOOP
+        IF role_name != '' AND EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = role_name) THEN
+            EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', metadata_schema, role_name);
+            EXECUTE format('GRANT ALL ON ALL TABLES IN SCHEMA %I TO %I', metadata_schema, role_name);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT ALL ON TABLES TO %I', metadata_schema, role_name);
+        END IF;
+    END LOOP;
+    IF superuser_role != '' AND EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = superuser_role) THEN
+        EXECUTE format('GRANT CREATE ON SCHEMA %I TO %I', metadata_schema, superuser_role);
+    END IF;
+END
+$$;

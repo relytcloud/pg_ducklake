@@ -1,5 +1,6 @@
 #include "pgducklake/direct_insert/inline_col_stats.hpp"
 #include "pgducklake/direct_insert/native_inline_writer.hpp"
+#include "pgducklake/metadata_schema.hpp"
 
 #include <cmath>
 #include <new>
@@ -149,10 +150,10 @@ CreateInlineColStats(uint64_t table_id, int num_cols) {
 	StringInfoData query;
 	initStringInfo(&query);
 	appendStringInfo(&query, R"(
-		SELECT column_id, column_type, parent_column FROM ducklake.ducklake_column
+		SELECT column_id, column_type, parent_column FROM %s.ducklake_column
 		WHERE table_id = %llu AND end_snapshot IS NULL
 		ORDER BY (parent_column IS NOT NULL), column_order, column_id)",
-	                 (unsigned long long)table_id);
+	                 MetadataSchemaIdentifier(), (unsigned long long)table_id);
 	int ret = SPI_execute(query.data, true, 0);
 	if (ret != SPI_OK_SELECT) {
 		return stats;

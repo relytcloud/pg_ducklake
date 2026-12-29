@@ -4,6 +4,7 @@
 #include "pgducklake/constants.hpp"
 #include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/guc.hpp"
+#include "pgducklake/metadata_schema.hpp"
 #include "pgducklake/pgducklake_metadata_manager.hpp"
 
 #include <cstring>
@@ -271,14 +272,22 @@ CreateSPIResult(const duckdb::string &query) {
 	}
 }
 
+/* Schema of the attached catalog's metadata tables. */
+static duckdb::string attached_schema = PGDUCKLAKE_PG_SCHEMA;
+
+void
+PgDuckLakeMetadataManager::SetAttachedSchema(const char *schema_name) {
+	attached_schema = schema_name;
+}
+
 /* Avoids transaction.GetCatalog(): during init the AttachedDatabase is not yet reachable via db_manager. */
 static void
 SubstitutePgCatalogPlaceholders(duckdb::string &query) {
 	query = duckdb::DuckLakeUtil::ReplacePlaceholders(
-	    query, {{"{METADATA_CATALOG}", "\"" PGDUCKLAKE_PG_SCHEMA "\""},
+	    query, {{"{METADATA_CATALOG}", duckdb::SQLQuotedIdentifier::ToString(attached_schema)},
 	            {"{METADATA_CATALOG_NAME_IDENTIFIER}", "\"" PGDUCKLAKE_DUCKDB_CATALOG "\""},
 	            {"{METADATA_CATALOG_NAME_LITERAL}", "'" PGDUCKLAKE_DUCKDB_CATALOG "'"},
-	            {"{METADATA_SCHEMA_NAME_LITERAL}", "'" PGDUCKLAKE_PG_SCHEMA "'"}});
+	            {"{METADATA_SCHEMA_NAME_LITERAL}", duckdb::SQLString::ToString(attached_schema)}});
 }
 
 /*
@@ -394,7 +403,8 @@ duckdb::unique_ptr<duckdb::QueryResult>
 PgDuckLakeMetadataManager::QueryInlinedData(duckdb::DuckLakeSnapshot snapshot, duckdb::string query) {
 	InlinedReadSnapshotScope snapshot_scope;
 	SubstituteTransactionPlaceholders(snapshot, query);
-	query = duckdb::StringUtil::Replace(query, "{METADATA_CATALOG}", "pgduckdb.\"" PGDUCKLAKE_PG_SCHEMA "\"");
+	query = duckdb::StringUtil::Replace(query, "{METADATA_CATALOG}",
+	                                    "pgduckdb." + duckdb::SQLQuotedIdentifier::ToString(attached_schema));
 	elog(DEBUG1, "QueryInlinedData via DuckDB: %s", query.c_str());
 	return transaction.ExecuteRaw(query);
 }
@@ -444,7 +454,7 @@ PgDuckLakeMetadataManager::ExecuteInTransaction(duckdb::string &query) {
 bool
 PgDuckLakeMetadataManager::IsInitialized() {
 
-	auto tup = SearchSysCache1(NAMESPACENAME, CStringGetDatum(PGDUCKLAKE_PG_SCHEMA));
+	auto tup = SearchSysCache1(NAMESPACENAME, CStringGetDatum(MetadataSchemaName()));
 
 	if (!HeapTupleIsValid(tup))
 		return false;
@@ -487,25 +497,28 @@ EnsureSnapshotTriggerBody() {
 
 	duckdb::string error_message;
 	bool had_error = false;
-	int ret = SPIExecuteInSubtransaction(R"(
+	int ret = SPIExecuteInSubtransaction(duckdb::StringUtil::Format(R"(
 		SELECT 1 FROM pg_trigger t
 		JOIN pg_class c ON t.tgrelid = c.oid
 		JOIN pg_namespace n ON c.relnamespace = n.oid
-		WHERE n.nspname = 'ducklake'
+		WHERE n.nspname = %s
 		  AND c.relname = 'ducklake_snapshot'
 		  AND t.tgname = 'ducklake_snapshot_sync_trigger'
 		)",
+	                                                                duckdb::SQLString(attached_schema)),
 	                                     had_error, error_message);
 
 	if (!had_error && ret == SPI_OK_SELECT && SPI_processed == 0) {
 		// OR REPLACE: two backends can race the probe; the loser must not error on the duplicate trigger.
-		ret = SPIExecuteInSubtransaction(R"(
+		ret = SPIExecuteInSubtransaction(
+		    duckdb::StringUtil::Format(R"(
 		CREATE OR REPLACE TRIGGER ducklake_snapshot_sync_trigger
-		AFTER INSERT ON ducklake.ducklake_snapshot
+		AFTER INSERT ON %s.ducklake_snapshot
 		FOR EACH ROW
 		EXECUTE FUNCTION ducklake._snapshot_trigger()
 		)",
-		                                 had_error, error_message);
+		                               duckdb::SQLQuotedIdentifier::ToString(attached_schema)),
+		    had_error, error_message);
 	}
 
 	AtEOXact_GUC(false, save_nestlevel);
@@ -611,21 +624,24 @@ GetTableInliningState(Oid table_oid, uint64_t *table_id_out, uint64_t *schema_ve
 
 	/* Schema-bumping DDL keeps the old inlined-data row, so read the MAX(schema_version) one. */
 	// Names go as query parameters, not interpolated: they are data values here and may contain quotes.
-	const char *query = "SELECT dt.table_id, "
-	                    "       (SELECT MAX(idt.schema_version) "
-	                    "        FROM ducklake.ducklake_inlined_data_tables idt "
-	                    "        WHERE idt.table_id = dt.table_id), "
-	                    "       (SELECT m.value::bigint "
-	                    "        FROM ducklake.ducklake_metadata m "
-	                    "        WHERE m.key = 'data_inlining_row_limit' "
-	                    "        AND m.scope IS NULL) "
-	                    "FROM ducklake.ducklake_table dt "
-	                    "JOIN ducklake.ducklake_schema ds ON dt.schema_id = ds.schema_id "
-	                    "WHERE dt.table_name = $1 "
-	                    "AND ds.schema_name = $2 "
-	                    "AND dt.end_snapshot IS NULL "
-	                    "AND ds.end_snapshot IS NULL "
-	                    "LIMIT 1";
+	const char *metadata = MetadataSchemaIdentifier();
+	const char *query = psprintf(R"(
+		SELECT dt.table_id,
+		       (SELECT MAX(idt.schema_version)
+		        FROM %s.ducklake_inlined_data_tables idt
+		        WHERE idt.table_id = dt.table_id),
+		       (SELECT m.value::bigint
+		        FROM %s.ducklake_metadata m
+		        WHERE m.key = 'data_inlining_row_limit'
+		        AND m.scope IS NULL)
+		FROM %s.ducklake_table dt
+		JOIN %s.ducklake_schema ds ON dt.schema_id = ds.schema_id
+		WHERE dt.table_name = $1
+		  AND ds.schema_name = $2
+		  AND dt.end_snapshot IS NULL
+		  AND ds.end_snapshot IS NULL
+		LIMIT 1)",
+	                             metadata, metadata, metadata, metadata);
 	Oid arg_types[2] = {TEXTOID, TEXTOID};
 	Datum arg_values[2] = {CStringGetTextDatum(table_name), CStringGetTextDatum(schema_name)};
 

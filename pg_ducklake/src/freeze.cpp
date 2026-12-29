@@ -11,6 +11,7 @@
 
 #include "pgducklake/constants.hpp"
 #include "pgducklake/duckdb_manager.hpp"
+#include "pgducklake/metadata_schema.hpp"
 
 #include <duckdb/common/string_util.hpp>
 #include <duckdb/parser/keyword_helper.hpp>
@@ -97,7 +98,7 @@ DECLARE_PG_FUNCTION(ducklake_freeze) {
 	batch += duckdb::StringUtil::Format("ATTACH %s AS %s;\n", duckdb::KeywordHelper::WriteQuoted(output_path).c_str(),
 	                                    pgducklake::FROZEN_DB);
 
-	Oid metadata_schema = get_namespace_oid(PGDUCKLAKE_PG_SCHEMA, false);
+	Oid metadata_schema = pgducklake::MetadataSchemaOid();
 	for (auto &table : pgducklake::metadata_tables) {
 		// A catalog in an older format lacks the tables later formats added.
 		if (!OidIsValid(get_relname_relid(table, metadata_schema))) {
@@ -105,9 +106,10 @@ DECLARE_PG_FUNCTION(ducklake_freeze) {
 		}
 		bool empty = (strcmp(table, "ducklake_files_scheduled_for_deletion") == 0 ||
 		              strcmp(table, "ducklake_inlined_data_tables") == 0);
-		batch += duckdb::StringUtil::Format("CREATE TABLE %s.main.%s AS SELECT * FROM pgduckdb." PGDUCKLAKE_PG_SCHEMA
-		                                    ".%s%s;\n",
-		                                    pgducklake::FROZEN_DB, table, table, empty ? " WHERE false" : "");
+		batch += duckdb::StringUtil::Format("CREATE TABLE %s.main.%s AS SELECT * FROM pgduckdb.%s.%s%s;\n",
+		                                    pgducklake::FROZEN_DB, table,
+		                                    duckdb::SQLQuotedIdentifier::ToString(pgducklake::MetadataSchemaName()),
+		                                    table, empty ? " WHERE false" : "");
 	}
 
 	try {

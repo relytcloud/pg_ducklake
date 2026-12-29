@@ -48,6 +48,8 @@ public:
 	duckdb::string GetVersionString() override;
 
 	static bool IsInitialized();
+	// Metadata queries can run on DuckDB threads, which must not look the schema up in PostgreSQL.
+	static void SetAttachedSchema(const char *schema_name);
 	// In-process SPI backend has no DuckDB metadata connection: the base AttachMetadata
 	// ATTACHes on it (null here) and MetadataExists probes ducklake_metadata in a way that
 	// would abort the PG transaction if absent. Override both seams.

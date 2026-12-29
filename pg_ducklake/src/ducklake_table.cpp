@@ -11,6 +11,7 @@
 #include "pgducklake/volatile_buffer.hpp"
 #include "pgducklake/ducklake_types.hpp"
 #include "pgducklake/guc.hpp"
+#include "pgducklake/metadata_schema.hpp"
 
 #include <string>
 #include <vector>
@@ -693,12 +694,13 @@ DECLARE_PG_FUNCTION(ducklake_drop_table_trigger) {
 	pgducklake::ForgetDroppedVolatileBuffers();
 
 	/* Can't use pg_class here: the tables are already dropped. */
-	int ret = SPI_exec(R"(
+	const char *metadata = pgducklake::MetadataSchemaIdentifier();
+	int ret = SPI_exec(psprintf(R"(
 		SELECT cmds.schema_name, cmds.object_name,
 		       EXISTS (
 		         SELECT 1
-		         FROM ducklake.ducklake_table AS tbl
-		         JOIN ducklake.ducklake_schema AS schema
+		         FROM %s.ducklake_table AS tbl
+		         JOIN %s.ducklake_schema AS schema
 		           ON tbl.schema_id = schema.schema_id
 		         WHERE tbl.table_name = cmds.object_name
 		           AND schema.schema_name = cmds.schema_name
@@ -708,6 +710,7 @@ DECLARE_PG_FUNCTION(ducklake_drop_table_trigger) {
 		FROM pg_catalog.pg_event_trigger_dropped_objects() cmds
 		WHERE cmds.object_type = 'table'
 		)",
+	                            metadata, metadata),
 	                   0);
 
 	if (ret != SPI_OK_SELECT) {
@@ -1083,19 +1086,20 @@ DuckLakeTypeToPgType(const char *dl_type) {
  * already in pg_class. Caller must have an active SPI connection. */
 void
 SyncNewTables(const char *sid) {
+	const char *metadata = MetadataSchemaIdentifier();
 	std::string query = duckdb::StringUtil::Format(R"(
 		SELECT s.schema_name, t.table_name,
 		       c.column_name, c.column_type, c.nulls_allowed
-		FROM ducklake.ducklake_table t
-		JOIN ducklake.ducklake_schema s ON t.schema_id = s.schema_id
-		LEFT JOIN ducklake.ducklake_column c ON t.table_id = c.table_id
+		FROM %s.ducklake_table t
+		JOIN %s.ducklake_schema s ON t.schema_id = s.schema_id
+		LEFT JOIN %s.ducklake_column c ON t.table_id = c.table_id
 		  AND c.parent_column IS NULL
 		  AND c.end_snapshot IS NULL
 		WHERE t.begin_snapshot = %s
 		  AND s.end_snapshot IS NULL
 		ORDER BY t.table_id, c.column_order
 		)",
-	                                               sid);
+	                                               metadata, metadata, metadata, sid);
 
 	int ret = SPI_exec(query.c_str(), 0);
 	if (ret != SPI_OK_SELECT)
@@ -1193,13 +1197,14 @@ SyncNewTables(const char *sid) {
  * Caller must have an active SPI connection. */
 void
 SyncDroppedTables(const char *sid) {
+	const char *metadata = MetadataSchemaIdentifier();
 	std::string query = duckdb::StringUtil::Format(R"(
 		SELECT s.schema_name, t.table_name
-		FROM ducklake.ducklake_table t
-		JOIN ducklake.ducklake_schema s ON t.schema_id = s.schema_id
+		FROM %s.ducklake_table t
+		JOIN %s.ducklake_schema s ON t.schema_id = s.schema_id
 		WHERE t.end_snapshot = %s
 		)",
-	                                               sid);
+	                                               metadata, metadata, sid);
 
 	int ret = SPI_exec(query.c_str(), 0);
 	if (ret != SPI_OK_SELECT)

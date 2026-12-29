@@ -3,6 +3,7 @@
 #include "pgducklake/catalog_sync.hpp"
 #include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/guc.hpp"
+#include "pgducklake/metadata_schema.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -144,29 +145,31 @@ ReadPublicationState(const NativeInlineWriteBatch &batch, uint64_t changes_after
 	SPI_connect();
 	MemoryContext spi_context = CurrentMemoryContext;
 
+	const char *metadata = MetadataSchemaIdentifier();
 	StringInfoData query;
 	initStringInfo(&query);
 	appendStringInfo(&query,
 	                 "SELECT s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id, "
-	                 "       (SELECT value FROM ducklake.ducklake_metadata WHERE key = 'version'), "
-	                 "       EXISTS (SELECT 1 FROM ducklake.ducklake_table "
+	                 "       (SELECT value FROM %s.ducklake_metadata WHERE key = 'version'), "
+	                 "       EXISTS (SELECT 1 FROM %s.ducklake_table "
 	                 "               WHERE table_id = %llu AND end_snapshot IS NULL), "
-	                 "       (SELECT MAX(schema_version) FROM ducklake.ducklake_inlined_data_tables "
+	                 "       (SELECT MAX(schema_version) FROM %s.ducklake_inlined_data_tables "
 	                 "        WHERE table_id = %llu), "
 	                 "       ts.table_id, ts.record_count, ts.next_row_id, "
-	                 "       (SELECT COUNT(*) FROM ducklake.ducklake_snapshot_changes "
+	                 "       (SELECT COUNT(*) FROM %s.ducklake_snapshot_changes "
 	                 "        WHERE snapshot_id > %llu), "
-	                 "       (SELECT COUNT(changes_made) FROM ducklake.ducklake_snapshot_changes "
+	                 "       (SELECT COUNT(changes_made) FROM %s.ducklake_snapshot_changes "
 	                 "        WHERE snapshot_id > %llu), "
 	                 "       COALESCE((SELECT STRING_AGG(changes_made, ',' ORDER BY snapshot_id) "
-	                 "                 FROM ducklake.ducklake_snapshot_changes "
+	                 "                 FROM %s.ducklake_snapshot_changes "
 	                 "                 WHERE snapshot_id > %llu), '') "
-	                 "FROM ducklake.ducklake_snapshot s "
-	                 "LEFT JOIN ducklake.ducklake_table_stats ts ON ts.table_id = %llu "
-	                 "WHERE s.snapshot_id = (SELECT MAX(snapshot_id) FROM ducklake.ducklake_snapshot)",
-	                 (unsigned long long)batch.table_id, (unsigned long long)batch.table_id,
-	                 (unsigned long long)changes_after, (unsigned long long)changes_after,
-	                 (unsigned long long)changes_after, (unsigned long long)batch.table_id);
+	                 "FROM %s.ducklake_snapshot s "
+	                 "LEFT JOIN %s.ducklake_table_stats ts ON ts.table_id = %llu "
+	                 "WHERE s.snapshot_id = (SELECT MAX(snapshot_id) FROM %s.ducklake_snapshot)",
+	                 metadata, metadata, (unsigned long long)batch.table_id, metadata,
+	                 (unsigned long long)batch.table_id, metadata, (unsigned long long)changes_after, metadata,
+	                 (unsigned long long)changes_after, metadata, (unsigned long long)changes_after, metadata, metadata,
+	                 (unsigned long long)batch.table_id, metadata);
 
 	/* read_only=false gives each retry a fresh READ COMMITTED SPI snapshot. */
 	int ret = SPI_execute(query.data, false, 1);
@@ -224,8 +227,8 @@ ReadPublicationState(const NativeInlineWriteBatch &batch, uint64_t changes_after
 		resetStringInfo(&query);
 		appendStringInfo(&query,
 		                 "SELECT COALESCE(MAX(%srow_id) + 1, 0) "
-		                 "FROM ducklake.ducklake_inlined_data_%llu_%llu",
-		                 state.inlined_column_prefix, (unsigned long long)batch.table_id,
+		                 "FROM %s.ducklake_inlined_data_%llu_%llu",
+		                 state.inlined_column_prefix, metadata, (unsigned long long)batch.table_id,
 		                 (unsigned long long)batch.schema_version);
 		/* A child publication attempt sees its parent's prewritten tuples. They
 		 * are not part of the committed allocation base when no stats row exists. */
@@ -486,8 +489,8 @@ PrepareMergedColumnStats(const NativeInlineWriteBatch &batch, bool initializing)
 	initStringInfo(&query);
 	appendStringInfo(&query,
 	                 "SELECT column_id, min_value, max_value, contains_null, contains_nan, extra_stats "
-	                 "FROM ducklake.ducklake_table_column_stats WHERE table_id = %llu",
-	                 (unsigned long long)batch.table_id);
+	                 "FROM %s.ducklake_table_column_stats WHERE table_id = %llu",
+	                 MetadataSchemaIdentifier(), (unsigned long long)batch.table_id);
 	int ret = SPI_execute(query.data, false, 0);
 	if (ret != SPI_OK_SELECT) {
 		SPI_finish();
@@ -606,13 +609,13 @@ ApplyMergedColumnStats(const NativeInlineWriteBatch &batch, const PreparedColumn
 	StringInfoData query;
 	initStringInfo(&query);
 	appendStringInfo(&query, R"(
-		UPDATE ducklake.ducklake_table_column_stats s
+		UPDATE %s.ducklake_table_column_stats s
 		SET min_value = v.min_value, max_value = v.max_value,
 		    contains_null = v.contains_null, contains_nan = v.contains_nan,
 		    extra_stats = NULL
 		FROM (VALUES %s) AS v(column_id, min_value, max_value, contains_null, contains_nan)
 		WHERE s.table_id = %llu AND s.column_id = v.column_id)",
-	                 values.data, (unsigned long long)batch.table_id);
+	                 MetadataSchemaIdentifier(), values.data, (unsigned long long)batch.table_id);
 	int ret = SPI_execute(query.data, false, 0);
 	if (ret != SPI_OK_UPDATE || SPI_processed != changed_count) {
 		ereport(ERROR, (errcode(ERRCODE_DATA_CORRUPTED),
@@ -765,14 +768,15 @@ RunPublicationAttempt(const NativeInlineWriteBatch &batch, const PublicationStat
 	bool old_skip_snapshot_sync = skip_snapshot_sync;
 	volatile bool claimed = false;
 
+	const char *metadata = MetadataSchemaIdentifier();
 	StringInfoData claim_query;
 	initStringInfo(&claim_query);
 	appendStringInfo(&claim_query,
-	                 "INSERT INTO ducklake.ducklake_snapshot "
+	                 "INSERT INTO %s.ducklake_snapshot "
 	                 "(snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id) "
 	                 "VALUES (%llu, NOW(), %llu, %llu, %llu) "
 	                 "ON CONFLICT (snapshot_id) DO NOTHING RETURNING snapshot_id",
-	                 (unsigned long long)final_snapshot_id, (unsigned long long)state.schema_version,
+	                 metadata, (unsigned long long)final_snapshot_id, (unsigned long long)state.schema_version,
 	                 (unsigned long long)state.next_catalog_id, (unsigned long long)(state.next_file_id + 1));
 
 	SetAllowSubtransaction(true);
@@ -807,10 +811,10 @@ RunPublicationAttempt(const NativeInlineWriteBatch &batch, const PublicationStat
 			initStringInfo(&stats_query);
 			if (state.has_table_stats) {
 				appendStringInfo(&stats_query,
-				                 "UPDATE ducklake.ducklake_table_stats "
+				                 "UPDATE %s.ducklake_table_stats "
 				                 "SET record_count = %llu, next_row_id = %llu "
 				                 "WHERE table_id = %llu",
-				                 (unsigned long long)(state.record_count + batch.rows_inserted),
+				                 metadata, (unsigned long long)(state.record_count + batch.rows_inserted),
 				                 (unsigned long long)(final_row_id + batch.rows_inserted),
 				                 (unsigned long long)batch.table_id);
 				ret = SPI_execute(stats_query.data, false, 0);
@@ -822,10 +826,10 @@ RunPublicationAttempt(const NativeInlineWriteBatch &batch, const PublicationStat
 
 			} else {
 				appendStringInfo(&stats_query,
-				                 "INSERT INTO ducklake.ducklake_table_stats "
+				                 "INSERT INTO %s.ducklake_table_stats "
 				                 "(table_id, record_count, next_row_id, file_size_bytes) "
 				                 "VALUES (%llu, %llu, %llu, 0)",
-				                 (unsigned long long)batch.table_id, (unsigned long long)batch.rows_inserted,
+				                 metadata, (unsigned long long)batch.table_id, (unsigned long long)batch.rows_inserted,
 				                 (unsigned long long)(final_row_id + batch.rows_inserted));
 				ret = SPI_execute(stats_query.data, false, 0);
 				if (ret != SPI_OK_INSERT) {
@@ -837,12 +841,12 @@ RunPublicationAttempt(const NativeInlineWriteBatch &batch, const PublicationStat
 				resetStringInfo(&stats_query);
 				appendStringInfo(
 				    &stats_query,
-				    "INSERT INTO ducklake.ducklake_table_column_stats "
+				    "INSERT INTO %s.ducklake_table_column_stats "
 				    "(table_id, column_id, contains_null, contains_nan, min_value, max_value, extra_stats) "
 				    "SELECT %llu, column_id, NULL, NULL, NULL, NULL, NULL "
-				    "FROM ducklake.ducklake_column "
+				    "FROM %s.ducklake_column "
 				    "WHERE table_id = %llu AND end_snapshot IS NULL",
-				    (unsigned long long)batch.table_id, (unsigned long long)batch.table_id);
+				    metadata, (unsigned long long)batch.table_id, metadata, (unsigned long long)batch.table_id);
 				ret = SPI_execute(stats_query.data, false, 0);
 				if (ret != SPI_OK_INSERT) {
 					ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
@@ -856,10 +860,10 @@ RunPublicationAttempt(const NativeInlineWriteBatch &batch, const PublicationStat
 			StringInfoData changes_query;
 			initStringInfo(&changes_query);
 			appendStringInfo(&changes_query,
-			                 "INSERT INTO ducklake.ducklake_snapshot_changes "
+			                 "INSERT INTO %s.ducklake_snapshot_changes "
 			                 "(snapshot_id, changes_made, author, commit_message, commit_extra_info) "
 			                 "VALUES (%llu, 'inlined_insert:%llu', NULL, NULL, NULL)",
-			                 (unsigned long long)final_snapshot_id, (unsigned long long)batch.table_id);
+			                 metadata, (unsigned long long)final_snapshot_id, (unsigned long long)batch.table_id);
 			ret = SPI_execute(changes_query.data, false, 0);
 			if (ret != SPI_OK_INSERT) {
 				ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),

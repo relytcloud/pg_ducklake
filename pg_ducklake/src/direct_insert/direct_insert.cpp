@@ -6,6 +6,7 @@
 #include "pgducklake/guc.hpp"
 #include "pgducklake/direct_insert/inline_col_stats.hpp"
 #include "pgducklake/direct_insert/native_inline_writer.hpp"
+#include "pgducklake/metadata_schema.hpp"
 #include "pgducklake/pgducklake_metadata_manager.hpp"
 
 #include <unordered_map>
@@ -300,12 +301,12 @@ GetInlinedColumnTypes(uint64_t table_id, List *element_types, List **inlined_col
 	initStringInfo(&query);
 	appendStringInfo(&query, R"(
 SELECT column_type
-FROM ducklake.ducklake_column
+FROM %s.ducklake_column
 WHERE table_id = %llu
 AND end_snapshot IS NULL
 AND parent_column IS NULL
 ORDER BY column_order)",
-	                 (unsigned long long)table_id);
+	                 pgducklake::MetadataSchemaIdentifier(), (unsigned long long)table_id);
 
 	ret = SPI_execute(query.data, true, 0);
 	if (ret != SPI_OK_SELECT) {
@@ -1432,8 +1433,8 @@ DirectInsert_BeginCustomScan(CustomScanState *node, EState *estate, int eflags) 
 
 	StringInfoData buf;
 	initStringInfo(&buf);
-	appendStringInfo(&buf, "ducklake.ducklake_inlined_data_%llu_%llu", (unsigned long long)state->table_id,
-	                 (unsigned long long)state->schema_version);
+	appendStringInfo(&buf, "%s.ducklake_inlined_data_%llu_%llu", pgducklake::MetadataSchemaIdentifier(),
+	                 (unsigned long long)state->table_id, (unsigned long long)state->schema_version);
 	state->inlined_table_name = buf.data;
 
 	if (state->mode == DIRECT_INSERT_VALUES) {
@@ -1577,8 +1578,7 @@ DirectInsertIntoInlinedTable(DirectInsertScanState *state, NativeInlineWriteBatc
 	char relname[NAMEDATALEN];
 	snprintf(relname, sizeof(relname), "ducklake_inlined_data_%llu_%llu", (unsigned long long)state->table_id,
 	         (unsigned long long)state->schema_version);
-	Oid ducklake_nsp = get_namespace_oid("ducklake", false);
-	Oid relid = get_relname_relid(relname, ducklake_nsp);
+	Oid relid = get_relname_relid(relname, pgducklake::MetadataSchemaOid());
 	if (!OidIsValid(relid)) {
 		ereport(ERROR, (errcode(ERRCODE_UNDEFINED_TABLE), errmsg("inlined data table \"%s\" does not exist", relname)));
 	}
@@ -1701,8 +1701,7 @@ DirectInsertValuesIntoInlinedTable(DirectInsertScanState *state, NativeInlineWri
 	snprintf(relname, sizeof(relname), "ducklake_inlined_data_%llu_%llu", (unsigned long long)state->table_id,
 	         (unsigned long long)state->schema_version);
 
-	Oid ducklake_nsp = get_namespace_oid("ducklake", false);
-	Oid relid = get_relname_relid(relname, ducklake_nsp);
+	Oid relid = get_relname_relid(relname, pgducklake::MetadataSchemaOid());
 	if (!OidIsValid(relid)) {
 		ereport(ERROR, (errcode(ERRCODE_UNDEFINED_TABLE), errmsg("inlined data table \"%s\" does not exist", relname)));
 	}

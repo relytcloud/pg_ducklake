@@ -10,6 +10,7 @@
 #include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/ducklake_table.hpp"
 #include "pgducklake/ducklake_types.hpp"
+#include "pgducklake/metadata_schema.hpp"
 #include "pgducklake/sorted_by.hpp"
 
 #include <string>
@@ -569,20 +570,22 @@ SyncSortKeys(const char *sid) {
 	if (sort_synced_from_pg)
 		return;
 
+	const char *metadata = MetadataSchemaIdentifier();
+
 	/* New sort keys set */
 	std::string query = duckdb::StringUtil::Format(R"(
 		SELECT s.schema_name, t.table_name,
 		       se.expression, se.sort_direction, se.null_order
-		FROM ducklake.ducklake_sort_info si
-		JOIN ducklake.ducklake_sort_expression se USING (sort_id)
-		JOIN ducklake.ducklake_table t ON si.table_id = t.table_id
-		JOIN ducklake.ducklake_schema s ON t.schema_id = s.schema_id
+		FROM %s.ducklake_sort_info si
+		JOIN %s.ducklake_sort_expression se USING (sort_id)
+		JOIN %s.ducklake_table t ON si.table_id = t.table_id
+		JOIN %s.ducklake_schema s ON t.schema_id = s.schema_id
 		WHERE si.begin_snapshot = %s
 		  AND t.end_snapshot IS NULL
 		  AND s.end_snapshot IS NULL
 		ORDER BY t.table_id, se.sort_key_index
 		)",
-	                                               sid);
+	                                               metadata, metadata, metadata, metadata, sid);
 
 	int ret = SPI_exec(query.c_str(), 0);
 	if (ret != SPI_OK_SELECT)
@@ -652,19 +655,19 @@ SyncSortKeys(const char *sid) {
 	/* Sort keys reset */
 	query = duckdb::StringUtil::Format(R"(
 		SELECT DISTINCT s.schema_name, t.table_name
-		FROM ducklake.ducklake_sort_info si
-		JOIN ducklake.ducklake_table t ON si.table_id = t.table_id
-		JOIN ducklake.ducklake_schema s ON t.schema_id = s.schema_id
+		FROM %s.ducklake_sort_info si
+		JOIN %s.ducklake_table t ON si.table_id = t.table_id
+		JOIN %s.ducklake_schema s ON t.schema_id = s.schema_id
 		WHERE si.end_snapshot = %s
 		  AND t.end_snapshot IS NULL
 		  AND s.end_snapshot IS NULL
 		  AND NOT EXISTS (
-		    SELECT 1 FROM ducklake.ducklake_sort_info si2
+		    SELECT 1 FROM %s.ducklake_sort_info si2
 		    WHERE si2.table_id = si.table_id
 		      AND si2.begin_snapshot = %s
 		  )
 		)",
-	                                   sid, sid);
+	                                   metadata, metadata, metadata, sid, metadata, sid);
 
 	ret = SPI_exec(query.c_str(), 0);
 	if (ret != SPI_OK_SELECT)

@@ -3,6 +3,8 @@
 #include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/functions.hpp"
 #include "pgducklake/guc.hpp"
+#include "pgducklake/metadata_schema.hpp"
+#include "pgducklake/pgducklake_metadata_manager.hpp"
 
 #include <cstring>
 #include <filesystem>
@@ -58,9 +60,11 @@ ducklake_attach_catalog(bool migrate) {
 	 * pgducklake catalog itself, since pg_ducklake keeps metadata in PostgreSQL
 	 * rather than a separate DuckDB database, so DuckDB-native queries resolve
 	 * system functions through normal catalog search. */
+	const char *metadata_schema = pgducklake::MetadataSchemaName();
+	pgducklake::PgDuckLakeMetadataManager::SetAttachedSchema(metadata_schema);
 	duckdb::string query =
-	    "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " PGDUCKLAKE_DUCKDB_CATALOG
-	    "(METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG;
+	    "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " PGDUCKLAKE_DUCKDB_CATALOG "(METADATA_SCHEMA " +
+	    duckdb::SQLString::ToString(metadata_schema) + ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG;
 	if (migrate) {
 		query += ", DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION true";
 	} else if (creating_extension) {

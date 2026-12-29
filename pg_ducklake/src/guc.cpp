@@ -10,6 +10,7 @@ extern "C" {
 namespace pgducklake {
 
 char *default_table_path = strdup("");
+char *metadata_schema = strdup("ducklake");
 char *azure_transport_option_type = strdup("");
 double vacuum_delete_threshold = 0.1;
 bool enable_direct_insert = true;
@@ -57,6 +58,12 @@ InitGUCs() {
 	                           "Default directory path for DuckLake tables. If set, tables will be "
 	                           "created under this path.",
 	                           NULL, &default_table_path, "", PGC_USERSET, 0, NULL, NULL, NULL);
+
+	DefineCustomStringVariable("ducklake.metadata_schema",
+	                           "Schema that CREATE EXTENSION pg_ducklake creates for the DuckLake metadata tables.",
+	                           "Has no effect once the extension is installed; see ducklake.metadata_schema() for the "
+	                           "schema in use.",
+	                           &metadata_schema, "ducklake", PGC_USERSET, 0, NULL, NULL, NULL);
 
 	DefineCustomStringVariable("ducklake.azure_transport_option_type",
 	                           "Set the azure_transport_option_type for DuckDB Azure extension. Can be used to "

@@ -6,6 +6,7 @@
 #include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/direct_insert/native_inline_writer.hpp"
 #include "pgducklake/direct_insert/native_writer_queue.hpp"
+#include "pgducklake/metadata_schema.hpp"
 #include "pgducklake/pgducklake_metadata_manager.hpp"
 
 #include <storage/ducklake_metadata_manager.hpp>
@@ -93,6 +94,7 @@ DECLARE_PG_FUNCTION(ducklake_initialize) {
 		ereport(ERROR,
 		        (errcode(ERRCODE_DUPLICATE_SCHEMA), errmsg("DuckLake reserved schema \"ducklake\" is already in use")));
 	}
+	pgducklake::CreateMetadataSchema();
 
 	// First CREATE: SELECT 1 triggers Initialize() -> OnPostInit() -> attach. On
 	// DROP+CREATE in one backend DuckDB is already alive, so OnPostInit does not
@@ -120,8 +122,9 @@ DECLARE_PG_FUNCTION(ducklake_upgrade_ducklake_1_0_to_1_1) {
 	}
 
 	SPI_connect();
-	int ret =
-	    SPI_execute("SELECT value FROM ducklake.ducklake_metadata WHERE key = 'version' AND scope IS NULL", true, 1);
+	int ret = SPI_execute(psprintf("SELECT value FROM %s.ducklake_metadata WHERE key = 'version' AND scope IS NULL",
+	                               pgducklake::MetadataSchemaIdentifier()),
+	                      true, 1);
 	bool needs_migration = false;
 	if (ret == SPI_OK_SELECT && SPI_processed == 1) {
 		char *version = SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1);

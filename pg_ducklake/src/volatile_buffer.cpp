@@ -4,6 +4,7 @@
 #include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/ducklake_types.hpp"
 #include "pgducklake/guc.hpp"
+#include "pgducklake/metadata_schema.hpp"
 
 #include <string>
 #include <vector>
@@ -1152,11 +1153,11 @@ WriteBuffer(Oid relid, const std::vector<Oid> &data_relids, const std::vector<Oi
 
 void
 RecordFlush(Oid relid) {
-	SpiExec(R"(
+	SpiExec(duckdb::StringUtil::Format(R"(
 		UPDATE ducklake.volatile_buffer
-		SET flushed_snapshot = (SELECT max(snapshot_id) FROM ducklake.ducklake_snapshot)
-		WHERE relid = )" +
-	            std::to_string(relid),
+		SET flushed_snapshot = (SELECT max(snapshot_id) FROM %s.ducklake_snapshot)
+		WHERE relid = %d)",
+	                                   MetadataSchemaIdentifier(), relid),
 	        SPI_OK_UPDATE);
 }
 

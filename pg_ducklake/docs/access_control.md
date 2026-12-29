@@ -47,7 +47,8 @@ pg_ducklake creates three GROUP roles (NOLOGIN) at extension installation:
 Role names are configurable via `postgresql.conf` GUCs (set before
 `CREATE EXTENSION`). Set a GUC to an empty string to skip creating that role.
 
-All three roles have full access to the `ducklake` metadata schema (required
+All three roles have full access to the metadata schema (`ducklake`, or the one
+chosen with [`ducklake.metadata_schema`](settings.md#ducklakemetadata_schema); required
 for DuckDB's SPI-based metadata manager). `ducklake_superuser` also has `CREATE`
 on that schema, because DDL creates the inlined data tables there.
 
