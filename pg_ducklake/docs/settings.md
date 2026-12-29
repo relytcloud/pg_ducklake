@@ -38,6 +38,7 @@ Use `SELECT * FROM ducklake.options()` to list all DuckLake catalog options and 
 | [`ducklake.worker_arena_pages`](#ducklakeworker_arena_pages) | `64` | Reload (`SIGHUP`) |
 | [`ducklake.worker_duckdb_settings`](#ducklakeworker_duckdb_settings) | `""` | Superuser-only; per database |
 | [`ducklake.worker_memory_limit`](#ducklakeworker_memory_limit) | `0` | Reload (`SIGHUP`) |
+| [`ducklake.worker_oom_score_adj`](#ducklakeworker_oom_score_adj) | `""` | Reload (`SIGHUP`) |
 | [`ducklake.worker_page_size`](#ducklakeworker_page_size) | `1MB` | Reload (`SIGHUP`) |
 | [`ducklake.worker_reserved_pages`](#ducklakeworker_reserved_pages) | `1` | Reload (`SIGHUP`) |
 | [`ducklake.worker_temp_directory`](#ducklakeworker_temp_directory) | `""` | Reload (`SIGHUP`) |
@@ -295,9 +296,20 @@ Number of DuckDB threads of the shared worker's engine; `-1` uses DuckDB's defau
 
 ### `ducklake.worker_memory_limit`
 
-Memory limit of the shared worker's DuckDB engine, in megabytes; `0` keeps DuckDB's default (80% of RAM). Applied when the worker starts.
+Memory limit of the shared worker's DuckDB engine, in megabytes. Applied when the worker starts; the worker logs the limit it runs with.
+
+With `0` the worker computes the limit when it starts: the memory the server may use (the physical memory, or the cgroup limit of a container if that is lower) minus `shared_buffers`, halved, and halved again for every other database whose worker is running at that moment. The first worker gets 1/2, the second 1/4, and so on, so that all workers together stay below what `shared_buffers` leaves; the limit is never below 64 MB. A server with several DuckLake databases of unequal weight is better served by explicit limits per server, or by `memory_limit` in [`ducklake.worker_duckdb_settings`](#ducklakeworker_duckdb_settings) per database.
+
+The limit covers the buffers of DuckDB's operators and its caches. It does not cover everything the worker allocates (the threads' allocator caches, Parquet and HTTP buffers, the metadata of open files), nor the memory of the backends, so leave headroom: see [Memory](shared_worker.md#failures) for what happens beyond the limit and for the deployment settings that go with it.
 
 - **Default**: `0`
+- **Access**: Reload (`SIGHUP`)
+
+### `ducklake.worker_oom_score_adj`
+
+Linux only: the `oom_score_adj` (-1000 -- 1000) the shared worker writes for itself when it starts; empty leaves the value it inherits. A higher value makes the kernel's OOM killer prefer the worker, a lower one spares it. The kernel lets an unprivileged process lower its value only as far as a privileged process set it for the postmaster, so a negative value needs a postmaster started with one (see [Memory](shared_worker.md#failures)); a refused value is logged and the worker starts anyway. The worker logs the value it runs with.
+
+- **Default**: `""` (empty string)
 - **Access**: Reload (`SIGHUP`)
 
 ### `ducklake.allowed_directories`
@@ -315,7 +327,11 @@ A change applies once the worker has processed the reload, to statements dispatc
 
 ### `ducklake.worker_temp_directory`
 
-DuckDB temp directory of the shared worker's engine, so it can spill to disk under its memory limit. Empty disables spilling. Applied when the worker starts.
+DuckDB temp directory of the shared worker's engine, where operators spill to disk instead of failing at the memory limit. Applied when the worker starts.
+
+Empty uses `base/pgsql_tmp/pgsql_tmp_ducklake.<database oid>` in the PostgreSQL data directory: PostgreSQL removes what a crash left there when the server starts and leaves it out of base backups. The directory is on the volume of the data directory; name a directory on another volume if spilled data must not compete with tables (and with WAL, if `pg_wal` is on the same volume).
+
+The size of the directory is limited by PostgreSQL's `temp_file_limit` as the worker sees it when it starts (the limit of one process, and the worker is one process for all sessions); with `temp_file_limit = -1` DuckDB's default applies, 90% of the space that is free on the volume. `max_temp_directory_size` in [`ducklake.worker_duckdb_settings`](#ducklakeworker_duckdb_settings) overrides both, and `temp_directory = ''` there disables spilling.
 
 - **Default**: `""` (empty string)
 - **Access**: Reload (`SIGHUP`)

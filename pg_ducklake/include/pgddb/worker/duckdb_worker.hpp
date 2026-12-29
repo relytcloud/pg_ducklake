@@ -99,6 +99,8 @@ public:
 	};
 	// Registry entry for the current database; false while no worker is registered.
 	bool GetStats(Stats &stats);
+	// Workers of the cluster that run or start, the calling one included.
+	int WorkerCount();
 
 protected:
 	// Worker main thread, once at startup, inside a transaction: create and

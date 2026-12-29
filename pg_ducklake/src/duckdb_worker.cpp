@@ -22,10 +22,14 @@
 #include "pgducklake/guc.hpp"
 #include "pgducklake/pgducklake_metadata_manager.hpp"
 
+#include <cerrno>
 #include <deque>
 #include <exception>
+#include <fcntl.h>
+#include <fstream>
 #include <mutex>
 #include <string>
+#include <unistd.h>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -1267,6 +1271,58 @@ DuckLakeWorker::DuckLakeWorker()
                                     &worker_reserved_pages}) {
 }
 
+/* The kernel lets a process raise its score, and lower it as far as a privileged process lowered it for an
+ * ancestor (the postmaster started with a negative score), not further. */
+static void
+ApplyOomScoreAdj() {
+	if (worker_oom_score_adj[0] == '\0') {
+		return;
+	}
+#ifdef __linux__
+	int fd = open("/proc/self/oom_score_adj", O_WRONLY);
+	ssize_t length = (ssize_t)strlen(worker_oom_score_adj);
+	bool written = fd >= 0 && write(fd, worker_oom_score_adj, length) == length;
+	int write_errno = errno;
+	if (fd >= 0) {
+		close(fd);
+	}
+	if (!written) {
+		errno = write_errno;
+		ereport(LOG, (errmsg("pg_ducklake duckdb worker: could not set oom_score_adj to %s: %m", worker_oom_score_adj),
+		              errhint("Without privileges a process lowers its score only as far as a privileged process "
+		                      "lowered it for the postmaster.")));
+	}
+#else
+	ereport(LOG, (errmsg("pg_ducklake duckdb worker: \"ducklake.worker_oom_score_adj\" has no effect on this "
+	                     "platform")));
+#endif
+}
+
+static void
+LogEngineLimits(duckdb::Connection &con) {
+	auto result = con.Query(R"(
+		SELECT current_setting('memory_limit'), current_setting('temp_directory'),
+		       current_setting('max_temp_directory_size'), current_setting('threads')::VARCHAR
+	)");
+	if (result->HasError()) {
+		result->ThrowError();
+	}
+	auto chunk = result->Fetch();
+	auto value = [&](duckdb::idx_t column) {
+		return chunk->GetValue(column, 0).ToString();
+	};
+	std::string oom_score_adj;
+#ifdef __linux__
+	std::ifstream file("/proc/self/oom_score_adj");
+	if (std::getline(file, oom_score_adj)) {
+		oom_score_adj = ", oom_score_adj " + oom_score_adj;
+	}
+#endif
+	ereport(LOG,
+	        (errmsg("pg_ducklake duckdb worker: memory limit %s, temporary directory \"%s\" (limit %s), %s threads%s",
+	                value(0).c_str(), value(1).c_str(), value(2).c_str(), value(3).c_str(), oom_score_adj.c_str())));
+}
+
 DuckLakeWorker &
 DuckLakeWorker::Get() {
 	static DuckLakeWorker instance;
@@ -1284,6 +1340,8 @@ DuckLakeWorker::Prime() {
 	OverrideEnableLogging(*manager.GetDatabase().instance);
 	OverrideDeleteOrphanedFiles(*manager.GetDatabase().instance);
 	ApplyWorkerDuckdbSettings(*manager.GetConnection());
+	ApplyOomScoreAdj();
+	LogEngineLimits(*manager.GetConnection());
 	WorkerEngineStarted(*manager.GetDatabase().instance);
 	return manager.GetDatabase();
 }

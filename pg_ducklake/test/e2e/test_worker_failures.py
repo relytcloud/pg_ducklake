@@ -16,6 +16,7 @@ import os
 import shutil
 import signal
 import time
+from pathlib import Path
 
 import asyncpg
 import pytest
@@ -897,8 +898,8 @@ async def test_worker_sigkill_without_restart_after_crash(site):
 
 
 async def test_out_of_memory_fails_one_statement(site):
-    """A query over ducklake.worker_memory_limit, with and without a spill
-    directory, is an error of that statement only."""
+    """A query over ducklake.worker_memory_limit, without a spill directory
+    and over the limit of one, is an error of that statement only."""
     admin = await site.connect()
     spill = site.pg.pgdata / "wf_spill"
     spill.mkdir(exist_ok=True)
@@ -907,17 +908,19 @@ async def test_out_of_memory_fails_one_statement(site):
         " (SELECT DISTINCT a.i, b.i, a.s FROM lake a, lake b WHERE b.i <= 100) q"
     )
     cases = [
-        (None, "no temporary directory is specified"),
-        (spill, "This limit was set by the 'max_temp_directory_size' setting"),
+        (None, "temp_directory = ''", "no temporary directory is specified"),
+        (
+            spill,
+            "max_temp_directory_size = '32MiB'",
+            "This limit was set by the 'max_temp_directory_size' setting",
+        ),
     ]
-    for committed, (directory, reason) in enumerate(cases):
+    for committed, (directory, settings, reason) in enumerate(cases):
         await set_system(admin, "ducklake.worker_memory_limit", 128)
-        if directory:
-            await set_system(admin, "ducklake.worker_temp_directory", directory)
-            await admin.execute(
-                f"ALTER DATABASE {site.db} SET ducklake.worker_duckdb_settings ="
-                " $$max_temp_directory_size = '32MiB'$$"
-            )
+        await set_system(admin, "ducklake.worker_temp_directory", directory)
+        await admin.execute(
+            f"ALTER DATABASE {site.db} SET ducklake.worker_duckdb_settings = $${settings}$$"
+        )
         await stop_worker(admin)
         # A new backend: the database setting is read when a session starts.
         session = await site.connect()
@@ -945,6 +948,41 @@ async def test_out_of_memory_fails_one_statement(site):
         )[0].split("|")
         assert int(used) < 16 * 1024 * 1024 and int(spilled) == 0
         assert [p for p in spill.rglob("*") if p.is_file() and p.stat().st_size > 0] == []
+
+
+async def test_default_limits_of_the_engine(site):
+    """Without settings the worker spills below base/pgsql_tmp, logs its
+    limits, and a worker started beside another one gets half its memory."""
+    admin = await site.connect()
+    await start_worker(admin)
+    oid = await admin.fetchval("SELECT oid FROM pg_database WHERE datname = current_database()")
+    temp = site.pg.pgdata / "base" / "pgsql_tmp" / f"pgsql_tmp_ducklake.{oid}"
+    limit, directory = site.duckdb(
+        "SELECT current_setting('memory_limit'), current_setting('temp_directory')"
+    )[0].split("|")
+    assert Path(directory).resolve() == temp.resolve()
+    assert f'{WORKER}: memory limit {limit}, temporary directory "{directory}"' in site.log()
+
+    def mebibytes(setting):
+        value, unit = setting.split()
+        return float(value) * {"MiB": 1, "GiB": 1024}[unit]
+
+    other_db = f"{site.db}_other"
+    site.psql(f"CREATE DATABASE {other_db}", db="postgres")
+    try:
+        site.psql("CREATE EXTENSION pg_ducklake", db=other_db)
+        other = site.psql(
+            "SELECT * FROM ducklake.query($$SELECT current_setting('memory_limit')$$)",
+            db=other_db,
+        ).strip()
+        assert mebibytes(other) == pytest.approx(mebibytes(limit) / 2, rel=0.02)
+
+        await set_system(admin, "temp_file_limit", "32MB")
+        await stop_worker(admin)
+        await start_worker(admin)
+        assert site.duckdb("SELECT current_setting('max_temp_directory_size')") == ["32.0 MiB"]
+    finally:
+        site.psql(f"DROP DATABASE {other_db} WITH (FORCE)", db="postgres")
 
 
 async def test_engine_invalidation_restarts_the_worker(site):

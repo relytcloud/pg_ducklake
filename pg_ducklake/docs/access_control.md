@@ -133,7 +133,8 @@ and other answers taken from the catalog need no file.
   DuckDB's file system (for example `sqlite_scan()`) is not covered by the
   check; only `ducklake_superuser` members can call such functions.
 - **The engine's own directories**: its temporary directory
-  ([`ducklake.worker_temp_directory`](settings.md#ducklakeworker_temp_directory)),
+  ([`ducklake.worker_temp_directory`](settings.md#ducklakeworker_temp_directory),
+  by default below `base/pgsql_tmp`),
   extension directory and directory of persistent secrets. Statements of roles
   without file roles cannot name files there.
 - **DuckDB logging.** The log is engine-wide and is written by whichever

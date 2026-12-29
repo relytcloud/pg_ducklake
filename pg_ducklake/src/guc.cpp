@@ -58,10 +58,25 @@ int max_worker_sessions = 8;
 int worker_threads = -1;
 int worker_memory_limit = 0;
 char *worker_temp_directory = strdup("");
+char *worker_oom_score_adj = strdup("");
 char *worker_duckdb_settings = strdup("");
 int worker_page_size = 1024;
 int worker_arena_pages = 64;
 int worker_reserved_pages = 1;
+
+static bool
+CheckWorkerOomScoreAdjHook(char **newval, void **, GucSource) {
+	if ((*newval)[0] == '\0') {
+		return true;
+	}
+	char *end;
+	long value = strtol(*newval, &end, 10);
+	if (*end != '\0' || value < -1000 || value > 1000) {
+		GUC_check_errdetail("The value must be empty or an integer between -1000 and 1000.");
+		return false;
+	}
+	return true;
+}
 
 static bool
 CheckWorkerDuckdbSettingsHook(char **newval, void **, GucSource) {
@@ -217,15 +232,21 @@ InitGUCs() {
 	    "Applied when the worker starts.", &worker_threads, -1, -1, 1024, PGC_SIGHUP, 0, NULL, NULL, NULL);
 
 	DefineCustomIntVariable("ducklake.worker_memory_limit",
-	                        "Memory limit of the shared worker's DuckDB engine (0 = DuckDB default, 80% of RAM).",
+	                        "Memory limit of the shared worker's DuckDB engine (0 = a share of the memory that "
+	                        "shared_buffers leaves).",
 	                        "Applied when the worker starts.", &worker_memory_limit, 0, 0, INT_MAX, PGC_SIGHUP,
 	                        GUC_UNIT_MB, NULL, NULL, NULL);
 
 	DefineCustomStringVariable("ducklake.worker_temp_directory",
-	                           "DuckDB temp directory of the shared worker's engine, so it can spill under its "
-	                           "memory limit (empty = no spilling).",
+	                           "DuckDB temp directory of the shared worker's engine, where it spills under its "
+	                           "memory limit (empty = a directory below base/pgsql_tmp).",
 	                           "Applied when the worker starts.", &worker_temp_directory, "", PGC_SIGHUP, 0, NULL, NULL,
 	                           NULL);
+
+	DefineCustomStringVariable("ducklake.worker_oom_score_adj",
+	                           "Linux oom_score_adj the shared worker gives itself (empty = unchanged).",
+	                           "Applied when the worker starts.", &worker_oom_score_adj, "", PGC_SIGHUP, 0,
+	                           CheckWorkerOomScoreAdjHook, NULL, NULL);
 
 	DefineCustomStringVariable("ducklake.worker_duckdb_settings",
 	                           "Engine-wide DuckDB settings of the shared worker, as \"name = value; ...\".",

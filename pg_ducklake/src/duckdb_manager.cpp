@@ -8,6 +8,8 @@
 #include "pgducklake/guc.hpp"
 #include "pgducklake/pgducklake_metadata_manager.hpp"
 
+#include <algorithm>
+#include <climits>
 #include <cstring>
 #include <filesystem>
 
@@ -16,8 +18,10 @@
 #include "pgddb/utility/signal_guard.hpp"
 #include "pgddb/worker/duckdb_worker.hpp"
 
+#include <duckdb/common/local_file_system.hpp>
 #include <duckdb/common/virtual_file_system.hpp>
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/main/config.hpp>
 #include <duckdb/main/attached_database.hpp>
 #include <duckdb/main/database.hpp>
 #include <duckdb/main/database_manager.hpp>
@@ -34,11 +38,15 @@ extern "C" {
 #include "catalog/namespace.h"
 #include "catalog/pg_type.h"
 #include "commands/extension.h"
+#include "common/file_utils.h"
 #include "fmgr.h"
 #include "miscadmin.h"
 #include "nodes/pg_list.h"
+#include "storage/bufmgr.h"
+#include "storage/fd.h"
 #include "utils/builtins.h"
 #include "utils/elog.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
 
@@ -232,6 +240,31 @@ SetWorkerThreads(duckdb::ClientContext &context) {
 	}
 }
 
+/* In MiB; 0 if the memory of the system is unknown. Half of what shared_buffers leaves of the memory this
+ * process may use (DuckDB reads cgroup limits), halved again for every other worker of the cluster that runs
+ * when this one starts: the limits of all workers together stay below what shared_buffers leaves. */
+static int
+AutomaticMemoryLimit() {
+	const uint64_t MiB = 1024 * 1024;
+	const uint64_t minimum = 64;
+	duckdb::LocalFileSystem file_system;
+	uint64_t available = duckdb::DBConfig::GetSystemAvailableMemory(file_system);
+	if (available == duckdb::DBConfigOptions().maximum_memory) {
+		return 0;
+	}
+	uint64_t shared_buffers = (uint64_t)NBuffers * BLCKSZ;
+	uint64_t budget = available > shared_buffers ? available - shared_buffers : 0;
+	int workers = std::min(std::max(DuckLakeWorker::Get().WorkerCount(), 1), 32);
+	return (int)std::min<uint64_t>(std::max((budget >> workers) / MiB, minimum), INT_MAX);
+}
+
+/* PostgreSQL removes what is left in it when the server starts, and leaves it out of base backups. */
+static std::string
+DefaultTempDirectory() {
+	return duckdb::StringUtil::Format("%s/base/%s/%s_ducklake.%u", DataDir, PG_TEMP_FILES_DIR, PG_TEMP_FILE_PREFIX,
+	                                  MyDatabaseId);
+}
+
 DuckDBManager &
 DuckDBManager::Get() {
 	Assert(pgddb::InDuckdbWorker());
@@ -240,12 +273,17 @@ DuckDBManager::Get() {
 	}
 	if (!instance_->database) {
 		instance_->duckdb_threads = 1;
-		instance_->duckdb_maximum_memory = worker_memory_limit;
-		if (worker_temp_directory[0] != '\0') {
-			instance_->duckdb_temp_directory = strdup(worker_temp_directory);
-		}
+		instance_->duckdb_maximum_memory = worker_memory_limit > 0 ? worker_memory_limit : AutomaticMemoryLimit();
+		instance_->duckdb_temp_directory =
+		    strdup(worker_temp_directory[0] != '\0' ? worker_temp_directory : DefaultTempDirectory().c_str());
 		instance_->Initialize();
-		SetWorkerThreads(*instance_->connection->context);
+		auto &context = *instance_->connection->context;
+		SetWorkerThreads(context);
+		// The worker is one process, so the limit of a process on temporary files is its limit too.
+		if (temp_file_limit >= 0) {
+			DuckDBQueryOrThrow(
+			    context, duckdb::StringUtil::Format("SET GLOBAL max_temp_directory_size = '%dKiB'", temp_file_limit));
+		}
 	}
 	return *instance_;
 }

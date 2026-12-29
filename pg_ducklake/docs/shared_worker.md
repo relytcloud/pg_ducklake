@@ -133,6 +133,7 @@ rule in full.
 | [`ducklake.worker_arena_pages`](settings.md#ducklakeworker_arena_pages) | Pages shared by all statements in the worker |
 | [`ducklake.worker_duckdb_settings`](settings.md#ducklakeworker_duckdb_settings) | Engine-wide DuckDB settings, per database |
 | [`ducklake.worker_memory_limit`](settings.md#ducklakeworker_memory_limit) | Memory limit of the worker's engine |
+| [`ducklake.worker_oom_score_adj`](settings.md#ducklakeworker_oom_score_adj) | Linux OOM score adjustment of the worker |
 | [`ducklake.worker_page_size`](settings.md#ducklakeworker_page_size) | Size of one page |
 | [`ducklake.worker_reserved_pages`](settings.md#ducklakeworker_reserved_pages) | Pages reserved for each statement in the worker |
 | [`ducklake.worker_temp_directory`](settings.md#ducklakeworker_temp_directory) | Spill directory for the worker's engine |
@@ -323,12 +324,53 @@ and deletes their files, and so does a worker that finds its postmaster
 gone, before it exits by itself. An immediate shutdown leaves the files
 behind as a crash does. No shutdown waits for the worker's statements.
 
-**Memory.** A query that exceeds `ducklake.worker_memory_limit`, or the
-limit of the spill directory, fails with DuckDB's `Out of Memory Error`; the
-worker and the other statements go on and the memory is free again. If the
-operating system kills the worker for its memory instead, that is the crash
-restart described above for every database of the server, so keep the limit
-below what the system grants the process.
+**Memory.** A query that reaches the worker's memory limit spills to the
+worker's temporary directory; one that cannot spill, or exceeds the limit of
+that directory, fails with DuckDB's `Out of Memory Error`. The worker and the
+other statements go on and the memory is free again. If the operating system
+kills the worker for its memory instead, that is the crash restart described
+above for every database of the server. The defaults are chosen to make the
+first outcome the likely one, and the deployment decides the rest:
+
+- *The limit.* By default each worker limits its engine to a share of the
+  memory that `shared_buffers` leaves, counting a container's cgroup limit
+  (see [`ducklake.worker_memory_limit`](settings.md#ducklakeworker_memory_limit)),
+  and logs it when it starts:
+  `pg_ducklake duckdb worker: memory limit 7.9 GiB, temporary directory "..." (limit ...), 8 threads, oom_score_adj 0`.
+  There is one worker per database with DuckLake tables in use, and their
+  limits add up.
+- *Memory outside the limit.* DuckDB's limit is not a limit of the process:
+  allocator caches of the threads, Parquet and network buffers and the
+  backends' own memory (`work_mem`, result sets) come on top. Size the
+  machine or the container so that `shared_buffers`, the workers' limits and
+  that headroom fit; fewer threads
+  ([`ducklake.worker_threads`](settings.md#ducklakeworker_threads)) mean less
+  memory outside the limit.
+- *Spill space.* The default temporary directory is below
+  `base/pgsql_tmp` in the data directory, limited by `temp_file_limit` or
+  else to 90% of the free space (see
+  [`ducklake.worker_temp_directory`](settings.md#ducklakeworker_temp_directory)).
+  Set one of the two limits, or use another volume, where a full data volume
+  would stop the server.
+- *The OOM killer (Linux).* Whichever PostgreSQL process the kernel kills,
+  the server restarts all of them, so what matters is that the kernel does
+  not kill the postmaster and that it has no reason to kill anything. Follow
+  PostgreSQL's advice: avoid memory overcommit (`vm.overcommit_memory = 2`)
+  where the machine is dedicated to the server, and start the postmaster
+  with `oom_score_adj = -1000` (or `-900`) and
+  `PG_OOM_ADJUST_FILE=/proc/self/oom_score_adj` in its environment, which
+  resets the score of every child process, the worker included, to
+  `PG_OOM_ADJUST_VALUE` (default `0`). The worker is usually the largest
+  process and therefore the kernel's first choice.
+  [`ducklake.worker_oom_score_adj`](settings.md#ducklakeworker_oom_score_adj)
+  changes the worker's score alone; lowering it only moves the kill to a
+  backend, with the same restart, so the limit is the protection and the
+  score is not.
+- *Containers.* Give the container a memory limit; the automatic limit
+  follows it. Under Kubernetes set the memory request equal to the limit
+  (Guaranteed QoS), which lowers the score of all processes of the pod.
+  [docker/README.md](../docker/README.md#memory) has the `docker run`
+  options.
 
 **A worker that makes no progress.** A backend never waits for the worker
 uninterruptibly: `statement_timeout`, a cancel and `pg_terminate_backend()`

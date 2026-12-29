@@ -46,6 +46,7 @@ extern int max_worker_sessions;
 extern int worker_threads;
 extern int worker_memory_limit;
 extern char *worker_temp_directory;
+extern char *worker_oom_score_adj;
 extern char *worker_duckdb_settings;
 extern int worker_page_size;
 extern int worker_arena_pages;

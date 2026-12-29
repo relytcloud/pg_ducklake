@@ -1837,6 +1837,20 @@ DuckdbWorker::Main(Oid database_oid) {
 	}
 }
 
+int
+DuckdbWorker::WorkerCount() {
+	if (!g_shmem) {
+		return 0;
+	}
+	int count = 0;
+	SpinLockAcquire(&g_shmem->lock);
+	for (auto &entry : g_shmem->entries) {
+		count += entry.state != WORKER_EMPTY;
+	}
+	SpinLockRelease(&g_shmem->lock);
+	return count;
+}
+
 bool
 DuckdbWorker::GetStats(Stats &stats) {
 	if (!g_shmem) {
