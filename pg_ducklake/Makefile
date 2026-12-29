@@ -155,6 +155,20 @@ format:
 check-format:
 	clang-format --dry-run -Werror $(FORMAT_FILES)
 
+# Writes compile_commands.json at the repo root from a dry run; compiles nothing.
+.PHONY: clangd
+clangd:
+	@$(MAKE) --no-print-directory -n -B $(OBJS) | awk -v dir="$(CURDIR)" ' \
+		BEGIN { print "[" } \
+		/ -c -o [^ ]+\.o [^ ]+\.(cpp|c)( |$$)/ { \
+			cmd = $$0; gsub(/\\/, "\\\\", cmd); gsub(/"/, "\\\"", cmd); \
+			for (i = 1; i < NF; i++) if ($$i == "-o") src = $$(i + 2); \
+			printf "%s  {\"directory\": \"%s\", \"file\": \"%s\", \"command\": \"%s\"}", sep, dir, src, cmd; \
+			sep = ",\n" \
+		} \
+		END { print "\n]" }' > $(ROOT_DIR)/compile_commands.json
+	@echo "wrote $(ROOT_DIR)/compile_commands.json"
+
 installcheck: all install
 	$(MAKE) check-regression check-isolation
 
