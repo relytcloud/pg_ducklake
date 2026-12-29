@@ -1180,6 +1180,8 @@ DuckLakeWorker::VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &f
 		set.scope = duckdb::SetScope::SESSION;
 		return;
 	}
+	/* TODO: user attaches are engine-wide: DatabaseManager has no per-connection hook, so scoping them
+	 * needs per-backend aliases as for the DuckLake attach. */
 	case duckdb::StatementType::ATTACH_STATEMENT:
 	case duckdb::StatementType::DETACH_STATEMENT: {
 		bool attaches = statement.type == duckdb::StatementType::ATTACH_STATEMENT;
@@ -1359,7 +1361,9 @@ RefreshWorkerConnection() {
 }
 
 /* Re-applies SERVER / USER MAPPING changes (the syscache callbacks mark the
- * secrets stale) to the shared engine before a session starts. Failures only warn. */
+ * secrets stale) to the shared engine before a session starts. Failures only warn.
+ * TODO: scope secrets per backend with a SecretStorage (SecretManager::LoadSecretStorage) that
+ * resolves the caller's user mapping from the transaction's ClientContext, or DuckDB's "connection" storage. */
 void
 DuckLakeWorker::BeforeSession() {
 	StartTransactionCommand();
