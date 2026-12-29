@@ -18,13 +18,13 @@ namespace pgddb {
 enum class FrameTag : uint8_t {
 	// backend -> worker
 	QUERY = 1,      // the query to run or describe: sql, parameters, session settings
-	RPC_REPLY = 2,  // reply to an RPC frame; payload is extension-defined and holds no rows
+	RPC_REPLY = 2,  // reply to an RPC frame: how many lent pages were written, then an extension-defined payload
 	CHUNK_FREE = 3, // the backend is done with a result page
 	// worker -> backend
 	SCHEMA = 10,      // result columns, sent once before any page
 	DONE = 12,        // the result is complete
 	QUERY_ERROR = 13, // the query failed: exception type + message
-	RPC = 14,         // the worker needs the backend; may lend a page for the rows of the answer
+	RPC = 14,         // the worker needs the backend; may lend pages for the rows of the answer
 	CHUNK_REF = 15,   // a result page the worker wrote
 };
 
@@ -69,27 +69,28 @@ struct ResultSchema {
 
 // Encoders return the complete frame (tag + payload).
 std::string EncodeQueryFrame(const QueryFrame &frame);
-std::string EncodeRpcReplyFrame(const std::string &payload);
+// `pages_used`: how many of the request's lent pages were written, in their order.
+std::string EncodeRpcReplyFrame(const std::string &payload, uint32_t pages_used);
 std::string EncodeSchemaFrame(const ResultSchema &schema);
 std::string EncodeDoneFrame();
 std::string EncodeErrorFrame(const duckdb::ErrorData &error);
 // `error` with its raw message replaced.
 duckdb::ErrorData ErrorWithMessage(const duckdb::ErrorData &error, const std::string &message);
-// `page` is the arena page lent for the reply's rows, or NO_ARENA_PAGE.
-std::string EncodeRpcFrame(const std::string &payload, uint32_t page);
+// `pages` are the arena pages lent for the reply's rows, to be written in this order.
+std::string EncodeRpcFrame(const std::string &payload, const std::vector<uint32_t> &pages);
 
 // Decoders take a complete frame; the tag must match the decoder.
 FrameTag DecodeFrameTag(const char *data, size_t len);
 QueryFrame DecodeQueryFrame(const char *data, size_t len);
-std::string DecodeRpcReplyFrame(const char *data, size_t len);
-std::string DecodeRpcFrame(const char *data, size_t len, uint32_t &page);
+std::string DecodeRpcReplyFrame(const char *data, size_t len, uint32_t &pages_used);
+std::string DecodeRpcFrame(const char *data, size_t len, std::vector<uint32_t> &pages);
 ResultSchema DecodeSchemaFrame(const char *data, size_t len);
 duckdb::ErrorData DecodeErrorFrame(const char *data, size_t len);
 
 // Arena pages carry every row that crosses between a backend and the worker:
 // the worker writes result pages and the backend reads them, the backend
-// writes the rows the worker asked it for into a page the worker lent and the
-// worker reads them. A page holds either rows, laid out so the reader uses
+// writes the rows the worker asked it for into the pages the worker lent and
+// the worker reads them. A page holds either rows, laid out so the reader uses
 // them in place (fixed-width columns as their flat vector data, text and blob
 // columns as offsets plus bytes, each with an optional validity mask), or one
 // part of a serialized chunk, which the reader copies out and decodes once the
@@ -137,6 +138,11 @@ public:
 	duckdb::unique_ptr<duckdb::DataChunk> Read(const char *page, size_t capacity,
 	                                           const duckdb::vector<duckdb::LogicalType> &types, bool &in_place,
 	                                           duckdb::shared_ptr<void> owner = nullptr);
+	// Parts of a serialized chunk were read and its last part is still missing.
+	bool
+	Partial() const {
+		return !bytes_.empty();
+	}
 
 private:
 	std::string bytes_;

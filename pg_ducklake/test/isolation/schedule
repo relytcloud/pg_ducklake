@@ -54,3 +54,4 @@ test: ducklake/transaction/transaction_conflicts_rename
 test: ducklake/transaction/transaction_conflicts_replaced_delete_file
 test: shared_worker_concurrent
 test: shared_worker_pages
+test: shared_worker_lending

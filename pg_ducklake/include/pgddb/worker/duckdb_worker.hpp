@@ -17,9 +17,10 @@
 // The rings of a dispatch are its control plane and the worker's page arena
 // is the data plane: no row travels on a ring. The worker writes result rows
 // into arena pages and the backend reads them in place; for rows the worker
-// needs from the backend it lends a page with the RPC, the backend writes the
-// rows into it and the worker reads them in place. Only the worker takes and
-// accounts pages, so a backend never waits for the arena.
+// needs from the backend it lends pages with the RPC, the backend writes the
+// rows into as many of them as it has rows for and the worker reads them in
+// place. Only the worker takes and accounts pages, so a backend never waits
+// for the arena.
 //
 // A dispatch creates a small dsm segment (header + two shm_mq rings; a frame
 // larger than a ring is streamed through it), posts its
@@ -93,6 +94,8 @@ public:
 		uint64_t total_sessions;
 		int arena_pages;
 		int free_arena_pages;
+		uint64_t page_requests; // requests that lent pages to a backend
+		uint64_t lent_pages;    // pages lent with them
 	};
 	// Registry entry for the current database; false while no worker is registered.
 	bool GetStats(Stats &stats);
@@ -117,9 +120,11 @@ protected:
 	}
 	// Backend, inside the dispatching statement: answer an RPC from the worker.
 	// `dispatch` identifies the dispatched query within this backend. Rows of
-	// the answer go into `page` (null if the worker lent none), written with a
-	// PageWriter; the returned reply is control data only and must stay small.
-	virtual std::string ServeRequest(uint64_t dispatch, const std::string &request, char *page, size_t page_size) = 0;
+	// the answer go into `pages` (empty if the worker lent none), each written
+	// with a PageWriter, in order; `pages_used` says how many were written. The
+	// returned reply is control data only.
+	virtual std::string ServeRequest(uint64_t dispatch, const std::string &request, const std::vector<char *> &pages,
+	                                 size_t page_size, uint32_t &pages_used) = 0;
 	// Backend: a dispatched query ended, so what was kept to answer its requests
 	// can go. `in_statement` is false when the dispatch was dropped instead
 	// (cancel, end of its transaction, exit); PostgreSQL must not be called then.
@@ -141,7 +146,7 @@ bool InDuckdbWorker();
 bool OnWorkerMainThread();
 // Worker: true if `context` is a dispatched session's connection.
 bool HasWorkerSession(duckdb::ClientContext &context);
-// Worker: an arena page taken for rows that a session's backend writes. It
+// Worker: an arena page lent for rows that a session's backend writes. It
 // goes back to the arena with the last reference to it.
 class SessionPage {
 public:
@@ -157,12 +162,12 @@ public:
 	Size() const {
 		return size_;
 	}
-	// The page is one of the session's reserved pages: its rows must be copied
-	// out and the page released before DuckDB runs on. Any other page may stay
-	// referenced by the vectors that were read from it.
+	// The vectors read from the page may keep referencing it. Rows of any other
+	// page must be copied out and the page released before DuckDB runs on: a
+	// reserved page of the session, or an overflow page beyond its quota.
 	bool
-	Reserved() const {
-		return reserved_;
+	InPlace() const {
+		return in_place_;
 	}
 	uint32_t
 	Number() const {
@@ -171,22 +176,30 @@ public:
 
 private:
 	friend struct WorkerInternals;
-	SessionPage(uint64_t session, uint32_t page, char *data, size_t size, bool reserved);
+	SessionPage(uint64_t session, uint32_t page, char *data, size_t size, bool reserved, bool in_place);
 
 	uint64_t session_;
 	uint32_t page_;
 	char *data_;
 	size_t size_;
 	bool reserved_;
+	bool in_place_;
 };
 
-// Worker, any thread: take a page for the session owning `context`; waits
-// while the session has neither a reserved page nor an overflow page free.
-duckdb::shared_ptr<SessionPage> AcquireSessionPage(duckdb::ClientContext &context);
+using SessionPages = std::vector<duckdb::shared_ptr<SessionPage>>;
+
+// The most pages one request lends.
+constexpr uint32_t MAX_LENT_PAGES = 8;
+
 // Worker, any thread: round-trip a request to the backend that dispatched the
-// session owning `context`, lending it `page` for the rows of its answer.
-// Throws once that backend is gone.
-std::string WorkerSessionRequest(duckdb::ClientContext &context, const std::string &request,
-                                 const SessionPage *page = nullptr);
+// session owning `context`. With `pages`, the request lends the backend up to
+// `want_pages` pages for the rows of its answer and `pages` receives the ones
+// it wrote, in order; the others are free again. The request waits for its
+// first page only, while the session has neither a reserved page nor an
+// overflow page free, and takes the others from free overflow within the
+// session's quota, so it may lend fewer than asked. Throws once that backend
+// is gone.
+std::string WorkerSessionRequest(duckdb::ClientContext &context, const std::string &request, uint32_t want_pages = 0,
+                                 SessionPages *pages = nullptr);
 
 } // namespace pgddb

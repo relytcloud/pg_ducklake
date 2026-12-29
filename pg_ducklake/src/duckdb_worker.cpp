@@ -22,6 +22,7 @@
 #include "pgducklake/guc.hpp"
 #include "pgducklake/pgducklake_metadata_manager.hpp"
 
+#include <deque>
 #include <exception>
 #include <mutex>
 #include <string>
@@ -102,18 +103,21 @@ constexpr const char *CONNECTION_ID_SETTING = "pgducklake_connection_id";
 constexpr uint64_t WORKER_CONNECTION_ID = UINT64_MAX;
 
 /*
- * Reply to a request that yields rows (QUERY, TABLE, ROWS, FETCH). The rows are in the page lent with the
- * request; the reply is: status, cursor id (0 once nothing follows), and when the request opened the cursor
- * its statement type and a SCHEMA frame. An error reply is the status followed by a QUERY_ERROR frame.
+ * Reply to a request that yields rows (QUERY, TABLE, ROWS, FETCH). The rows are in the pages lent with the
+ * request, as many as the reply's frame says were written; the reply is: status, cursor id (0 once nothing
+ * follows), and when the request opened the cursor its statement type and a SCHEMA frame. A reply to a query
+ * that failed is the status followed by a QUERY_ERROR frame.
  */
-constexpr char ROWS_REPLY_ERROR = 'E';
-constexpr char ROWS_REPLY_PAGE = 'P';  // the page was written
-constexpr char ROWS_REPLY_EMPTY = 'N'; // no rows
+constexpr char ROWS_REPLY_ERROR = 'E';  // the query failed; no page was written
+constexpr char ROWS_REPLY_ROWS = 'R';   // rows or none, by the number of pages written
+constexpr char ROWS_REPLY_FAILED = 'F'; // pages were written, then the query failed
 
 /*
  * Worker: the rows of a SELECT that the session's backend runs through a
- * cursor, read page by page. The backend writes each page; the worker reads it
- * in place if the page may stay referenced, and copies its rows out if not.
+ * cursor. A request lends the backend pages to write the next rows into: one
+ * when the cursor opens, then twice as many each time the scan comes back for
+ * more, so a scan that stops early reads little ahead. The worker reads a
+ * page in place if it may stay referenced, and copies its rows out if not.
  */
 class BackendCursor {
 public:
@@ -149,13 +153,19 @@ public:
 	Scan(duckdb::DataChunk &output) {
 		std::lock_guard<std::mutex> lock(mutex_);
 		for (;;) {
-			if (rows_) {
-				auto rows = std::move(rows_);
+			if (!rows_.empty()) {
+				auto rows = std::move(rows_.front());
+				rows_.pop_front();
 				if (rows->size() > 0) {
 					// The vectors keep the page they were read from, if any.
 					output.Reference(*rows);
 					return;
 				}
+				continue;
+			}
+			if (late_error_.HasError()) {
+				Fail(std::move(late_error_));
+				return;
 			}
 			if (id_ == 0) {
 				return;
@@ -164,28 +174,40 @@ public:
 			if (!session) {
 				throw duckdb::IOException("the duckdb worker session of a backend cursor is gone");
 			}
-			Request(*session, WORKER_REQUEST_FETCH + std::string((const char *)&id_, sizeof(id_)), false);
+			Request(*session, FetchRequest(), false);
 		}
 	}
 
 private:
-	// One round trip with a page lent, and more while a serialized chunk is incomplete.
+	std::string
+	FetchRequest() const {
+		return WORKER_REQUEST_FETCH + std::string((const char *)&id_, sizeof(id_));
+	}
+
+	void
+	Fail(duckdb::ErrorData error) {
+		id_ = 0;
+		error_ = std::move(error);
+		late_error_ = duckdb::ErrorData();
+		if (throw_errors_) {
+			error_.Throw();
+		}
+	}
+
+	// One round trip, and more while a serialized chunk is incomplete.
 	void
 	Request(duckdb::ClientContext &session, std::string request, bool opens) {
 		// Rows read while opening wait in the cursor for its first scan.
 		bool keeps_rows = opens;
-		auto page = pgddb::AcquireSessionPage(session);
 		for (;;) {
-			auto reply = pgddb::WorkerSessionRequest(session, request, page.get());
+			pgddb::SessionPages pages;
+			auto reply = pgddb::WorkerSessionRequest(session, request, lend_, &pages);
+			lend_ = duckdb::MinValue<uint32_t>(lend_ * 2, pgddb::MAX_LENT_PAGES);
 			if (reply.empty()) {
 				throw duckdb::IOException("malformed duckdb worker cursor reply");
 			}
 			if (reply[0] == ROWS_REPLY_ERROR) {
-				id_ = 0;
-				error_ = pgddb::DecodeErrorFrame(reply.data() + 1, reply.size() - 1);
-				if (throw_errors_) {
-					error_.Throw();
-				}
+				Fail(pgddb::DecodeErrorFrame(reply.data() + 1, reply.size() - 1));
 				return;
 			}
 			size_t header = 1 + sizeof(id_) + (opens ? 1 : 0);
@@ -201,29 +223,34 @@ private:
 					names_.emplace_back(name);
 				}
 				opens = false;
+			} else if (reply[0] == ROWS_REPLY_FAILED) {
+				// The rows read before the failure come first.
+				id_ = 0;
+				late_error_ = pgddb::DecodeErrorFrame(reply.data() + header, reply.size() - header);
 			}
-			if (reply[0] != ROWS_REPLY_PAGE) {
+			for (auto &page : pages) {
+				bool in_place;
+				auto rows = reader_.Read(page->Data(), page->Size(), types_, in_place, page);
+				if (!rows) {
+					continue;
+				}
+				if (in_place && (!page->InPlace() || keeps_rows)) {
+					// Such a page goes back before DuckDB runs on, and only an
+					// overflow page within the session's quota keeps rows.
+					auto copy = duckdb::make_uniq<duckdb::DataChunk>();
+					copy->Initialize(duckdb::Allocator::DefaultAllocator(), types_);
+					rows->Copy(*copy);
+					rows = std::move(copy);
+				}
+				rows_.push_back(std::move(rows));
+			}
+			if (!reader_.Partial() || late_error_.HasError()) {
 				return;
 			}
-			bool in_place;
-			auto rows = reader_.Read(page->Data(), page->Size(), types_, in_place, page);
-			if (!rows) {
-				if (id_ == 0) {
-					throw duckdb::IOException("the backend closed a cursor in the middle of a row");
-				}
-				request = WORKER_REQUEST_FETCH + std::string((const char *)&id_, sizeof(id_));
-				continue;
+			if (id_ == 0) {
+				throw duckdb::IOException("the backend closed a cursor in the middle of a row");
 			}
-			if (in_place && (page->Reserved() || keeps_rows)) {
-				// The session's reserved page goes back before DuckDB runs on, and
-				// only vectors handed to DuckDB keep a page.
-				auto copy = duckdb::make_uniq<duckdb::DataChunk>();
-				copy->Initialize(duckdb::Allocator::DefaultAllocator(), types_);
-				rows->Copy(*copy);
-				rows = std::move(copy);
-			}
-			rows_ = std::move(rows);
-			return;
+			request = FetchRequest();
 		}
 	}
 
@@ -231,13 +258,17 @@ private:
 	duckdb::weak_ptr<duckdb::ClientContext> session_;
 	bool throw_errors_;
 	uint64_t id_ = 0;
+	// Pages the next request asks for.
+	uint32_t lend_ = 1;
 	duckdb::StatementType statement_type_ = duckdb::StatementType::SELECT_STATEMENT;
 	duckdb::vector<duckdb::LogicalType> types_;
 	duckdb::vector<duckdb::Identifier> names_;
 	duckdb::ErrorData error_;
+	// The backend's query failed after the rows that are still to be scanned.
+	duckdb::ErrorData late_error_;
 	pgddb::PageReader reader_;
 	// Rows read and not handed to a scan yet.
-	duckdb::unique_ptr<duckdb::DataChunk> rows_;
+	std::deque<duckdb::unique_ptr<duckdb::DataChunk>> rows_;
 };
 
 /* Worker: a SELECT of the session's backend that can be scanned more than once, each time through its own cursor. */
@@ -1280,14 +1311,17 @@ DuckLakeWorker::DispatchEnded(uint64_t dispatch, bool in_statement) {
 	}
 }
 
-/* Backend: the control reply for rows written into the worker's page (see ROWS_REPLY_ERROR). */
+/* Backend: the control reply for rows written into the worker's pages (see ROWS_REPLY_ERROR). */
 static std::string
 EncodeRowsReply(const RowsReply &rows, bool opens) {
-	if (rows.error.HasError()) {
+	if (rows.error.HasError() && (rows.pages_used == 0 || opens)) {
 		return ROWS_REPLY_ERROR + pgddb::EncodeErrorFrame(rows.error);
 	}
-	std::string reply(1, rows.has_rows ? ROWS_REPLY_PAGE : ROWS_REPLY_EMPTY);
+	std::string reply(1, rows.error.HasError() ? ROWS_REPLY_FAILED : ROWS_REPLY_ROWS);
 	reply.append((const char *)&rows.cursor, sizeof(rows.cursor));
+	if (rows.error.HasError()) {
+		return reply + pgddb::EncodeErrorFrame(rows.error);
+	}
 	if (opens) {
 		reply += (char)rows.statement_type;
 		pgddb::ResultSchema columns;
@@ -1299,9 +1333,10 @@ EncodeRowsReply(const RowsReply &rows, bool opens) {
 }
 
 /* Backend, inside the dispatching statement: run the worker's metadata SQL and cursors over SPI. Rows go
- * into `page`; the reply says what was written. */
+ * into `pages`; the reply says what happened and `pages_used` how many were written. */
 std::string
-DuckLakeWorker::ServeRequest(uint64_t dispatch, const std::string &request, char *page, size_t page_size) {
+DuckLakeWorker::ServeRequest(uint64_t dispatch, const std::string &request, const std::vector<char *> &pages,
+                             size_t page_size, uint32_t &pages_used) {
 	if (request.empty()) {
 		throw duckdb::IOException("empty duckdb worker request");
 	}
@@ -1315,27 +1350,33 @@ DuckLakeWorker::ServeRequest(uint64_t dispatch, const std::string &request, char
 		}
 	} served;
 	RowsReply rows;
-	rows.page = page;
+	rows.pages = &pages;
 	rows.page_size = page_size;
 	auto require_page = [&] {
-		if (!page) {
+		if (pages.empty()) {
 			throw duckdb::IOException("duckdb worker request for rows without a page");
 		}
+	};
+	// An error reply tells the worker to ignore what the pages hold.
+	auto rows_reply = [&](bool opens) {
+		std::string encoded = EncodeRowsReply(rows, opens);
+		pages_used = encoded[0] == ROWS_REPLY_ERROR ? 0 : rows.pages_used;
+		return encoded;
 	};
 	switch (request[0]) {
 	case WORKER_REQUEST_QUERY:
 		require_page();
 		OpenQueryLocally(rows, sql, dispatch);
-		reply = EncodeRowsReply(rows, true);
+		reply = rows_reply(true);
 		break;
 	case WORKER_REQUEST_TABLE:
 		require_page();
 		OpenCursorLocally(rows, sql, true, dispatch);
-		return EncodeRowsReply(rows, true);
+		return rows_reply(true);
 	case WORKER_REQUEST_ROWS:
 		require_page();
 		OpenCursorLocally(rows, sql, false, dispatch);
-		reply = EncodeRowsReply(rows, true);
+		reply = rows_reply(true);
 		break;
 	case WORKER_REQUEST_FETCH: {
 		require_page();
@@ -1344,7 +1385,7 @@ DuckLakeWorker::ServeRequest(uint64_t dispatch, const std::string &request, char
 		}
 		memcpy(&rows.cursor, sql.data(), sizeof(rows.cursor));
 		FetchRowsLocally(rows, dispatch);
-		return EncodeRowsReply(rows, false);
+		return rows_reply(false);
 	}
 	case WORKER_REQUEST_DESCRIBE:
 		return DescribeTable(sql);
@@ -1661,10 +1702,14 @@ DECLARE_PG_FUNCTION(ducklake_worker_stats) {
 
 	pgddb::DuckdbWorker::Stats stats = {};
 	bool registered = pgducklake::DuckLakeWorker::Get().GetStats(stats);
-	Datum values[5] = {Int32GetDatum(stats.pid), Int32GetDatum(stats.active_sessions),
-	                   Int64GetDatum((int64)stats.total_sessions), Int32GetDatum(stats.arena_pages),
-	                   Int32GetDatum(stats.free_arena_pages)};
-	bool nulls[5] = {!registered, !registered, !registered, !registered, !registered};
+	Datum values[7] = {Int32GetDatum(stats.pid),
+	                   Int32GetDatum(stats.active_sessions),
+	                   Int64GetDatum((int64)stats.total_sessions),
+	                   Int32GetDatum(stats.arena_pages),
+	                   Int32GetDatum(stats.free_arena_pages),
+	                   Int64GetDatum((int64)stats.page_requests),
+	                   Int64GetDatum((int64)stats.lent_pages)};
+	bool nulls[7] = {!registered, !registered, !registered, !registered, !registered, !registered, !registered};
 	tuplestore_putvalues(tupstore, rsinfo->setDesc, values, nulls);
 	return (Datum)0;
 }

@@ -84,12 +84,13 @@ struct WorkerInternals {
 		w.RewriteText(frame, message);
 	}
 	static std::string
-	ServeRequest(DuckdbWorker &w, uint64_t dispatch, const std::string &request, char *page, size_t page_size) {
-		return w.ServeRequest(dispatch, request, page, page_size);
+	ServeRequest(DuckdbWorker &w, uint64_t dispatch, const std::string &request, const std::vector<char *> &pages,
+	             size_t page_size, uint32_t &pages_used) {
+		return w.ServeRequest(dispatch, request, pages, page_size, pages_used);
 	}
 	static duckdb::shared_ptr<SessionPage>
-	MakeSessionPage(uint64_t session, uint32_t page, char *data, size_t size, bool reserved) {
-		return duckdb::shared_ptr<SessionPage>(new SessionPage(session, page, data, size, reserved));
+	MakeSessionPage(uint64_t session, uint32_t page, char *data, size_t size, bool reserved, bool in_place) {
+		return duckdb::shared_ptr<SessionPage>(new SessionPage(session, page, data, size, reserved, in_place));
 	}
 	static void
 	DispatchEnded(DuckdbWorker &w, uint64_t dispatch, bool in_statement) {
@@ -126,6 +127,8 @@ struct WorkerEntry {
 	dsm_handle arena_handle; // the worker's page arena
 	pg_atomic_uint32 arena_pages;
 	pg_atomic_uint32 arena_free_pages; // written by any worker thread
+	pg_atomic_uint64 page_requests;    // requests that lent pages; same
+	pg_atomic_uint64 lent_pages;       // pages lent with them; same
 	int active_sessions;
 	uint64 total_sessions;
 	uint32 mailbox_head;
@@ -742,11 +745,16 @@ BackendSession::ReceiveOne(bool &received) {
 		error.Throw();
 	}
 	case FrameTag::RPC: {
-		uint32 page;
-		std::string request = DecodeRpcFrame(bytes, len, page);
-		char *address = page == NO_PAGE ? nullptr : PageAddress(page);
-		std::string reply = WorkerInternals::ServeRequest(worker_, id_, request, address, arena_page_size_);
-		Send(EncodeRpcReplyFrame(reply));
+		std::vector<uint32_t> pages;
+		std::string request = DecodeRpcFrame(bytes, len, pages);
+		std::vector<char *> addresses;
+		for (uint32 page : pages) {
+			addresses.push_back(PageAddress(page));
+		}
+		uint32_t pages_used = 0;
+		std::string reply =
+		    WorkerInternals::ServeRequest(worker_, id_, request, addresses, arena_page_size_, pages_used);
+		Send(EncodeRpcReplyFrame(reply, pages_used));
 		// A request can take long, and the worker may have the next frame ready already.
 		CheckInterrupts();
 		return nullptr;
@@ -810,8 +818,10 @@ struct WorkerSession {
 	std::deque<std::string> outbox;
 	size_t outbox_bytes = 0;
 	std::atomic<bool> cancelled {false};
-	enum { RPC_NONE, RPC_PENDING, RPC_REPLIED, RPC_FAILED } rpc = RPC_NONE;
+	// RPC_ACQUIRING: a thread holds the request slot and takes the pages to lend.
+	enum { RPC_NONE, RPC_ACQUIRING, RPC_PENDING, RPC_REPLIED, RPC_FAILED } rpc = RPC_NONE;
 	std::string rpc_reply;
+	uint32 rpc_pages_used = 0;
 
 	// Arena pages, guarded by g_arena.mu.
 	uint64 serial = 0;           // names the session to the pages lent on its behalf
@@ -820,16 +830,21 @@ struct WorkerSession {
 	std::vector<uint32> writing; // taken, not yet referenced by a frame
 	std::vector<uint32> held;    // referenced by a frame; the backend frees them
 	std::vector<uint32> lent;    // SessionPages: rows the backend writes and the worker reads
+	uint32 lent_in_place = 0;    // those of them that are overflow pages read in place
 };
 
 // Page accounting, guarded by mu. free_pages always holds at least
 // reserved_outstanding pages, so a session with credit never waits, and the
 // overflow leaves `unadmitted` pages alone, so a session can always be admitted.
 // A result page is held until the backend consumed it, which never depends on
-// the arena. A lent page may stay referenced by DuckDB for as long as it likes
-// only if it came from the overflow; one taken from the session's reserve goes
-// back before DuckDB runs on, so the reserve always returns to the session.
-// specs/tla/SharedArena.tla models these rules.
+// the arena. A request that lends pages waits for its first page only and
+// takes the others from free overflow in the same step, so it holds nothing
+// while it waits. A lent page may stay referenced by DuckDB for as long as it
+// likes only if it came from the overflow and the session holds at most
+// lend_quota such pages; any other lent page (from the session's reserve, or
+// from the overflow beyond the quota) goes back before DuckDB runs on, so the
+// reserve always returns to the session and the scans of one session keep a
+// bounded part of the overflow. specs/tla/SharedArena.tla models these rules.
 struct Arena {
 	dsm_segment *seg = nullptr;
 	char *base = nullptr;
@@ -840,6 +855,7 @@ struct Arena {
 	std::vector<uint32> free_pages;
 	uint32 reserved_outstanding = 0;
 	uint32 unadmitted = 0;                                // reservations of the sessions that can still be admitted
+	uint32 lend_quota = 1;                                // overflow pages one session may hold to read in place
 	std::unordered_map<uint64, WorkerSession *> sessions; // by serial, while their pages are accounted
 	uint64 next_serial = 0;
 	WorkerEntry *entry = nullptr;
@@ -851,9 +867,16 @@ PublishFreePages() {
 	pg_atomic_write_u32(&g_arena.entry->arena_free_pages, (uint32)g_arena.free_pages.size());
 }
 
+// Free pages that are promised to no session, admitted or not. Caller holds g_arena.mu.
+uint32
+FreeOverflow() {
+	size_t promised = (size_t)g_arena.reserved_outstanding + g_arena.unadmitted;
+	return g_arena.free_pages.size() > promised ? (uint32)(g_arena.free_pages.size() - promised) : 0;
+}
+
 bool
 OverflowAvailable() {
-	return g_arena.free_pages.size() > g_arena.reserved_outstanding + g_arena.unadmitted;
+	return FreeOverflow() > 0;
 }
 
 // The DuckDB transaction kept open for a backend's transaction, on one
@@ -1049,31 +1072,48 @@ AcquirePage(WorkerSession &s) {
 	return page;
 }
 
-// Any thread of the session: a page to lend to the backend. The overflow is
-// preferred, since only its pages may stay referenced once they are read.
-duckdb::shared_ptr<SessionPage>
-AcquireLentPage(WorkerSession &s) {
+// The thread that holds the session's request slot: up to `want` pages to lend
+// to the backend, all taken in one step. Waits for the first page only. That
+// one is an overflow page to read in place while the session is within its
+// quota; at the quota a reserved page, or else an overflow page, to copy out;
+// a reserved page when no overflow is free. Further pages only follow a page
+// read in place, and only from free overflow within the quota.
+SessionPages
+AcquireLentPages(WorkerSession &s, uint32 want) {
 	std::unique_lock<std::mutex> lock(g_arena.mu);
 	g_arena.cv.wait(lock, [&] { return s.cancelled || s.credit > 0 || OverflowAvailable(); });
 	if (s.cancelled) {
 		throw duckdb::InterruptException();
 	}
-	bool reserved = !OverflowAvailable();
-	uint32 page = g_arena.free_pages.back();
-	g_arena.free_pages.pop_back();
+	uint32 overflow = FreeOverflow();
+	bool in_place = overflow > 0 && s.lent_in_place < g_arena.lend_quota;
+	bool reserved = !in_place && s.credit > 0;
+	uint32 count = 1;
+	if (in_place) {
+		count = std::min({want, overflow, g_arena.lend_quota - s.lent_in_place});
+		s.lent_in_place += count;
+	}
 	if (reserved) {
 		s.credit--;
 		g_arena.reserved_outstanding--;
 	}
-	s.lent.push_back(page);
+	SessionPages pages;
+	for (uint32 i = 0; i < count; i++) {
+		uint32 page = g_arena.free_pages.back();
+		g_arena.free_pages.pop_back();
+		s.lent.push_back(page);
+		pages.push_back(WorkerInternals::MakeSessionPage(
+		    s.serial, page, g_arena.base + (size_t)page * g_arena.page_size, g_arena.page_size, reserved, in_place));
+	}
+	pg_atomic_fetch_add_u64(&g_arena.entry->page_requests, 1);
+	pg_atomic_fetch_add_u64(&g_arena.entry->lent_pages, count);
 	PublishFreePages();
-	return WorkerInternals::MakeSessionPage(s.serial, page, g_arena.base + (size_t)page * g_arena.page_size,
-	                                        g_arena.page_size, reserved);
+	return pages;
 }
 
 // Any thread, also after the session closed: its pages went back then.
 void
-ReturnLentPage(uint64 serial, uint32 page, bool reserved) {
+ReturnLentPage(uint64 serial, uint32 page, bool reserved, bool in_place) {
 	std::lock_guard<std::mutex> lock(g_arena.mu);
 	auto entry = g_arena.sessions.find(serial);
 	if (entry == g_arena.sessions.end()) {
@@ -1089,6 +1129,9 @@ ReturnLentPage(uint64 serial, uint32 page, bool reserved) {
 	if (reserved) {
 		s.credit++;
 		g_arena.reserved_outstanding++;
+	}
+	if (in_place) {
+		s.lent_in_place--;
 	}
 	PublishFreePages();
 	g_arena.cv.notify_all();
@@ -1138,6 +1181,7 @@ ReclaimPages(WorkerSession &s) {
 	s.held.clear();
 	s.writing.clear();
 	s.lent.clear();
+	s.lent_in_place = 0;
 	g_arena.sessions.erase(s.serial);
 	g_arena.reserved_outstanding -= s.credit;
 	s.credit = 0;
@@ -1157,11 +1201,14 @@ ReservePages(uint32 count) {
 	return true;
 }
 
-// Main thread: keep `count` pages out of the overflow for future admissions.
+// Main thread: keep `unadmitted` pages out of the overflow for future
+// admissions, and let the scans of one session read `lend_quota` overflow
+// pages in place.
 void
-SetUnadmittedPages(uint32 count) {
+SetAdmissionLimits(uint32 unadmitted, uint32 lend_quota) {
 	std::lock_guard<std::mutex> lock(g_arena.mu);
-	g_arena.unadmitted = count;
+	g_arena.unadmitted = unadmitted;
+	g_arena.lend_quota = lend_quota;
 	g_arena.cv.notify_all();
 }
 
@@ -1387,7 +1434,7 @@ PumpSession(WorkerSession &s) {
 		case FrameTag::RPC_REPLY: {
 			std::lock_guard<std::mutex> lock(s.mu);
 			if (s.rpc == WorkerSession::RPC_PENDING) {
-				s.rpc_reply = DecodeRpcReplyFrame(bytes, len);
+				s.rpc_reply = DecodeRpcReplyFrame(bytes, len, s.rpc_pages_used);
 				s.rpc = WorkerSession::RPC_REPLIED;
 			}
 			s.cv.notify_all();
@@ -1530,7 +1577,11 @@ AdmitSessions() {
 		uint32 max_sessions = (uint32)std::max(*settings.max_sessions, 1);
 		uint32 reserved = std::min((uint32)std::max(*settings.reserved_pages, 1), g_arena.page_count);
 		uint32 admitted = (uint32)g_sessions.size();
-		SetUnadmittedPages(admitted < max_sessions ? (max_sessions - admitted) * reserved : 0);
+		// An equal part of the overflow for each session the worker can serve.
+		uint64 promised = (uint64)max_sessions * reserved;
+		uint32 overflow = g_arena.page_count > promised ? (uint32)(g_arena.page_count - promised) : 0;
+		SetAdmissionLimits(admitted < max_sessions ? (max_sessions - admitted) * reserved : 0,
+		                   std::max(overflow / max_sessions, 1u));
 		if (admitted >= max_sessions) {
 			return;
 		}
@@ -1670,6 +1721,8 @@ WorkerMainLoop(DuckdbWorker &worker, Oid dboid) {
 	g_arena.entry = entry;
 	pg_atomic_init_u32(&entry->arena_pages, g_arena.page_count);
 	pg_atomic_init_u32(&entry->arena_free_pages, g_arena.page_count);
+	pg_atomic_init_u64(&entry->page_requests, 0);
+	pg_atomic_init_u64(&entry->lent_pages, 0);
 
 	SpinLockAcquire(&g_shmem->lock);
 	entry->state = WORKER_RUNNING;
@@ -1769,6 +1822,8 @@ DuckdbWorker::GetStats(Stats &stats) {
 		stats.total_sessions = entry->total_sessions;
 		stats.arena_pages = (int)pg_atomic_read_u32(&entry->arena_pages);
 		stats.free_arena_pages = (int)pg_atomic_read_u32(&entry->arena_free_pages);
+		stats.page_requests = pg_atomic_read_u64(&entry->page_requests);
+		stats.lent_pages = pg_atomic_read_u64(&entry->lent_pages);
 	}
 	SpinLockRelease(&g_shmem->lock);
 	return found;
@@ -1822,27 +1877,21 @@ HasWorkerSession(duckdb::ClientContext &context) {
 	return SessionFor(context) != nullptr;
 }
 
-SessionPage::SessionPage(uint64_t session, uint32_t page, char *data, size_t size, bool reserved)
-    : session_(session), page_(page), data_(data), size_(size), reserved_(reserved) {
+SessionPage::SessionPage(uint64_t session, uint32_t page, char *data, size_t size, bool reserved, bool in_place)
+    : session_(session), page_(page), data_(data), size_(size), reserved_(reserved), in_place_(in_place) {
 }
 
 SessionPage::~SessionPage() {
-	ReturnLentPage(session_, page_, reserved_);
-}
-
-duckdb::shared_ptr<SessionPage>
-AcquireSessionPage(duckdb::ClientContext &context) {
-	WorkerSession *s = SessionFor(context);
-	if (!s) {
-		throw duckdb::IOException("no duckdb worker session for this connection");
-	}
-	return AcquireLentPage(*s);
+	ReturnLentPage(session_, page_, reserved_, in_place_);
 }
 
 // Any worker thread: one round trip per session at a time; blocks until the
-// backend replies or the session is torn down.
+// backend replies or the session is torn down. The pages are taken once the
+// thread holds the session's request slot, so only the request in flight
+// holds lent pages that nothing has read yet.
 std::string
-WorkerSessionRequest(duckdb::ClientContext &context, const std::string &request, const SessionPage *page) {
+WorkerSessionRequest(duckdb::ClientContext &context, const std::string &request, uint32_t want_pages,
+                     SessionPages *pages) {
 	WorkerSession *s = SessionFor(context);
 	if (!s) {
 		throw duckdb::IOException("no duckdb worker session for this connection");
@@ -1852,9 +1901,37 @@ WorkerSessionRequest(duckdb::ClientContext &context, const std::string &request,
 	if (s->cancelled) {
 		throw duckdb::InterruptException();
 	}
+	s->rpc = WorkerSession::RPC_ACQUIRING;
+	lock.unlock();
+	auto release_slot = [&] {
+		lock.lock();
+		s->rpc = WorkerSession::RPC_NONE;
+		lock.unlock();
+		s->cv.notify_all();
+	};
+	SessionPages lent;
+	if (pages && want_pages > 0) {
+		try {
+			lent = AcquireLentPages(*s, std::min(want_pages, MAX_LENT_PAGES));
+		} catch (...) {
+			release_slot();
+			throw;
+		}
+	}
+	std::vector<uint32_t> numbers;
+	for (auto &page : lent) {
+		numbers.push_back(page->Number());
+	}
+	std::string frame = EncodeRpcFrame(request, numbers);
+	lock.lock();
+	if (s->cancelled) {
+		lock.unlock();
+		release_slot();
+		throw duckdb::InterruptException();
+	}
 	s->rpc = WorkerSession::RPC_PENDING;
 	s->rpc_reply.clear();
-	std::string frame = EncodeRpcFrame(request, page ? page->Number() : NO_PAGE);
+	s->rpc_pages_used = 0;
 	s->outbox_bytes += frame.size();
 	s->outbox.push_back(std::move(frame));
 	lock.unlock();
@@ -1863,11 +1940,20 @@ WorkerSessionRequest(duckdb::ClientContext &context, const std::string &request,
 	s->cv.wait(lock, [&] { return s->rpc == WorkerSession::RPC_REPLIED || s->rpc == WorkerSession::RPC_FAILED; });
 	bool failed = s->rpc == WorkerSession::RPC_FAILED;
 	std::string reply = std::move(s->rpc_reply);
+	uint32 pages_used = s->rpc_pages_used;
 	s->rpc = WorkerSession::RPC_NONE;
 	lock.unlock();
 	s->cv.notify_all();
 	if (failed) {
 		throw duckdb::InterruptException();
+	}
+	if (pages_used > lent.size()) {
+		throw duckdb::IOException("the backend wrote more pages than the duckdb worker lent");
+	}
+	// The pages the backend did not write are free again at once.
+	lent.resize(pages_used);
+	if (pages) {
+		*pages = std::move(lent);
 	}
 	return reply;
 }

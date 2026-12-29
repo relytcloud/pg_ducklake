@@ -18,7 +18,8 @@ protected:
 	void VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &frame,
 	                  duckdb::SQLStatement &statement) override;
 	void RewriteText(const pgddb::QueryFrame &frame, std::string &message) override;
-	std::string ServeRequest(uint64_t dispatch, const std::string &request, char *page, size_t page_size) override;
+	std::string ServeRequest(uint64_t dispatch, const std::string &request, const std::vector<char *> &pages,
+	                         size_t page_size, uint32_t &pages_used) override;
 	void DispatchEnded(uint64_t dispatch, bool in_statement) override;
 
 private:

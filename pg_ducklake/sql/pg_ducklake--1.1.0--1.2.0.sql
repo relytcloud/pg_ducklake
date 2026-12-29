@@ -91,12 +91,15 @@ CREATE PROCEDURE ducklake.flush_volatile_buffer(tbl regclass)
 -- worker's pid, the number of dispatched queries it is serving right now, and
 -- the number it has served since it started (planning a query and running it
 -- count separately), then the number of pages of its arena and how many of
--- them are free (all of them once no query is running). One row; the columns
--- are NULL while no worker is registered for this database.
+-- them are free (all of them once no query is running), then, since it
+-- started, the number of requests that lent arena pages to a backend for the
+-- rows of its answer and the number of pages lent with them. One row; the
+-- columns are NULL while no worker is registered for this database.
 -- Diagnostic API: granted to the superuser role only (below).
 CREATE FUNCTION ducklake.worker_stats()
     RETURNS TABLE (worker_pid int, active_sessions int, total_sessions bigint,
-                   arena_pages int, free_arena_pages int)
+                   arena_pages int, free_arena_pages int,
+                   page_requests bigint, lent_pages bigint)
     LANGUAGE C VOLATILE PARALLEL RESTRICTED ROWS 1
     AS 'MODULE_PATHNAME', 'ducklake_worker_stats';
 REVOKE ALL ON FUNCTION ducklake.worker_stats() FROM PUBLIC;

@@ -36,8 +36,8 @@ backend.
 Rows the worker needs from PostgreSQL (the inlined rows of a DuckLake table,
 the metadata tables `ducklake.freeze()` copies, PostgreSQL tables a query
 joins with DuckLake tables) are streamed the same way: the backend opens a
-cursor for the scan and the worker fetches it page by page as DuckDB asks
-for rows, so neither side holds more than one page of a scan (see
+cursor for the scan and the worker fetches it a few pages at a time as DuckDB
+asks for rows, so neither side holds more than a few pages of a scan (see
 [Control plane and data plane](#control-plane-and-data-plane)). The cursor keeps the snapshot it was
 opened with and is closed when the scan is exhausted or its query ends in the
 worker; a scan cut short by a `LIMIT` stops fetching. The cursor of a query
@@ -163,10 +163,12 @@ statement of the database, carries all rows, in both directions:
   done with them.
 - *Rows from the backend.* When the worker needs rows from PostgreSQL (a heap
   table scan, the result of DuckLake metadata SQL, inlined rows, the metadata
-  tables `ducklake.freeze()` copies), it takes a page and lends it to the
-  backend with the request. The backend writes the rows into the page while it
-  answers, and the worker reads them in place. One request fills one page; the
-  worker asks again for the next.
+  tables `ducklake.freeze()` copies), it takes pages and lends them to the
+  backend with the request. The backend writes the rows into the pages while
+  it answers, and the worker reads them in place. A request lends one page
+  when a scan opens and twice as many each time the scan comes back, up to 8,
+  so a scan a `LIMIT` ends early reads little; the backend says how many
+  pages it wrote and the others are free again at once.
 
 A page holds rows laid out for reading in place: fixed-width columns as
 arrays, text and bytea as offsets and bytes, each with a null mask. What does
@@ -176,7 +178,7 @@ which takes as many pages as it needs, one after the other. A value larger
 than the whole arena therefore still passes.
 
 Only the worker takes pages from the arena. A backend never waits for a page:
-it writes into the one it was lent and reads the ones it was sent, so a
+it writes into the ones it was lent and reads the ones it was sent, so a
 backend stays as interruptible as any PostgreSQL query. When a statement
 fails, is cancelled, or its backend exits, the worker takes back every page
 the statement had, including one its backend was writing. When the worker
@@ -188,10 +190,16 @@ instead of buffering. Each query is admitted only once `worker_reserved_pages`
 pages are free for it and always makes progress on them, in both directions
 at once, so a stalled client never blocks the others; the pages beyond
 `max_worker_sessions` times `worker_reserved_pages` are a shared overflow.
-Rows the backend wrote stay in their page while DuckDB uses them only if the
-page came from the overflow; rows in a reserved page are copied out and the
-page is free again at once, so a query never waits for a page that its own
-rows hold.
+A request waits only for its first page, and only while the query has no
+free reserved page and the overflow is empty. The pages beyond the first come
+from the free overflow alone, as many as are free at that moment, never from
+a reserve, and never more than the query's share of the overflow: the
+overflow divided by `max_worker_sessions`, at least one page. Rows the
+backend wrote stay in their page while DuckDB uses them only if the page came
+from the overflow within that share; rows in any other page are copied out
+and the page is free again at once, so a query never waits for a page that
+its own rows hold and its scans never pin more than its share. With an
+overflow smaller than two pages per session every request lends one page.
 
 ## DuckDB settings
 
@@ -229,15 +237,16 @@ settings are set for the database.
 `ducklake.worker_stats()` (superuser role only) reports the worker's pid, the
 number of sessions it is serving right now and the number it has served since
 it started, then the number of pages in its arena and how many of them are
-free. Planning a query and running it are separate sessions. Every page is
-free again once no statement is running. The columns are NULL while no worker
+free, then the number of requests that lent pages to a backend since it
+started and the number of pages they lent. Planning a query and running it
+are separate sessions. Every page is free again once no statement is running. The columns are NULL while no worker
 is registered for the database:
 
 ```sql
 SELECT * FROM ducklake.worker_stats();
- worker_pid | active_sessions | total_sessions | arena_pages | free_arena_pages
-------------+-----------------+----------------+-------------+------------------
-      48213 |               1 |             37 |          64 |               62
+ worker_pid | active_sessions | total_sessions | arena_pages | free_arena_pages | page_requests | lent_pages
+------------+-----------------+----------------+-------------+------------------+---------------+------------
+      48213 |               1 |             37 |          64 |               62 |           412 |       1873
 ```
 
 ## Limitations
@@ -250,7 +259,8 @@ SELECT * FROM ducklake.worker_stats();
 - Inlined rows of a table are shipped from the backend to the worker, page
   by page, for each query that reads them.
 - A scan that the backend runs for the worker is not parallel, takes one
-  round trip per page, and a query cancel is noticed between two of its pages.
+  round trip per 1 to 8 pages, and a query cancel is noticed between two of
+  its pages.
 - The worker's S3/Azure secrets come from the user mappings of the bootstrap
   superuser and from `PUBLIC` mappings on the `ducklake_secret` servers.
   Mappings of other roles are not honored.

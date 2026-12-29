@@ -70,11 +70,6 @@ DecodeFrame(FrameTag expected, const char *data, size_t len, FUNC read) {
 	Deserialize(data + 1, len - 1, read);
 }
 
-std::string
-PayloadFrame(FrameTag tag, const std::string &payload) {
-	return std::string(1, static_cast<char>(tag)) + payload;
-}
-
 // Each pair is an object {0: name, 1: value}, DuckDB's own pair encoding.
 void
 WriteNamedValues(duckdb::Serializer &serializer, duckdb::field_id_t id, const char *tag, const NamedValues &values) {
@@ -129,11 +124,6 @@ EncodeQueryFrame(const QueryFrame &frame) {
 }
 
 std::string
-EncodeRpcReplyFrame(const std::string &payload) {
-	return PayloadFrame(FrameTag::RPC_REPLY, payload);
-}
-
-std::string
 EncodeSchemaFrame(const ResultSchema &schema) {
 	return EncodeFrame(FrameTag::SCHEMA, [&](duckdb::Serializer &s) {
 		s.WriteProperty(100, "types", schema.types);
@@ -158,9 +148,18 @@ ErrorWithMessage(const duckdb::ErrorData &error, const std::string &message) {
 }
 
 std::string
-EncodeRpcFrame(const std::string &payload, uint32_t page) {
+EncodeRpcFrame(const std::string &payload, const std::vector<uint32_t> &pages) {
 	std::string frame(1, static_cast<char>(FrameTag::RPC));
-	frame.append(reinterpret_cast<const char *>(&page), sizeof(page));
+	uint32_t count = static_cast<uint32_t>(pages.size());
+	frame.append(reinterpret_cast<const char *>(&count), sizeof(count));
+	frame.append(reinterpret_cast<const char *>(pages.data()), count * sizeof(uint32_t));
+	return frame + payload;
+}
+
+std::string
+EncodeRpcReplyFrame(const std::string &payload, uint32_t pages_used) {
+	std::string frame(1, static_cast<char>(FrameTag::RPC_REPLY));
+	frame.append(reinterpret_cast<const char *>(&pages_used), sizeof(pages_used));
 	return frame + payload;
 }
 
@@ -206,19 +205,30 @@ DecodeQueryFrame(const char *data, size_t len) {
 }
 
 std::string
-DecodeRpcReplyFrame(const char *data, size_t len) {
+DecodeRpcReplyFrame(const char *data, size_t len, uint32_t &pages_used) {
 	ExpectTag(FrameTag::RPC_REPLY, data, len);
-	return std::string(data + 1, len - 1);
+	if (len < 1 + sizeof(pages_used)) {
+		throw duckdb::SerializationException("Failed to deserialize frame: truncated RPC reply frame");
+	}
+	memcpy(&pages_used, data + 1, sizeof(pages_used));
+	return std::string(data + 1 + sizeof(pages_used), len - 1 - sizeof(pages_used));
 }
 
 std::string
-DecodeRpcFrame(const char *data, size_t len, uint32_t &page) {
+DecodeRpcFrame(const char *data, size_t len, std::vector<uint32_t> &pages) {
 	ExpectTag(FrameTag::RPC, data, len);
-	if (len < 1 + sizeof(page)) {
+	uint32_t count;
+	if (len < 1 + sizeof(count)) {
 		throw duckdb::SerializationException("Failed to deserialize frame: truncated RPC frame");
 	}
-	memcpy(&page, data + 1, sizeof(page));
-	return std::string(data + 1 + sizeof(page), len - 1 - sizeof(page));
+	memcpy(&count, data + 1, sizeof(count));
+	size_t header = 1 + sizeof(count) + (size_t)count * sizeof(uint32_t);
+	if (len < header) {
+		throw duckdb::SerializationException("Failed to deserialize frame: truncated RPC frame");
+	}
+	pages.resize(count);
+	memcpy(pages.data(), data + 1 + sizeof(count), (size_t)count * sizeof(uint32_t));
+	return std::string(data + header, len - header);
 }
 
 ResultSchema

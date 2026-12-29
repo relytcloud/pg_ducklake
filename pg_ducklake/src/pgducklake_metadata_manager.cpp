@@ -11,6 +11,7 @@
 #include <optional>
 #include <unordered_map>
 
+#include "pgddb/pg/interrupts.hpp"
 #include "pgddb/pgddb_types.hpp"
 #include "pgddb/pgddb_utils.hpp"
 #include "pgddb/worker/duckdb_worker.hpp"
@@ -504,6 +505,48 @@ CursorError(bool table_read, const duckdb::string &message) {
 	                  : duckdb::ErrorData(duckdb::ExceptionType::IO, "SPI execution failed: " + message);
 }
 
+/* Moves pending rows of `cursor` into `chunk`: rows up to `budget` bytes, and always one. */
+void
+ConvertCursorRows(LocalCursor *cursor, duckdb::DataChunk &chunk, uint64 budget) {
+	TupleDesc tupdesc = cursor->portal->tupDesc;
+	int num_columns = tupdesc->natts;
+	chunk.Reset();
+	auto values = (Datum *)palloc(num_columns * sizeof(Datum));
+	auto nulls = (bool *)palloc(num_columns * sizeof(bool));
+	auto column_append = (pgddb::PostgresToDuckValueFn *)palloc(num_columns * sizeof(pgddb::PostgresToDuckValueFn));
+	for (int i = 0; i < num_columns; i++) {
+		column_append[i] = pgddb::GetPostgresToDuckValueFn(TupleDescAttr(tupdesc, i)->atttypid, chunk.data[i]);
+	}
+	uint64 bytes = 0;
+	size_t first = cursor->pending_begin;
+	idx_t chunk_size = 0;
+	for (; chunk_size < STANDARD_VECTOR_SIZE; chunk_size++) {
+		if (cursor->pending_begin == cursor->pending_end ||
+		    (bytes > 0 && bytes + cursor->pending[cursor->pending_begin].bytes > budget)) {
+			break;
+		}
+		auto &row = cursor->pending[cursor->pending_begin++];
+		bytes += row.bytes;
+		cursor->pending_bytes -= row.bytes;
+		heap_deform_tuple(row.tuple, tupdesc, values, nulls);
+		for (int col = 0; col < num_columns; col++) {
+			auto &result = chunk.data[col];
+			if (nulls[col]) {
+				duckdb::FlatVector::ValidityMutable(result).SetInvalid(chunk_size);
+			} else {
+				column_append[col](result, values[col], chunk_size);
+			}
+		}
+	}
+	chunk.SetChildCardinality(chunk_size);
+	for (size_t i = first; i < cursor->pending_begin; i++) {
+		heap_freetuple(cursor->pending[i].tuple);
+	}
+	pfree(values);
+	pfree(nulls);
+	pfree(column_append);
+}
+
 /* Below the guard frame -- see CreateSPIResultBody. */
 bool
 FetchCursorBody(CursorFetch *fetch) {
@@ -549,69 +592,36 @@ FetchCursorBody(CursorFetch *fetch) {
 	}
 
 	auto &pages = *cursor_pages[cursor->id];
-	if (pages.writer.Done()) {
-		// A batch is what one page can take.
-		uint64 budget = reply.page_size;
-		CursorFill fill = {cursor, budget};
-		if (!RunInSubtransaction(FillCursorRows, &fill, error_message, cursor->table_read)) {
-			reply.error = CursorError(cursor->table_read, error_message);
-			PortalDrop(cursor->portal, false);
-			reply.cursor = 0;
-			return false;
+	while (reply.pages_used < reply.pages->size()) {
+		if (pages.writer.Done()) {
+			// A batch is what one page can take.
+			CursorFill fill = {cursor, reply.page_size};
+			if (!RunInSubtransaction(FillCursorRows, &fill, error_message, cursor->table_read)) {
+				reply.error = CursorError(cursor->table_read, error_message);
+				PortalDrop(cursor->portal, false);
+				reply.cursor = 0;
+				return false;
+			}
+			if (cursor->pending_begin == cursor->pending_end) {
+				PortalDrop(cursor->portal, false);
+				reply.cursor = 0;
+				return true;
+			}
+			ConvertCursorRows(cursor, pages.chunk, reply.page_size);
+			pages.writer.Begin(pages.chunk, true);
 		}
-		if (cursor->pending_begin == cursor->pending_end) {
+
+		pages.writer.WriteNext((*reply.pages)[reply.pages_used], reply.page_size);
+		reply.pages_used++;
+		if (pages.writer.Done() && cursor->portal->atEnd && cursor->pending_begin == cursor->pending_end) {
 			PortalDrop(cursor->portal, false);
 			reply.cursor = 0;
 			return true;
 		}
-
-		TupleDesc tupdesc = cursor->portal->tupDesc;
-		int num_columns = tupdesc->natts;
-		auto &chunk = pages.chunk;
-		chunk.Reset();
-		auto values = (Datum *)palloc(num_columns * sizeof(Datum));
-		auto nulls = (bool *)palloc(num_columns * sizeof(bool));
-		auto column_append = (pgddb::PostgresToDuckValueFn *)palloc(num_columns * sizeof(pgddb::PostgresToDuckValueFn));
-		for (int i = 0; i < num_columns; i++) {
-			column_append[i] = pgddb::GetPostgresToDuckValueFn(TupleDescAttr(tupdesc, i)->atttypid, chunk.data[i]);
+		// The cancel is raised once the pages written so far are on their way.
+		if (pgddb::pg::QueryInterruptPending(true)) {
+			break;
 		}
-		// Rows up to the budget, and always one: a row may be larger than the budget.
-		uint64 bytes = 0;
-		size_t first = cursor->pending_begin;
-		idx_t chunk_size = 0;
-		for (; chunk_size < STANDARD_VECTOR_SIZE; chunk_size++) {
-			if (cursor->pending_begin == cursor->pending_end ||
-			    (bytes > 0 && bytes + cursor->pending[cursor->pending_begin].bytes > budget)) {
-				break;
-			}
-			auto &row = cursor->pending[cursor->pending_begin++];
-			bytes += row.bytes;
-			cursor->pending_bytes -= row.bytes;
-			heap_deform_tuple(row.tuple, tupdesc, values, nulls);
-			for (int col = 0; col < num_columns; col++) {
-				auto &result = chunk.data[col];
-				if (nulls[col]) {
-					duckdb::FlatVector::ValidityMutable(result).SetInvalid(chunk_size);
-				} else {
-					column_append[col](result, values[col], chunk_size);
-				}
-			}
-		}
-		chunk.SetChildCardinality(chunk_size);
-		for (size_t i = first; i < cursor->pending_begin; i++) {
-			heap_freetuple(cursor->pending[i].tuple);
-		}
-		pfree(values);
-		pfree(nulls);
-		pfree(column_append);
-		pages.writer.Begin(chunk, true);
-	}
-
-	pages.writer.WriteNext(reply.page, reply.page_size);
-	reply.has_rows = true;
-	if (pages.writer.Done() && cursor->portal->atEnd && cursor->pending_begin == cursor->pending_end) {
-		PortalDrop(cursor->portal, false);
-		reply.cursor = 0;
 	}
 	return true;
 }
@@ -643,23 +653,25 @@ FetchCursor(RowsReply &reply, const duckdb::string &sql, bool table_read, uint64
 	}
 }
 
-/* Writes the stream's next page; the stream is kept under `id` while rows are left. */
+/* Writes the stream's next pages; the stream is kept under `id` while rows are left. */
 void
 WriteQueryStream(RowsReply &reply, uint64_t id, duckdb::unique_ptr<QueryStream> stream) {
 	reply.cursor = 0;
-	if (stream->writer.Done()) {
-		if (!stream->chunk || stream->chunk->size() == 0) {
-			return;
+	while (reply.pages_used < reply.pages->size()) {
+		if (stream->writer.Done()) {
+			if (!stream->chunk || stream->chunk->size() == 0) {
+				return;
+			}
+			stream->writer.Begin(*stream->chunk, true);
 		}
-		stream->writer.Begin(*stream->chunk, true);
+		stream->writer.WriteNext((*reply.pages)[reply.pages_used], reply.page_size);
+		reply.pages_used++;
+		if (stream->writer.Done()) {
+			stream->chunk = stream->result->Fetch();
+		}
 	}
-	stream->writer.WriteNext(reply.page, reply.page_size);
-	reply.has_rows = true;
-	if (stream->writer.Done()) {
-		stream->chunk = stream->result->Fetch();
-		if (!stream->chunk || stream->chunk->size() == 0) {
-			return;
-		}
+	if (stream->writer.Done() && (!stream->chunk || stream->chunk->size() == 0)) {
+		return;
 	}
 	reply.cursor = id;
 	query_streams[id] = std::move(stream);

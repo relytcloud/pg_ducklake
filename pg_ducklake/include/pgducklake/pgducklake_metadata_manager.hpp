@@ -18,12 +18,12 @@
 namespace pgducklake {
 
 /* Worker RPC request: one kind byte followed by the placeholder-substituted SQL. The rows of an answer are
- * written into the page the worker lent with the request, never into the reply. */
-constexpr char WORKER_REQUEST_QUERY = 'Q';       // Query()/Execute(): runs the SQL, first page of its rows
+ * written into the pages the worker lent with the request, never into the reply. */
+constexpr char WORKER_REQUEST_QUERY = 'Q';       // Query()/Execute(): runs the SQL, first pages of its rows
 constexpr char WORKER_REQUEST_COMMIT = 'C';      // ExecuteCommit(): empty reply, or an error
-constexpr char WORKER_REQUEST_TABLE = 'T';       // SELECT over PostgreSQL relations: opens a cursor, first page
+constexpr char WORKER_REQUEST_TABLE = 'T';       // SELECT over PostgreSQL relations: opens a cursor, first pages
 constexpr char WORKER_REQUEST_ROWS = 'R';        // like TABLE, with the snapshot and search_path of QUERY
-constexpr char WORKER_REQUEST_FETCH = 'F';       // cursor id: the next page of a QUERY, TABLE or ROWS
+constexpr char WORKER_REQUEST_FETCH = 'F';       // cursor id: the next pages of a QUERY, TABLE or ROWS
 constexpr char WORKER_REQUEST_DESCRIBE = 'D';    // columns and row estimate of a PostgreSQL relation
 constexpr char WORKER_REQUEST_INDEX_ORDER = 'O'; // whether an index of a PostgreSQL relation yields an order
 
@@ -32,33 +32,34 @@ constexpr char WORKER_REQUEST_INDEX_ORDER = 'O'; // whether an index of a Postgr
  * must be fully placeholder-substituted. */
 duckdb::unique_ptr<duckdb::QueryResult> ExecuteMetadataQueryLocally(const duckdb::string &sql);
 
-/* One answer with rows: the page lent for them, and what the reply tells the worker about it. */
+/* One answer with rows: the pages lent for them, and what the reply tells the worker about them. */
 struct RowsReply {
-	char *page;
+	// Written in order (pgddb::PageWriter), as many as there are rows for; a page may hold one part of a row
+	// that takes several.
+	const std::vector<char *> *pages;
 	size_t page_size;
+	uint32_t pages_used = 0;
 	// In: the cursor to read on, for FetchRowsLocally. Out: the cursor to read on for more, 0 if nothing follows.
 	uint64_t cursor = 0;
-	// The page was written (pgddb::PageWriter); it may hold one part of a row that takes several pages.
-	bool has_rows = false;
 	// Set by the call that opens the cursor.
 	duckdb::StatementType statement_type = duckdb::StatementType::SELECT_STATEMENT;
 	duckdb::vector<duckdb::LogicalType> types;
 	duckdb::vector<std::string> names;
-	// The query failed; its cursor is closed.
+	// The query failed; its cursor is closed. The pages written before it failed hold valid rows.
 	duckdb::ErrorData error;
 };
 
 /*
- * Opens a cursor over `sql` for `owner` and writes its first page. A page takes the rows that fit, but always
- * one row, over several pages if it has to.
+ * Opens a cursor over `sql` for `owner` and writes its first pages. A page takes the rows that fit, but always
+ * one row, over several pages if it has to. A pending query cancel stops the writing after the current page.
  * `table_read`: read PostgreSQL relations as the current user, under the active snapshot and the caller's
  * search_path; otherwise like ExecuteMetadataQueryLocally. A cursor keeps the snapshot it was opened with and
  * is closed once exhausted or failed, and with its (sub)transaction at the latest.
  */
 void OpenCursorLocally(RowsReply &reply, const duckdb::string &sql, bool table_read, uint64_t owner);
-/* Runs `sql` like ExecuteMetadataQueryLocally and writes the first page of its rows; the rest is kept for `owner`. */
+/* Runs `sql` like ExecuteMetadataQueryLocally and writes the first pages of its rows; the rest is kept for `owner`. */
 void OpenQueryLocally(RowsReply &reply, const duckdb::string &sql, uint64_t owner);
-/* The next page of reply.cursor, opened by either of the above. */
+/* The next pages of reply.cursor, opened by either of the above. */
 void FetchRowsLocally(RowsReply &reply, uint64_t owner);
 /* Drops what OpenQueryLocally kept for `owner`. Does not call PostgreSQL. */
 void ForgetQueryRowsLocally(uint64_t owner);

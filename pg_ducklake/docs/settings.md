@@ -357,7 +357,7 @@ Number of pages in the shared worker's arena, shared by every dispatched query o
 
 ### `ducklake.worker_reserved_pages`
 
-Arena pages reserved for each dispatched query. A query is admitted only once that many pages are free for it, and it always makes progress on them, for its result and for the rows it reads from its backend at once, so a client that stops reading its result never blocks the other queries; the pages beyond `ducklake.max_worker_sessions` times this value are a shared overflow. Rows a backend wrote are used in place only in overflow pages; from a reserved page they are copied out, so a larger overflow saves copies. Read each time a query is admitted.
+Arena pages reserved for each dispatched query. A query is admitted only once that many pages are free for it, and it always makes progress on them, for its result and for the rows it reads from its backend at once, so a client that stops reading its result never blocks the other queries; the pages beyond `ducklake.max_worker_sessions` times this value are a shared overflow. A request for rows of a backend lends it several pages at once, and the rows are used in place, only within the query's share of the overflow, which is the overflow divided by `ducklake.max_worker_sessions`; otherwise it lends one page and the rows are copied out, so a larger overflow saves round trips and copies. Read each time a query is admitted.
 
 - **Default**: `1`
 - **Access**: Reload (`SIGHUP`)
