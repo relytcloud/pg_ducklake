@@ -19,6 +19,8 @@
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/database.hpp>
 #include <duckdb/main/extension.hpp>
+#include <duckdb/main/settings.hpp>
+#include <duckdb/parallel/task_scheduler.hpp>
 #include <duckdb/parser/keyword_helper.hpp>
 #include <ducklake_extension.hpp>
 
@@ -110,10 +112,28 @@ DuckDBManager::OnPostInit(duckdb::ClientContext &context) {
  * system functions through normal catalog search. */
 void
 DuckDBManager::AttachDuckLake() {
-	DuckDBQueryOrThrow(*connection->context,
-	                   "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " PGDUCKLAKE_DUCKDB_CATALOG
-	                   " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG
-	                   ")");
+	// The attach reads DuckLake metadata over SPI, so no scheduler thread may take its tasks.
+	auto &instance = *database->instance;
+	auto &scheduler = duckdb::TaskScheduler::GetScheduler(instance);
+	auto &config = duckdb::DBConfig::GetConfig(instance);
+	auto external_threads = duckdb::Settings::Get<duckdb::ExternalThreadsSetting>(config);
+	auto set_threads = [&](duckdb::idx_t threads) {
+		// New scheduler threads inherit this thread's signal mask.
+		pgddb::ThreadSignalBlockGuard guard;
+		scheduler.SetThreads(threads, external_threads);
+		scheduler.RelaunchThreads();
+	};
+	set_threads(1);
+	try {
+		DuckDBQueryOrThrow(*connection->context, "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG
+		                                         ":' AS " PGDUCKLAKE_DUCKDB_CATALOG
+		                                         " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED
+		                                         ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG ")");
+	} catch (...) {
+		set_threads(config.options.maximum_threads);
+		throw;
+	}
+	set_threads(config.options.maximum_threads);
 }
 
 void
