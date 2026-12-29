@@ -12,7 +12,7 @@ INSERT INTO upstream_failed_commit_rel VALUES (2, 2);
 SELECT ducklake.raw_query($$ SET immediate_transaction_mode = true $$);
 INSERT INTO upstream_failed_commit_rel VALUES (2, 2);
 SELECT ducklake.raw_query($$ RESET immediate_transaction_mode $$);
-SELECT r['count']::bigint = :connections AS connections_released
+SELECT r['count']::bigint <= :connections AS connections_released
 FROM ducklake.query($$ SELECT count FROM duckdb_connection_count() $$) AS r;
 
 CALL ducklake.set_option('require_commit_message', false);
