@@ -168,6 +168,8 @@ private:
 	// One round trip with a page lent, and more while a serialized chunk is incomplete.
 	void
 	Request(duckdb::ClientContext &session, std::string request, bool opens) {
+		// Rows read while opening wait in the cursor for its first scan.
+		bool keeps_rows = opens;
 		auto page = pgddb::AcquireSessionPage(session);
 		for (;;) {
 			auto reply = pgddb::WorkerSessionRequest(session, request, page.get());
@@ -208,8 +210,9 @@ private:
 				request = WORKER_REQUEST_FETCH + std::string((const char *)&id_, sizeof(id_));
 				continue;
 			}
-			if (in_place && page->Reserved()) {
-				// The session's reserved page goes back before DuckDB runs on.
+			if (in_place && (page->Reserved() || keeps_rows)) {
+				// The session's reserved page goes back before DuckDB runs on, and
+				// only vectors handed to DuckDB keep a page.
 				auto copy = duckdb::make_uniq<duckdb::DataChunk>();
 				copy->Initialize(duckdb::Allocator::DefaultAllocator(), types_);
 				rows->Copy(*copy);
