@@ -249,6 +249,87 @@ SELECT * FROM ducklake.worker_stats();
       48213 |               1 |             37 |          64 |               62 |           412 |       1873
 ```
 
+## Failures
+
+How a process ends decides what its loss means. An exit that PostgreSQL treats
+as clean (an error, `pg_terminate_backend()`, `SIGTERM`, a client that
+disconnects, a shutdown) concerns that process only. A process killed by a
+signal (`SIGKILL` from the kernel's out-of-memory killer, a segmentation
+fault, an abort) makes PostgreSQL terminate every session of every database
+and reinitialize, as for any process attached to shared memory, whether it
+was a backend or the worker. `test/e2e/test_worker_failures.py` pins what
+follows.
+
+**A backend exits cleanly.** The worker keeps running and other backends
+notice nothing: their statements, cursors and transactions go on. The worker
+interrupts the backend's statements, rolls back its transaction, deletes the
+data files that transaction wrote, takes back its sessions and pages, and
+drops its connection and its DuckLake attach. A backend that waits for a lock
+does not notice that its client left; a `COMMIT` it was running still
+completes.
+
+**The worker exits cleanly.** This is what `pg_terminate_backend()` on its
+pid does, `pg_cancel_backend()` as well, and an internal error of DuckDB that
+invalidates the engine (the statement that hit it gets the error first). The
+server and every session stay, and the workers of other databases are not
+affected.
+
+- Statements the worker was running fail with `duckdb worker exited while
+  the query was running`, statements that waited for a free session with
+  `duckdb worker exited before accepting the query`. A backend that is busy
+  with its own part of a statement (a scan for the worker, the metadata of a
+  commit) fails when it turns to the worker again.
+- A transaction block that wrote has lost its transaction in the worker. The
+  worker rolled it back and deleted its data files on the way out. The next
+  statement that needs DuckDB, `COMMIT` included, fails with `the duckdb
+  worker no longer holds this transaction`, and the block can only be rolled
+  back, with everything else it did in PostgreSQL.
+- A block that only read goes on with the new worker. An open cursor returns
+  the rows of the pages its backend already holds and fails at the next one.
+- What backends created in the engine with `ducklake.raw_query()` is gone:
+  settings, variables, temporary tables, secrets.
+- Nothing restarts the worker but the next statement that needs it, which
+  takes some tens of milliseconds longer.
+
+All these errors have SQLSTATE `XX000`.
+
+**The worker cannot start.** Each statement that needs it makes one attempt
+and fails with the reason (`duckdb worker failed to start: ...`); nothing
+retries in the background, and statements that need no DuckDB work. A
+backend that waits for a starting worker can be cancelled, and the worker
+finishes starting without it.
+
+**A process is killed by a signal.** Every session loses its connection
+(`57P02`, or a closed socket), PostgreSQL recovers and accepts sessions
+again, and the first statement that needs DuckDB starts a new worker. With
+`restart_after_crash = off` the server stays down instead. No transaction is
+left half applied: a DuckLake commit is the commit of the backend's
+PostgreSQL transaction, which holds all its metadata. A `COMMIT` that was
+running is either absent as a whole or, once its commit record was written,
+complete, as for any PostgreSQL transaction. What is lost are the data files
+of transactions that had not committed: nobody was left to delete them. No
+metadata refers to them, and they stay on disk until
+`ducklake.cleanup_orphaned_files()` is called; background maintenance does
+not remove them. That function deletes every file below the data path that
+the calling database does not know, and all databases of a cluster share the
+default data path, so call it only where a single database stores its files.
+
+**Shutdown.** In a fast shutdown the worker rolls back the open transactions
+and deletes their files, and so does a worker that finds its postmaster
+gone, before it exits by itself. An immediate shutdown leaves the files
+behind as a crash does. No shutdown waits for the worker's statements.
+
+**Memory.** A query that exceeds `ducklake.worker_memory_limit`, or the
+limit of the spill directory, fails with DuckDB's `Out of Memory Error`; the
+worker and the other statements go on and the memory is free again. If the
+operating system kills the worker for its memory instead, that is the crash
+restart described above for every database of the server, so keep the limit
+below what the system grants the process.
+
+**A worker that makes no progress.** A backend never waits for the worker
+uninterruptibly: `statement_timeout`, a cancel and `pg_terminate_backend()`
+end every wait.
+
 ## Limitations
 
 - Some statements cannot run at all (see

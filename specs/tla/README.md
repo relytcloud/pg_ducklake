@@ -18,6 +18,11 @@ tests alone:
 - the worker's DuckDB transaction that belongs to a PostgreSQL transaction:
   when it opens, the commit that sends DuckLake's metadata writes back to the
   backend, rollback, and the refusal of subtransactions;
+- what a failure means beyond one dispatch: which transactions, commits and
+  data files survive a lost backend, a worker exit or a crash restart
+  (`pg_ducklake/test/e2e/test_worker_failures.py`). `Abort` is a backend that
+  exits cleanly; a backend killed by a signal is the `Crash` action, as
+  PostgreSQL then restarts every process;
 - the one connection the worker keeps per backend, its reuse by consecutive
   queries, the extra connection for a query dispatched while another result
   is still being read, and `ducklake.recycle_ddb()`;
