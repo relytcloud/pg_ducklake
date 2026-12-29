@@ -27,12 +27,11 @@
   <rect x="139" y="86" width="210" height="195" rx="14" fill="#ffffff" stroke="#1f2328" stroke-width="2"/>
   <rect x="132" y="93" width="210" height="195" rx="14" fill="#ffffff" stroke="#1f2328" stroke-width="2"/>
   <rect x="125" y="100" width="210" height="195" rx="14" fill="#ffffff" stroke="#1f2328" stroke-width="2"/>
-  <rect x="140" y="122" width="180" height="34" rx="8" fill="none" stroke="#1f2328" stroke-width="1.5"/>
-  <text x="230" y="144" text-anchor="middle">heap</text>
-  <rect x="140" y="170" width="180" height="34" rx="8" fill="none" stroke="#1f2328" stroke-width="1.5"/>
-  <text x="230" y="192" text-anchor="middle">catalog + inlined tables</text>
-  <text x="140" y="252" fill="#1f6feb" font-size="17">Backends</text>
-  <text x="140" y="273" fill="#57606a" font-size="13">one per session, no DuckDB</text>
+  <rect x="140" y="150" width="180" height="46" rx="8" fill="none" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="230" y="178" text-anchor="middle">heap</text>
+  <rect x="140" y="216" width="180" height="46" rx="8" fill="none" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="230" y="244" text-anchor="middle">catalog + inlined tables</text>
+  <text x="140" y="127" fill="#1f6feb" font-size="17">Backends</text>
 
   <!-- Control plane: a dsm segment with two rings per backend -->
   <rect x="409" y="86" width="220" height="112" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5" stroke-dasharray="5 4"/>
@@ -53,17 +52,16 @@
   <text x="505" y="291" text-anchor="middle" font-size="13">page arena: data plane</text>
 
   <!-- DuckDB worker, one per database -->
-  <rect x="690" y="86" width="270" height="244" rx="16" fill="#ffffff" stroke="#1f2328" stroke-width="2"/>
-  <rect x="718" y="106" width="110" height="172" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
-  <rect x="713" y="111" width="110" height="172" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
-  <rect x="708" y="116" width="110" height="172" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
-  <text x="763" y="200" text-anchor="middle">connections</text>
-  <text x="763" y="219" text-anchor="middle" fill="#57606a" font-size="12">one per backend</text>
-  <rect x="842" y="106" width="102" height="182" rx="10" fill="#fff8c5" stroke="#1f2328" stroke-width="1.5"/>
-  <text x="893" y="194" text-anchor="middle">DuckLake</text>
-  <text x="893" y="213" text-anchor="middle">extension</text>
-  <text x="708" y="315" fill="#1a7f37" font-size="17">DuckDB</text>
-  <text x="778" y="315" fill="#57606a" font-size="13">one worker per database</text>
+  <rect x="690" y="70" width="270" height="238" rx="16" fill="#ffffff" stroke="#1f2328" stroke-width="2"/>
+  <rect x="718" y="106" width="110" height="176" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <rect x="713" y="111" width="110" height="176" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <rect x="708" y="116" width="110" height="176" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="763" y="208" text-anchor="middle">connections</text>
+  <text x="763" y="227" text-anchor="middle" fill="#57606a" font-size="12">one per backend</text>
+  <rect x="842" y="106" width="102" height="186" rx="10" fill="#fff8c5" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="893" y="202" text-anchor="middle">DuckLake</text>
+  <text x="893" y="221" text-anchor="middle">extension</text>
+  <text x="708" y="95" fill="#1a7f37" font-size="17">DuckDB</text>
 
   <!-- Rings and arena connect the backends to the connections -->
   <rect x="430" y="114" width="150" height="26" rx="13" fill="#ddf4ff" stroke="#1f2328" stroke-width="1.5"/>
