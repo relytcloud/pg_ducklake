@@ -144,6 +144,34 @@ statement starts a fresh one.
 
 A backend and the worker share two things, and each has one job.
 
+```text
+          +--------------------------------------- PostgreSQL server ----------------------------------------+
+          |                                                                                                  |
+          |                            +...............................+                                     |
+          |    find worker, post DSM   : +---------------------------+ :                                     |
+          |            +---------------->| worker registry + mailbox | :                                     |
+          |            |               : +---------------------------+ :                                     |
+          |            |               :                               :   +------------------------------+  |
+          |    +------------------+    :                               :   | DuckDB                       |  |
+          |  +------------------+ |    :    +-----------------------+  :   |   +-----------+              |  |
+          |  | Backends         | |    :  +-----------------------+ :  :   | +-----------+ | +----------+ |  |
+          |  |                  | |-------->(  request ring   )------------->|           | | |          | |  |
+          |  |+----------------+| |    :  :                       : :  :   | |           | | |          | |  |
+          |  || heap           || |<--------(  response ring  )<-------------|           | | |          | |  |
+SQL -------->|+----------------+| |    :  : dsm segments: control :-+  :   | |connections| | | DuckLake | |  |
+          |  |+----------------+| |    :  +-----------------------+    :   | |           | | | extension| |  |
+          |  || catalog +      || |    :                               :   | |           | | |          | |  |
+          |  || inlined tables || |    :  +-------------------------+  :   | |           | | |          | |  |
+          |  |+----------------+|-+<----->|[#][#][ ][ ][#][ ][ ][ ] |<------>|           |-+ |          | |  |
+          |  +------------------+      :  | page arena: data plane  |  :   | +-----------+   +----------+ |  |
+          |                            :  +-------------------------+  :   +------------------------------+  |
+          |                            +........ shared memory ........+                           ^         |
+          +----------------------------------------------------------------------------------------|---------+
+                                                                                                   |
+                                                                                                   v
+                                                                        Parquet files: S3, Azure, GCS or local
+```
+
 **The rings are the control plane.** Every dispatched statement has its own
 shared memory segment with a request ring (backend to worker) and a response
 ring (worker to backend). They carry the query text and its parameters, the
