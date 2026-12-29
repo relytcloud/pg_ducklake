@@ -1,6 +1,5 @@
 -- Upstream: test/sql/partitioning/calendar_timestamptz.test
 -- The legacy DuckLake 1.0 catalog file part is omitted: a second lake cannot be attached.
--- DuckDB picks up the session TimeZone when its instance starts, hence the recycle after each SET.
 CREATE TABLE upstream_calendar_tstz (id integer, ts timestamptz) USING ducklake;
 CALL ducklake.set_partition('upstream_calendar_tstz'::regclass, 'year(ts)', 'month(ts)', 'day(ts)', 'hour(ts)');
 CALL ducklake.set_option('data_inlining_row_limit', 0, 'upstream_calendar_tstz'::regclass);

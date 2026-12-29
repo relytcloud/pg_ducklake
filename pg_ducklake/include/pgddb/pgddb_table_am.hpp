@@ -4,7 +4,7 @@
 
 namespace pgddb {
 
-// Returns the DuckDB catalog name for the consumer's table AM, or nullptr if `am` is not consumer-managed.
+// Returns the DuckDB catalog name for table AM `am`, or nullptr if DuckDB does not manage its tables.
 typedef const char *(*table_am_get_name_hook_t)(const TableAmRoutine *am);
 extern table_am_get_name_hook_t table_am_get_name_hook;
 

@@ -33,10 +33,7 @@ protected:
 	RefreshConnectionState(duckdb::ClientContext & /*context*/) {
 	}
 
-	/*
-	 * FIXME: raw pointer, not unique_ptr: the MotherDuck extension ABORTs when
-	 * the DuckDB database destructor runs at process exit, crashing Postgres.
-	 */
+	// Raw pointer: deleted only when initialization fails, never at process exit.
 	duckdb::DuckDB *database;
 	duckdb::unique_ptr<duckdb::Connection> connection;
 

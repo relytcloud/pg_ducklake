@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-/* Forward decls only; consumers pull the full PG node definitions themselves. */
+/* Forward decls only; includers pull the full PG node definitions themselves. */
 struct Var;
 struct Const;
 struct Query;
@@ -18,10 +18,10 @@ struct SubscriptingRef;
 
 /*
  * Deparser hook surface; stays C-compatible because the vendored ruleutils
- * includes this header as C. Each wrapper applies the generic kernel rule then
+ * includes this header as C. Each wrapper applies the generic rule then
  * iterates registered hooks until one handles the node. Hooks are OBJECT-SCOPED:
  * each handles only the types/relations/functions it owns and otherwise declines
- * so the kernel falls through to the next hook (then PG's built-in default).
+ * so the wrapper falls through to the next hook (then PG's built-in default).
  */
 
 // Function name override (e.g. "system.main.f"); palloc'd name, or NULL to decline.
@@ -38,19 +38,19 @@ void Register_pgddb_relation_name(pgddb_relation_name_hook_t fn);
 typedef char *(*pgddb_query_relation_hook_t)(Oid relid);
 void Register_pgddb_query_relation(pgddb_query_relation_hook_t fn);
 
-// CREATE TABLE column-type-name override is a DdlUtils virtual; see pgddb/pgddb_ddl.hpp.
+// CREATE TABLE column-type-name override is a DuckdbRuleutils virtual; see pgddb/pgddb_ddl.hpp.
 
 // Is this a parser-only "fake" PG type that must not be cast-emitted to DuckDB?
 typedef bool (*pgddb_is_fake_type_hook_t)(Oid type_oid);
 void Register_pgddb_is_fake_type(pgddb_is_fake_type_hook_t fn);
 bool pgddb_is_fake_type(Oid type_oid);
 
-// Is this Var one of your "row" passthrough types (expanded to <ref>.*)?
+// Is this Var of a "row" passthrough type (expanded to <ref>.*)?
 typedef bool (*pgddb_var_is_duckdb_row_hook_t)(Var *var);
 void Register_pgddb_var_is_duckdb_row(pgddb_var_is_duckdb_row_hook_t fn);
 bool pgddb_var_is_duckdb_row(Var *var);
 
-// Does this set-returning function return one of your "row" types?
+// Does this set-returning function return a "row" type?
 typedef bool (*pgddb_func_returns_duckdb_row_hook_t)(RangeTblFunction *rtfunc);
 void Register_pgddb_func_returns_duckdb_row(pgddb_func_returns_duckdb_row_hook_t fn);
 bool pgddb_func_returns_duckdb_row(RangeTblFunction *rtfunc);
@@ -74,13 +74,13 @@ void Register_pgddb_strip_first_subscript(pgddb_strip_first_subscript_hook_t fn)
 SubscriptingRef *pgddb_strip_first_subscript(SubscriptingRef *sbsref, StringInfo buf);
 
 // db.schema resolution: return (db_name, schema_name) 2-list for relations of
-// YOUR table-AM, or NULL to decline. Unclaimed relations fall back to the
+// the hook's table AM, or NULL to decline. Unclaimed relations fall back to the
 // "pgduckdb" catalog name, under which the worker reads plain PG relations.
 typedef List *(*pgddb_db_and_schema_hook_t)(const char *postgres_schema_name, const char *table_am_name);
 void Register_pgddb_db_and_schema(pgddb_db_and_schema_hook_t fn);
 
 // Row reference expansion (`<ref>.*` at top level, `<ref>` otherwise); generic,
-// kernel-handled with no hook. Called once a row-type predicate above has matched.
+// with no hook. Called once a row-type predicate above has matched.
 char *pgddb_write_row_refname(StringInfo buf, char *refname, bool is_top_level);
 
 bool pgddb_is_not_default_expr(Node *node, void *context);
@@ -95,8 +95,8 @@ const char *pgddb_db_and_schema_string(const char *postgres_schema_name, const c
 
 /*
  * CREATE/ALTER/RENAME TABLE deparsers and their customization points live on
- * pgddb::DdlUtils in pgddb/pgddb_ddl.hpp, invoked directly by consumers rather
- * than through this (C) vendored-ruleutils surface.
+ * pgddb::DuckdbRuleutils in pgddb/pgddb_ddl.hpp, called directly rather than
+ * through this (C) vendored-ruleutils surface.
  */
 
 #ifdef __cplusplus

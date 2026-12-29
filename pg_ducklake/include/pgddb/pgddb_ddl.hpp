@@ -16,8 +16,8 @@ namespace pgddb {
 //
 // Unlike the deparser hooks in pgddb_ruleutils.h (called deep in vendored
 // ruleutils recursion, hence global registration points), these deparsers are
-// invoked directly by a consumer, so this is a plain subclassable C++ class with
-// no global state.
+// called directly, so this is a plain subclassable C++ class with no global
+// state.
 //
 //   class Ruleutils : public pgddb::DuckdbRuleutils {
 //   protected:

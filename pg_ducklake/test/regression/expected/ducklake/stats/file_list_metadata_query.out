@@ -1,6 +1,6 @@
 -- Upstream: test/sql/stats/file_list_metadata_query.test
 -- Skip: the assertions on the postgres_query() statement shape only apply to the postgres_scanner metadata backend;
--- the metadata catalog is read in-process through SPI and leaves no DuckLakeMetadata log.
+-- the metadata catalog is read through SPI and leaves no DuckLakeMetadata log.
 -- File lists combine partition values, delete files, column stats, and Top-N ordering.
 CALL ducklake.set_option('data_inlining_row_limit', 0);
 -- Runs twice: the first EXPLAIN ANALYZE of a session is not analyzed.

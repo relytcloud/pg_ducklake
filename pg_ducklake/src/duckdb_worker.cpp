@@ -1187,7 +1187,7 @@ DuckLakeWorker::ServeRequest(uint64_t dispatch, const std::string &request) {
 	return reply;
 }
 
-/* Set by the transaction's first dispatched write: the worker holds a DuckDB transaction for it. */
+/* The worker holds a DuckDB transaction that ends with this backend's transaction. */
 static bool worker_transaction_open = false;
 
 bool

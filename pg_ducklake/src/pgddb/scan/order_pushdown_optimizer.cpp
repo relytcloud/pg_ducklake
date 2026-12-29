@@ -65,11 +65,7 @@ PostgresIndexSupportsOrder(Relation rel, const duckdb::vector<AttrNumber> &order
 	if (order_attrs.empty()) {
 		return false;
 	}
-	/*
-	 * Guarded throughout: this runs as an OptimizerExtension callback under the
-	 * ClientContextLock held while planning. A longjmp past that frame leaves
-	 * the context mutex locked, deadlocking the backend on its next statement.
-	 */
+	// Guarded throughout: the backend calls this from C++ frames while it answers a worker request.
 	List *index_list = PostgresFunctionGuard(RelationGetIndexList, rel);
 	if (index_list == NIL) {
 		return false;

@@ -269,9 +269,8 @@ async def test_drop_server_removes_secret(s3lake):
 
 
 async def test_helper_secret_reloads_after_recycle(s3lake):
-    # The PG-catalog SERVER+MAPPING persist across ducklake.recycle_ddb(); the
-    # fresh DuckDB instance must reload the secret on the next GetConnection
-    # (regression for DuckDBManager::Reset not clearing secrets_valid_).
+    # The secret of the PG-catalog SERVER+MAPPING stays usable after
+    # ducklake.recycle_ddb().
     conn = await s3lake.connect(configure=False)
     try:
         await _load_httpfs(conn)
@@ -291,7 +290,7 @@ async def test_helper_secret_reloads_after_recycle(s3lake):
         await conn.execute("INSERT INTO t VALUES (1), (2)")
 
         await conn.execute("CALL ducklake.recycle_ddb()")
-        # No re-configuration: the secret must be re-emitted from the catalog.
+        # No re-configuration after the recycle.
         assert await conn.fetchval("SELECT count(*) FROM t") == 2
     finally:
         await conn.close()

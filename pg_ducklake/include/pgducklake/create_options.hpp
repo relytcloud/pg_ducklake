@@ -48,9 +48,9 @@ void ClearPendingCreateOptions();
 
 /* Scoped per-table table_path override around the generated CREATE TABLE DDL:
  * sets the override on construction and clears it on destruction (so it is
- * cleared on both the success and exception paths). RefreshConnectionState
- * applies the override -- which wins over ducklake.default_table_path -- and
- * self-corrects once it is cleared. No-op when !opts.has_table_path. */
+ * cleared on both the success and exception paths). While set, statements
+ * sent to the worker carry the override, which wins over
+ * ducklake.default_table_path. No-op when !opts.has_table_path. */
 struct TablePathOverrideGuard {
 	bool active_;
 	explicit TablePathOverrideGuard(const PendingCreateOptions &opts);

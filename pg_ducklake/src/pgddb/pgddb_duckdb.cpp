@@ -39,8 +39,7 @@ ToString(char *value) {
 	config.SetOptionByName(#ddb_option_name, duckdb::Value(duckdb_##ddb_option_name));                                 \
 	elog(DEBUG2, "[pgddb] Set DuckDB option: '" #ddb_option_name "'=%s", ToString(duckdb_##ddb_option_name).c_str());
 
-// A half-configured instance must not stay around: later queries would run without the settings that were not
-// applied yet, such as the ones that restrict file access.
+// A half-configured instance must not stay around: later queries would run without the settings not applied yet.
 void
 DuckDBManager::Initialize() {
 	try {
@@ -92,16 +91,7 @@ DuckDBManager::InitializeDatabase() {
 
 	QueryOrThrow(context, "SET TimeZone =" + duckdb::KeywordHelper::WriteQuotedAndEscaped(pg_time_zone, '\''));
 
-	/*
-	 * Force lazy SecretManager init while LocalFileSystem is still permitted.
-	 * DuckDB 1.5.3 routes the persistent secret-storage bootstrap through
-	 * LocalDatabaseFileSystem, which honors disabled_filesystems. If first
-	 * touched after a consumer disabled LocalFileSystem for a non-superuser, it
-	 * throws PermissionException after loading temporary storage, and every
-	 * later DropSecrets/LoadSecrets fails with "Secret Storage with name
-	 * 'memory' already registered". This keeps the bootstrap on the
-	 * instance-init connection, which no consumer has restricted yet.
-	 */
+	// Runs the SecretManager's lazy initialization on this connection, before OnPostInit.
 	QueryOrThrow(context, "SELECT count(*) FROM duckdb_secrets();");
 
 	OnPostInit(context);

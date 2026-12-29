@@ -2,9 +2,6 @@
 # Reproduces a bug where concurrent DELETE+INSERT on separate tables
 # caused duplicate rows due to snapshot/metadata corruption.
 
-# Each DuckLake DDL/DML must be a separate autocommit step because
-# pg_duckdb disallows mixing DuckDB and Postgres writes in one transaction.
-
 session s1
 step s1_create_a { CREATE TABLE iso_cross_tbl_a (id int, val text) USING ducklake; }
 step s1_seed_a   { INSERT INTO iso_cross_tbl_a SELECT g, 'a_' || g FROM generate_series(1, 100) g; }

@@ -1,7 +1,7 @@
 -- Regression test for GitHub issue #111:
 -- Data inconsistency when schema change (DDL) applied to table with inlined data.
 --
--- When a fresh DuckDB instance loads a DuckLake catalog containing inlined
+-- When a fresh DuckLake attach loads a catalog containing inlined
 -- data written across multiple schema versions, it must read columns from
 -- older schema versions correctly. The root cause was GetBeginSnapshotForTable
 -- returning the table creation snapshot instead of the schema-version-specific
@@ -25,7 +25,7 @@ ALTER TABLE dl_schema_change ADD COLUMN y integer;
 INSERT INTO dl_schema_change (id, score, x, y) VALUES (4, 400, 'v2', 10);
 SELECT * FROM dl_schema_change ORDER BY id;
 
--- Force a fresh DuckDB instance that loads the catalog from scratch.
+-- Force a fresh DuckLake attach that loads the catalog from scratch.
 -- Before the fix, column x for id=3 and columns x,y for id=4 returned NULL.
 CALL ducklake.recycle_ddb();
 

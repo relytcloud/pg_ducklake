@@ -42,7 +42,7 @@ trap cleanup EXIT
 
 "$PG_BINDIR/initdb" -D "$PGDATA" --no-locale -E UTF8 >/dev/null 2>&1
 cat >> "$PGDATA/postgresql.conf" <<EOF
-shared_preload_libraries = 'pg_duckdb,pg_ducklake'
+shared_preload_libraries = 'pg_ducklake'
 port = $PGPORT
 max_connections = $((NUM_SESSIONS + 16))
 log_min_messages = warning

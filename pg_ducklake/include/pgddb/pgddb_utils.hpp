@@ -87,7 +87,6 @@ private:
 	PostgresScopedStackReset &operator=(const PostgresScopedStackReset &) = delete;
 };
 
-// DuckdbGlobalLock should be held before calling.
 template <typename Func, Func func, typename... FuncArgs>
 typename std::invoke_result<Func, FuncArgs...>::type
 __PostgresFunctionGuard__(const char *func_name, FuncArgs... args) {

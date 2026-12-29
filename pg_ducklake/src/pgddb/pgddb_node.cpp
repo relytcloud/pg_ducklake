@@ -68,7 +68,7 @@ CleanupDuckdbScanState(DuckdbScanState *state) {
 static void
 ReleaseDuckdbResourcesCallback(void *arg) {
 	if (proc_exit_inprogress) {
-		// A backend terminated mid-task can hold DuckDB locks that destroying its objects needs.
+		// At exit the dispatch layer's own exit callback detaches the worker session.
 		return;
 	}
 	try {

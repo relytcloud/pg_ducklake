@@ -87,7 +87,7 @@ DuckDBManager::OnPostInit(duckdb::ClientContext &context) {
 	database->LoadStaticExtension<duckdb::DucklakeExtension>();
 	database->LoadStaticExtension<PostgresScannerExtension>();
 	// postgres_scanner's thread-local cache can pin every pooled connection to
-	// DuckDB worker threads, starving later binder work on the backend thread.
+	// DuckDB scheduler threads, starving later binder work on the session threads.
 	DuckDBQueryOrThrow(context, "SET pg_pool_enable_thread_local_cache = false");
 	pgducklake::RegisterDucklakeFunctions(*context.db);
 
@@ -217,7 +217,7 @@ namespace pgducklake {
 
 /*
  * pgddb_db_and_schema_hook impl. Claims only relations on the ducklake table AM,
- * routing them to the DuckLake catalog; returns nullptr otherwise so the kernel
+ * routing them to the DuckLake catalog; returns nullptr otherwise so pgddb
  * falls back to its "pgduckdb" catalog name for heap/foreign tables and views.
  */
 static const char *deparse_catalog = PGDUCKLAKE_DUCKDB_CATALOG;
@@ -256,9 +256,9 @@ DucklakeFunctionName(Oid function_oid, bool *use_variadic_p) {
 void
 InitRuleutilsHooks() {
 	Register_pgddb_db_and_schema(DbAndSchemaForDucklake); // object-scoped: ducklake table AM
-	// Heap/view/foreign relations fall back to the kernel's "pgduckdb" catalog name.
+	// Heap/view/foreign relations fall back to pgddb's "pgduckdb" catalog name.
 	Register_pgddb_function_name(DucklakeFunctionName);
-	// column_type_name (variant -> VARIANT) is registered in ducklake_types.cpp.
+	// column_type_name (variant -> VARIANT) is a Ruleutils override in ducklake_types.cpp.
 }
 
 /*
@@ -327,7 +327,7 @@ DuckDBErrorMessage(const std::exception &e) {
 } // namespace pgducklake
 
 /*
- * DuckDB admin UDFs in the ducklake schema. ducklake.duckdb_query(text) has no C
+ * DuckDB admin UDFs in the ducklake schema. ducklake.query(text) has no C
  * entry point here: it is a ducklake_only_function SQL stub the planner rewrites
  * (DucklakeFunctionName) to DuckDB's query() table function.
  */
@@ -336,7 +336,7 @@ extern "C" {
 PG_FUNCTION_INFO_V1(ducklake_recycle_ddb);
 Datum
 ducklake_recycle_ddb(PG_FUNCTION_ARGS) {
-	// The connection may hold a DuckDB transaction tied to the current PG transaction.
+	// The worker connection may hold a DuckDB transaction tied to the current PG transaction.
 	::pgddb::pg::PreventInTransactionBlock(true, "ducklake.recycle_ddb()");
 	pgducklake::ResetWorkerSession();
 	pgducklake::ResetDirectInsertCaches();

@@ -320,8 +320,7 @@ RewriteRegclassFunctions(Query *parse) {
 	return parse;
 }
 
-/* True if any RTE's relation has a table-AM registered in pgddb's
- * per-process registry (i.e. a ducklake-AM table for this consumer). */
+/* True if any RTE's relation is on the ducklake table AM. */
 static bool
 QueryReferencesRegisteredTableAm(Node *node, void *context) {
 	if (node == NULL)

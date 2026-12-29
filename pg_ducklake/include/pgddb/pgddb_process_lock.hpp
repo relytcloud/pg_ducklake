@@ -4,7 +4,7 @@
 
 namespace pgddb {
 
-// Serializes PG calls that touch global state (e.g. buffer reads); shared across all threads and replacement scans.
+// Serializes PostgreSQL calls across the threads of a process; PostgresFunctionGuard and pd_log take it.
 struct GlobalProcessLock {
 public:
 	static std::recursive_mutex &

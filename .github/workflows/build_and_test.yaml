@@ -107,9 +107,9 @@ jobs:
         run: make pg_ducklake/all -j$(nproc)
       - name: Install pg_ducklake
         run: make pg_ducklake/install
-      # Kernel calls must not resolve through the PLT, where another loaded
+      # pgddb calls must not resolve through the PLT, where another loaded
       # extension bundling the same code (e.g. pg_duckdb) could interpose.
-      - name: Check kernel symbols bind locally
+      - name: Check pgddb symbols bind locally
         run: "! readelf -rW pg_ducklake/pg_ducklake.so | grep -E 'JUMP_SLOT.*Register_'"
 
       - name: pg_ducklake installcheck
@@ -217,7 +217,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: postgres/inst
-          # Same key as build-and-test so the PG build is shared.
+          # Same key as the pg_ducklake job so the PG build is shared.
           key: pg-build-ubuntu-24.04-${{ env.PG_VERSION }}-${{ steps.versions.outputs.postgres_sha }}-auto_explain
 
       - name: Build PostgreSQL

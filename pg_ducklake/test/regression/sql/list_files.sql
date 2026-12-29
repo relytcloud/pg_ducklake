@@ -13,7 +13,7 @@ SELECT count(*) > 0 AS has_files FROM ducklake.list_files('lf_test'::regclass);
 
 -- 3. regclass rewrite works after recycle_ddb (issue #149)
 -- All rewrite-style regclass functions share TryRewriteRegclassFunc.
--- Verify representative functions work when DuckDB is uninitialized.
+-- Verify representative functions work on a fresh worker connection.
 CALL ducklake.recycle_ddb();
 SELECT count(*) > 0 AS has_files FROM ducklake.list_files('lf_test'::regclass);
 

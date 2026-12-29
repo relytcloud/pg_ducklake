@@ -46,8 +46,8 @@ def skip_or_fail(reason):
 
 
 # ---------------------------------------------------------------------------
-# Port allocation (same scheme as pg_duckdb/test/pycheck): a filelock plus a
-# bind probe, in a range above most OS ephemeral-port starts.
+# Port allocation: a filelock plus a bind probe, in a range above most OS
+# ephemeral-port starts.
 
 PORT_LOWER_BOUND = 10200
 PORT_UPPER_BOUND = 32768
@@ -492,7 +492,7 @@ class Lake:
 
         user:     role to connect as (the throwaway cluster trusts local logins).
         inlining: when not None, enable DuckLake data inlining at this row limit
-                  and recycle the DuckDB instance, so tables CREATED afterwards
+                  and recycle the worker connection, so tables CREATED afterwards
                   read inlined rows back (the recycle-before-create ordering is
                   load-bearing). Toggle per-statement later with set_inlining().
         """

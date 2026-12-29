@@ -70,7 +70,7 @@ FindInsertSelectRTI(const Query *query) {
 	return 0;
 }
 
-/* A regular or partitioned table not managed by the consumer's table AM. */
+/* A regular or partitioned table whose table AM table_am_get_name_hook does not claim. */
 bool
 IsPostgresTable(Oid relid) {
 	char relkind = get_rel_relkind(relid);

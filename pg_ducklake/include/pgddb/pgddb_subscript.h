@@ -9,8 +9,8 @@ extern "C" {
 namespace pgddb {
 namespace pg {
 
-// Computes refrestype (type of `r['col']`); consumers with a polymorphic
-// "unresolved" type return it here. nullptr -> fall back to the container OID.
+// Computes refrestype (type of `r['col']`), e.g. a polymorphic "unresolved" type.
+// Unset or InvalidOid -> fall back to the container OID.
 typedef Oid (*subscript_refrestype_hook_t)(Oid container_oid);
 extern subscript_refrestype_hook_t subscript_refrestype_hook;
 

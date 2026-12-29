@@ -208,9 +208,7 @@ jobs:
         env:
           # upstream install reads the image from $PGDUCK_IMAGE
           PGDUCK_IMAGE: ghcr.io/${{ github.repository }}/ci-builds:${{ matrix.postgres }}-${{ steps.params.outputs.platform }}-${{ github.sha }}
-          # skip the 10-connection QPS window: each pg_ducklake backend runs
-          # its own DuckDB instance, and 10 of them starve a 16 GB runner
-          # until GitHub kills it ("runner lost communication")
+          # skip the 10-connection QPS window
           BENCH_CONCURRENT_DURATION: "0"
         run: |
           # docker.io conflicts with the runner's docker; the image is already
@@ -399,7 +397,7 @@ jobs:
             SELECT * FROM my_table;
           "
 
-          # Scenario 2: heap → DuckLake ETL (README "Convert a PostgreSQL heap table")
+          # Scenario 2: heap -> DuckLake ETL (README "Convert a PostgreSQL heap table")
           run_sql "
             CREATE TABLE row_store_table AS
               SELECT i AS id, 'hello pg_ducklake' AS msg FROM generate_series(1, 10000) AS i;

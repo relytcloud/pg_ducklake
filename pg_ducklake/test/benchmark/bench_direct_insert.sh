@@ -52,7 +52,7 @@ echo "Setting up temporary PostgreSQL cluster..."
 "$INITDB" -D "$PGDATA" --no-locale -E UTF8 >/dev/null 2>&1
 
 cat >> "$PGDATA/postgresql.conf" <<EOF
-shared_preload_libraries = 'pg_duckdb,pg_ducklake'
+shared_preload_libraries = 'pg_ducklake'
 port = $PGPORT
 log_min_messages = warning
 logging_collector = off

@@ -497,8 +497,8 @@ namespace pgddb {
 
 /*
  * DuckDB CREATE TABLE for the relation. UNIQUE/PRIMARY KEY are excluded because
- * they would trigger PG index creation; catalog name comes from the pgddb
- * table-AM registry.
+ * they would trigger PG index creation; the catalog name comes from
+ * table_am_get_name_hook.
  */
 std::string
 DuckdbRuleutils::get_tabledef(Oid relation_oid) {
