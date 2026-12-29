@@ -1,10 +1,30 @@
 # TLA+ models of the shared DuckDB worker
 
-Models of the two concurrency cores of the per-database DuckDB worker
+Models of three concurrency cores of the per-database DuckDB worker
 (`pg_ducklake/src/pgddb/worker/pgddb_worker.cpp`, overview in
-`pg_ducklake/include/pgddb/worker/duckdb_worker.hpp`). Each action is
-commented with the code it stands for. Constants are small enough that every
-config finishes in minutes.
+`pg_ducklake/include/pgddb/worker/duckdb_worker.hpp`): the handoff of one
+dispatched query between a backend and the worker, the worker main thread's
+pump, and the result page arena. Each action is commented with the code it
+stands for. Constants are small enough that every config finishes in minutes.
+
+## What the models do not cover
+
+The models stop at one dispatched query. Everything pg_ducklake builds on top
+of a dispatch (`pg_ducklake/src/duckdb_worker.cpp`) is unmodelled and rests on
+tests alone:
+
+- the worker's DuckDB transaction that belongs to a PostgreSQL transaction:
+  when it opens, the commit that sends DuckLake's metadata writes back to the
+  backend, rollback, and the refusal of subtransactions;
+- the one connection the worker keeps per backend, its reuse by consecutive
+  queries, the extra connection for a query dispatched while another result
+  is still being read, and `ducklake.recycle_ddb()`;
+- the DuckLake attach per backend and its replacement after an abort or once
+  the backend has exited;
+- cursor streaming of PostgreSQL scans: the models know a single request with
+  a single reply (`NeedMeta`/`MetaReturn`), not a cursor that lives across
+  many of them, its batches, or its cleanup when a query is abandoned;
+- DuckDB itself, engine-wide settings, secrets, and attached databases.
 
 ## Run
 

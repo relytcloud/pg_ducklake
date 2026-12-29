@@ -61,11 +61,11 @@ CREATE PROCEDURE ducklake.flush_volatile_buffer(tbl regclass)
 -- ============================================================
 -- Shared DuckDB worker
 -- ============================================================
--- Backends no longer run DuckDB themselves: one background worker per database
+-- Backends do not run DuckDB themselves: one background worker per database
 -- hosts the DuckDB engine and runs every DuckDB statement of that database's
 -- backends (see docs/shared_worker.md). pg_ducklake must therefore be listed
--- in shared_preload_libraries. Two functions of earlier versions keep their
--- definition and now act on the worker:
+-- in shared_preload_libraries. Functions of earlier versions keep their
+-- definition and act on the worker:
 --   ducklake.recycle_ddb() discards the calling backend's connection in the
 --     worker (session-local DuckDB settings, variables, temporary objects) and
 --     its DuckLake attach with the catalog cached there; the next statement
@@ -73,7 +73,14 @@ CREATE PROCEDURE ducklake.flush_volatile_buffer(tbl regclass)
 --   ducklake.raw_query(text) runs the statement on the calling backend's
 --     connection in the worker; statements that would change the engine for
 --     other backends (engine-wide SET, ATTACH or DETACH of the catalogs
---     backends share, checkpoint PRAGMAs) are refused.
+--     backends share, checkpoint PRAGMAs) are refused. Secrets it creates and
+--     databases it attaches are visible to every backend of the database.
+--   ducklake.last_committed_snapshot() returns the snapshot of the last commit
+--     the worker made for the calling backend; NULL before the first one and
+--     after ducklake.recycle_ddb(). Commits of other backends do not change it.
+--   ducklake.read_csv(), ducklake.read_parquet() and ducklake.freeze() read
+--     and write local paths as the server's operating system user; no
+--     PostgreSQL file privilege is checked.
 
 -- native SRF: diagnostics for the shared per-database DuckDB worker: the
 -- worker's pid, the number of dispatched queries it is serving right now, and

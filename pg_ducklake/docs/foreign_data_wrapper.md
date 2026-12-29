@@ -7,6 +7,13 @@ frozen snapshots are read-only. Queries on foreign tables are routed
 through DuckDB -- the FDW handles catalog registration, not scan
 execution.
 
+The catalog of a server is attached in the database's
+[shared DuckDB worker](shared_worker.md) the first time a statement uses it,
+and that attach serves every backend and role of the database. The connection
+to a remote catalog is opened by the worker process, not by the client's
+backend. Creating a server requires `USAGE` on the `ducklake_fdw` wrapper,
+which only superusers have by default.
+
 ## Connection modes
 
 ### Remote PostgreSQL catalog
@@ -31,7 +38,8 @@ CREATE SERVER remote_catalog
 ```
 
 The `connection_string` value is passed directly to DuckDB's PostgreSQL
-scanner. It accepts any libpq connection string format.
+scanner. It accepts any libpq connection string format. With `dbname`, the
+worker connects as the role whose statement attached the server first.
 
 ### Frozen snapshot
 

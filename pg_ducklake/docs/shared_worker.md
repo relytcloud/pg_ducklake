@@ -58,9 +58,12 @@ These fail with an error instead of running some other way:
   for example from a function that a parallel query calls;
 - any statement that needs DuckDB during recovery: the worker starts once
   recovery has ended, so a hot standby cannot read DuckLake tables;
-- `SAVEPOINT`, and anything else that opens a subtransaction (a PL/pgSQL
-  `EXCEPTION` block), while the worker holds a transaction of the block, and
-  a statement that would open one inside a subtransaction.
+- a write to DuckLake tables inside a subtransaction (after `SAVEPOINT`, in a
+  PL/pgSQL `EXCEPTION` block). Reads work there;
+- `SAVEPOINT`, `ROLLBACK TO`, and anything else that opens a subtransaction,
+  once the worker holds a transaction for the block (see
+  [Transaction blocks](#transaction-blocks)): the worker's transaction cannot
+  roll back to a savepoint.
 
 ### Transaction blocks
 
@@ -70,11 +73,14 @@ snapshot, so it follows the isolation level: under `READ COMMITTED` every
 statement sees the latest commit, under `REPEATABLE READ` the whole
 transaction keeps its first snapshot.
 
-The first statement that writes, or that calls a `ducklake.*` function DuckDB
-runs (`ducklake.snapshots()`, `ducklake.flush_inlined_data()`, ...), opens a
-DuckDB transaction in the worker that belongs to this PostgreSQL transaction. Every later statement of the block
-runs in it, so the block reads its own writes and keeps the DuckLake snapshot
-of that first statement. `COMMIT` commits it: the worker writes the data files
+The first statement that writes (DML or DDL on a DuckLake table), or that
+calls a `ducklake.*` function or procedure DuckDB runs (`ducklake.snapshots()`,
+`ducklake.flush_inlined_data()`, `ducklake.raw_query()`, ...), opens a DuckDB
+transaction in the worker that belongs to this PostgreSQL transaction. Every
+later statement of the block runs in it, so the block reads its own writes and
+keeps the DuckLake snapshot of that first statement. A `READ COMMITTED` block
+therefore stops seeing new commits from that statement on, not from its first
+read. `COMMIT` commits it: the worker writes the data files
 and the backend writes the DuckLake metadata inside its own transaction. A
 rollback, an error or a lost connection rolls it back in the worker. A write
 outside a transaction block commits with its statement.
@@ -88,8 +94,18 @@ threads and its memory, but never a cached view of the catalog. A backend's
 first statement pays for the attach, the worker drops it once the backend has
 exited, and replaces it after the backend rolled back a transaction that had
 written. `ducklake.recycle_ddb()` makes the worker replace the calling
-backend's connection and attach at once. Secrets are shared by the whole
-engine.
+backend's connection and attach at once: session settings, variables and
+temporary objects of the backend are gone, other backends are not affected.
+
+`ducklake.last_committed_snapshot()` belongs to the attach as well: it returns
+the snapshot of the last commit the worker made for the calling backend, and
+NULL before the first one and after `ducklake.recycle_ddb()`. Commits of other
+backends, rolled-back transactions and inserts the backend wrote natively do
+not change it.
+
+Secrets, databases a user attached with `ducklake.raw_query('ATTACH ...')` and
+the catalogs of `ducklake_fdw` servers are not per backend: the whole engine
+shares them (see [access_control.md](access_control.md#state-shared-by-all-backends)).
 
 ## Settings
 
@@ -176,8 +192,11 @@ SELECT * FROM ducklake.worker_stats();
   by batch, for each query that reads them.
 - A scan that the backend runs for the worker is not parallel, and a query
   cancel is noticed between two of its batches.
-- The worker's S3/Azure secrets come from the user mappings visible to the
-  bootstrap superuser, i.e. `PUBLIC` mappings on the `ducklake_secret` servers.
-  Per-user mappings are not honored.
+- The worker's S3/Azure secrets come from the user mappings of the bootstrap
+  superuser and from `PUBLIC` mappings on the `ducklake_secret` servers.
+  Mappings of other roles are not honored.
+- Opening a subtransaction from PL/pgSQL (an `EXCEPTION` block) after the
+  block wrote DuckLake tables ends the session with a `FATAL` error instead
+  of failing the statement.
 - The worker keeps a connection to its database, so `DROP DATABASE` needs
   `WITH (FORCE)` or terminating the worker first.

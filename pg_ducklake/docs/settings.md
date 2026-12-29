@@ -23,15 +23,16 @@ Use `SELECT * FROM ducklake.options()` to list all DuckLake catalog options and 
 | [`ducklake.maintenance_max_workers`](#ducklakemaintenance_max_workers) | `3` | Requires restart |
 | [`ducklake.maintenance_naptime`](#ducklakemaintenance_naptime) | `60` | Reload (`SIGHUP`) |
 | [`ducklake.max_worker_sessions`](#ducklakemax_worker_sessions) | `8` | Reload (`SIGHUP`) |
-| [`ducklake.native_writer_max_retry_count`](#ducklakenative_writer_retry_settings) | `10` | Per-session |
+| [`ducklake.native_writer_max_retry_count`](#native-writer-retry-settings) | `10` | Per-session |
 | [`ducklake.native_writer_reservation_queue`](#ducklakenative_writer_reservation_queue) | `true` | Per-session |
 | [`ducklake.native_writer_reservation_queue_capacity`](#ducklakenative_writer_reservation_queue_capacity) | `256` | Requires restart; superuser only |
 | [`ducklake.native_writer_reservation_queue_wait_ms`](#ducklakenative_writer_reservation_queue_wait_ms) | `10ms` | Per-session |
-| [`ducklake.native_writer_retry_backoff`](#ducklakenative_writer_retry_settings) | `1.5` | Per-session |
-| [`ducklake.native_writer_retry_wait_ms`](#ducklakenative_writer_retry_settings) | `1ms` | Per-session |
+| [`ducklake.native_writer_retry_backoff`](#native-writer-retry-settings) | `1.5` | Per-session |
+| [`ducklake.native_writer_retry_wait_ms`](#native-writer-retry-settings) | `1ms` | Per-session |
 | [`ducklake.reader_role`](#ducklakereader_role) | `"ducklake_reader"` | Requires restart |
 | [`ducklake.superuser_role`](#ducklakesuperuser_role) | `"ducklake_superuser"` | Requires restart |
 | [`ducklake.test_native_writer_fault`](#ducklaketest_native_writer_fault) | `off` | Superuser by default; test use |
+| [`ducklake.test_native_writer_force_client_retry_before_rebase`](#ducklaketest_native_writer_force_client_retry_before_rebase) | `off` | Superuser by default; test use |
 | [`ducklake.vacuum_delete_threshold`](#ducklakevacuum_delete_threshold) | `0.1` | Per-session |
 | [`ducklake.worker_arena_pages`](#ducklakeworker_arena_pages) | `64` | Reload (`SIGHUP`) |
 | [`ducklake.worker_duckdb_settings`](#ducklakeworker_duckdb_settings) | `""` | Superuser-only; per database |
@@ -75,16 +76,16 @@ Every option can be scoped global, schema, or table (most specific wins).
 
 ### `ducklake.azure_transport_option_type`
 
-Sets the `azure_transport_option_type` setting for the DuckDB Azure extension. Set it to `'curl'` to work around [issue #882](https://github.com/duckdb/pg_duckdb/issues/882). The setting only affects connections when the Azure extension is loaded.
+Sets the `azure_transport_option_type` setting for the DuckDB Azure extension. Set it to `'curl'` to work around [issue #882](https://github.com/duckdb/pg_duckdb/issues/882). The shared worker reads the setting, so set it in `postgresql.conf`, with `ALTER SYSTEM` or with `ALTER DATABASE ... SET`; a value set with `SET` in a session does not reach the worker. It is applied once the Azure extension is loaded.
 
 - **Default**: `""` (empty string)
 - **Access**: Superuser-only
 
 ### `ducklake.default_table_path`
 
-Default directory path for DuckLake tables. If set, tables will be created under this path. Supports cloud storage paths (e.g., `s3://my-bucket/prefix/`).
+Default directory path for DuckLake tables. If set, tables will be created under this path. Supports cloud storage paths (e.g., `s3://my-bucket/prefix/`). A local path is resolved on the database server and is not checked against the role's file privileges (see [access_control.md](access_control.md#server-files)).
 
-- **Default**: `""` (empty -- uses local storage)
+- **Default**: `""` (empty -- uses the catalog's data path, `pg_ducklake` under the PostgreSQL data directory after a fresh install)
 - **Access**: Per-session
 
 ### `ducklake.maintenance_enabled`
@@ -152,8 +153,10 @@ Minimum fraction of deleted rows before the background maintenance worker rewrit
 
 Enable the PostgreSQL-native writer for supported `INSERT ... VALUES` and
 `INSERT ... SELECT UNNEST($n)` statements. It is used only for a single
-implicit `READ COMMITTED` statement. Explicit transactions and unsupported
-INSERT shapes normally use DuckDB's transaction-aware path. Parameterized
+implicit `READ COMMITTED` statement and writes in the backend, without the
+[shared DuckDB worker](shared_worker.md). Explicit transactions and
+unsupported INSERT shapes are sent to the worker, DuckDB's transaction-aware
+path. Parameterized
 `UNNEST` is the exception: DuckDB cannot bind PostgreSQL parameters in this
 shape, so it fails with SQLSTATE `0A000` (`FEATURE_NOT_SUPPORTED`) and the
 message
@@ -209,7 +212,7 @@ interruptible by cancellation and statement timeout.
 - **Range**: 0 -- 60000ms
 - **Access**: Per-session
 
-### `ducklake.native_writer_retry_settings`
+### Native writer retry settings
 
 `ducklake.native_writer_max_retry_count`,
 `ducklake.native_writer_retry_wait_ms`, and
@@ -231,6 +234,16 @@ configuration and must remain `off` outside controlled validation tests.
 - **Access**: Superuser by default; on PostgreSQL 15 and later, a superuser can
   delegate access with `GRANT SET ON PARAMETER
   ducklake.test_native_writer_fault TO role_name`
+
+### `ducklake.test_native_writer_force_client_retry_before_rebase`
+
+Test-only switch for the native writer: when a publication finds that another
+snapshot was committed since the statement started, fail the statement so the
+client has to retry it, instead of rebasing. Hidden from `SHOW ALL` and the
+sample configuration; must remain `off` outside controlled validation tests.
+
+- **Default**: `off`
+- **Access**: Superuser by default, as for `ducklake.test_native_writer_fault`
 
 ### `ducklake.enable_metadata_sync`
 

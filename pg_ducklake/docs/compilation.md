@@ -23,14 +23,15 @@ For full dependency details, see our [GitHub Actions workflow](../../.github/wor
 
 ## Build Options
 
-- **Dynamically Linked Release Build**: `make install`
-- **Statically Linked Release Build**: `DUCKDB_BUILD=ReleaseStatic make install`
+- **Release Build**: `make install`
 - **Debug Build**: `DUCKDB_BUILD=Debug make install`
 - **Specific PostgreSQL Version**: `PG_CONFIG=/path/to/pg_config make install`
 
 ## Static Compilation
 
-pg_ducklake sticks to statically linking the DuckDB library, since pg_ducklake relies on DuckDB DuckLake extension.
+DuckDB and its DuckLake extension are always built from the submodules and
+linked statically into the `pg_ducklake` library; there is no build against a
+system DuckDB.
 
 # Build on Ubuntu 24.04
 

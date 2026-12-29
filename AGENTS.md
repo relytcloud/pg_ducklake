@@ -9,11 +9,16 @@ This project contains the **pg_ducklake** PostgreSQL extension:
 - `pg_ducklake/` -- the extension: DuckLake lakehouse tables in PostgreSQL
   (`namespace pgducklake`). Headers in `include/pgducklake/`, implementation
   in `src/`, tests in `test/`.
-- `pg_ducklake/src/pgddb/`, `pg_ducklake/include/pgddb/` -- the kernel
-  (`namespace pgddb`): "DuckDB inside a PG extension" infrastructure (DuckDB
-  instance lifecycle, planner-offload primitives, the shared DuckDB worker,
-  PG-side wrappers).
+- `pg_ducklake/src/pgddb/`, `pg_ducklake/include/pgddb/` -- an internal layer
+  of the extension (`namespace pgddb`) with the DuckDB plumbing that is not
+  DuckLake specific: the shared DuckDB worker and its protocol, planning and
+  the CustomScan node, the SQL deparser, type conversion, PG-side wrappers.
 - `duckdb/` -- DuckDB submodule.
+
+No DuckDB engine runs in a PostgreSQL backend: one background worker per
+database hosts it and every DuckDB statement is dispatched there (see
+`pg_ducklake/docs/shared_worker.md`). The library must be in
+`shared_preload_libraries`.
 
 ## Build and test
 
@@ -90,9 +95,9 @@ must precede `postgres.h`.
 
 Ordered groups, blank line between, alphabetical within each:
 
-1. own/sibling module headers (`"pgducklake/..."`, or `"pgddb/..."` in the kernel)
+1. own/sibling module headers (`"pgducklake/..."`, or `"pgddb/..."` in `src/pgddb`)
 2. C/C++ std `<...>`
-3. postgres-free `"pgddb/..."` (outside the kernel; these pull DuckDB)
+3. postgres-free `"pgddb/..."` (outside `src/pgddb`; these pull DuckDB)
 4. DuckDB/DuckLake `<...>`
 5. `extern "C"` { `postgres.h` first, then PG headers, then postgres-dependent
    pgddb C headers like `pgddb_ruleutils.h` }
@@ -119,6 +124,7 @@ README.md
       +-- sql/pg_ducklake--*.sql       all SQL objects, documented inline
       +-- docs/README.md               index of all human docs
             +-- docs/settings.md       GUCs and DuckLake options
+            +-- docs/shared_worker.md  the DuckDB worker and what it changes for users
             +-- docs/access_control.md
             +-- docs/compilation.md
 ```
