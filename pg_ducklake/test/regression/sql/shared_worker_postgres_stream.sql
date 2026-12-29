@@ -1,14 +1,12 @@
 -- The shared worker reads PostgreSQL tables batch by batch through a cursor
 -- that the dispatching backend keeps open for the scan.
--- A handful of rows per batch.
-SET ducklake.worker_scan_batch_size = '1kB';
 
 CREATE TABLE sws_lake (id int, v text) USING ducklake;
 INSERT INTO sws_lake VALUES (1, 'one'), (2, 'two'), (3, 'three');
 CREATE TABLE sws_heap (id int PRIMARY KEY, grp int, t text);
-INSERT INTO sws_heap SELECT g, g % 7, 'row ' || g FROM generate_series(1, 5000) g;
+INSERT INTO sws_heap SELECT g, g % 7, 'row ' || g FROM generate_series(1, 20000) g;
 CREATE TABLE sws_other (id int, w text);
-INSERT INTO sws_other SELECT g, repeat('w', g % 50) FROM generate_series(1, 3000) g;
+INSERT INTO sws_other SELECT g, repeat('w', g % 50) FROM generate_series(1, 12000) g;
 
 -- Scans of many batches, with and without pushed-down projection, filters and count.
 SELECT count(*), sum(h.id), min(h.t), max(h.t) FROM sws_heap h, sws_lake l WHERE l.id = 1;
@@ -20,7 +18,7 @@ GROUP BY h.grp ORDER BY h.grp;
 -- Several scans in one query fetch their batches in turn.
 SELECT count(*), sum(a.id), sum(b.id) FROM sws_heap a JOIN sws_heap b ON b.id = a.id + 1, sws_lake l WHERE l.id = 1;
 SELECT count(*), sum(length(o.w)), sum(b.grp)
-FROM sws_heap a JOIN sws_heap b ON b.id = a.id + 2500 JOIN sws_other o ON o.id = a.id JOIN sws_lake l ON l.id = a.grp;
+FROM sws_heap a JOIN sws_heap b ON b.id = a.id + 10000 JOIN sws_other o ON o.id = a.id JOIN sws_lake l ON l.id = a.grp;
 SELECT src, count(*), sum(id) FROM (
     SELECT 'heap' AS src, h.id FROM sws_heap h JOIN sws_lake l ON l.id = 1
     UNION ALL
@@ -30,34 +28,31 @@ SELECT src, count(*), sum(id) FROM (
 ) u GROUP BY src ORDER BY src;
 
 -- An index-ordered Top-N still runs in PostgreSQL.
-SELECT h.id, l.v FROM (SELECT id FROM sws_heap ORDER BY id DESC LIMIT 3) h JOIN sws_lake l ON l.id = h.id - 4997
+SELECT h.id, l.v FROM (SELECT id FROM sws_heap ORDER BY id DESC LIMIT 3) h JOIN sws_lake l ON l.id = h.id - 19997
 ORDER BY 1;
 
--- A row larger than a batch travels alone, also with the default batch size.
+-- A row larger than a page travels alone, over several pages.
 CREATE TABLE sws_wide (id int, big text);
 INSERT INTO sws_wide SELECT g, repeat(chr(64 + g), CASE WHEN g = 3 THEN 6000000 ELSE g * 100 END)
 FROM generate_series(1, 6) g;
 SELECT w.id, length(w.big), md5(w.big) = md5(repeat(chr(64 + w.id), length(w.big))) AS intact
 FROM sws_wide w, sws_lake l WHERE l.id = 1 ORDER BY w.id;
-RESET ducklake.worker_scan_batch_size;
 SELECT count(*), sum(length(w.big)) FROM sws_wide w, sws_lake l WHERE l.id = 1;
-SELECT count(*), sum(h.id) FROM sws_heap h, sws_lake l WHERE l.id = 1;
-SET ducklake.worker_scan_batch_size = '1kB';
 
 -- A scan sees the uncommitted changes of its transaction; its cursor is gone when its statement ends.
 BEGIN;
-INSERT INTO sws_heap SELECT g, 0, 'new ' || g FROM generate_series(5001, 5100) g;
+INSERT INTO sws_heap SELECT g, 0, 'new ' || g FROM generate_series(20001, 20100) g;
 DELETE FROM sws_heap WHERE id <= 50;
-UPDATE sws_heap SET t = 'changed' WHERE id = 5000;
-SELECT count(*), min(h.id), max(h.id), max(h.t) FILTER (WHERE h.id = 5000) FROM sws_heap h, sws_lake l WHERE l.id = 1;
+UPDATE sws_heap SET t = 'changed' WHERE id = 20000;
+SELECT count(*), min(h.id), max(h.id), max(h.t) FILTER (WHERE h.id = 20000) FROM sws_heap h, sws_lake l WHERE l.id = 1;
 SELECT count(*) FROM pg_cursors;
 ROLLBACK;
 
 -- A LIMIT stops the scan early: the row that fails is never read.
 CREATE TABLE sws_guarded (id int, t text);
-INSERT INTO sws_guarded SELECT g, 'guarded ' || g FROM generate_series(1, 3000) g;
+INSERT INTO sws_guarded SELECT g, 'guarded ' || g FROM generate_series(1, 20000) g;
 ALTER TABLE sws_guarded ENABLE ROW LEVEL SECURITY;
-CREATE POLICY sws_policy ON sws_guarded USING (1000000 / (id - 2000) <> 0);
+CREATE POLICY sws_policy ON sws_guarded USING (1000000 / (id - 15000) <> 0);
 CREATE USER sws_user IN ROLE ducklake_reader;
 GRANT ALL ON ALL TABLES IN SCHEMA ducklake TO sws_user;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA ducklake TO sws_user;
@@ -76,7 +71,7 @@ SAVEPOINT s;
 SELECT sum(g.id) FROM sws_guarded g JOIN sws_heap h USING (id), sws_lake l WHERE l.id = 1;
 ROLLBACK TO s;
 SELECT count(*) FROM pg_cursors;
-SELECT count(*) FROM sws_guarded g, sws_lake l WHERE l.id = 1 AND g.id < 2000;
+SELECT count(*) FROM sws_guarded g, sws_lake l WHERE l.id = 1 AND g.id < 15000;
 COMMIT;
 RESET ROLE;
 
@@ -86,7 +81,7 @@ DECLARE sws_c CURSOR FOR SELECT h.id, h.t FROM sws_heap h, sws_lake l WHERE l.id
 FETCH 3 FROM sws_c;
 DECLARE sws_d CURSOR FOR SELECT w.id, length(w.big) FROM sws_wide w, sws_lake l WHERE l.id = 1;
 FETCH 1 FROM sws_d;
-INSERT INTO sws_heap VALUES (6000, 0, 'late');
+INSERT INTO sws_heap VALUES (30000, 0, 'late');
 INSERT INTO sws_wide VALUES (7, 'late');
 SELECT count(*), max(h.id) FROM sws_heap h, sws_lake l WHERE l.id = 2;
 SELECT count(*), sum(length(o.w)) FROM sws_other o, sws_lake l WHERE l.id = 3;
@@ -116,7 +111,7 @@ COMMIT;
 -- does not read the result, and its batches alternate with the result's pages while it does.
 DO $$
 DECLARE
-    c CURSOR FOR SELECT h.id, repeat(h.t, 1000) AS pad FROM sws_heap h, sws_lake l WHERE l.id = 1;
+    c CURSOR FOR SELECT h.id, repeat(h.t, 300) AS pad FROM sws_heap h, sws_lake l WHERE l.id = 1;
     r record;
     n bigint;
     seen bigint := 1;
@@ -127,7 +122,7 @@ BEGIN
     RAISE NOTICE 'first row: %', r.id;
     SELECT count(*) INTO n FROM pg_cursors WHERE statement LIKE 'SELECT "id"%';
     RAISE NOTICE 'scans open after the first row: %', n;
-    INSERT INTO sws_heap VALUES (6000, 0, 'late');
+    INSERT INTO sws_heap VALUES (30000, 0, 'late');
     SELECT count(*) INTO n FROM sws_heap h, sws_lake l WHERE l.id = 2;
     RAISE NOTICE 'rows another statement sees: %', n;
     bytes := length(r.pad);
@@ -151,7 +146,7 @@ BEGIN
     SELECT count(*) INTO n FROM sws_lake;
     SELECT count(*) INTO n FROM pg_cursors WHERE statement LIKE 'SELECT "id"%';
     RAISE NOTICE 'scans open after the next statement: %', n;
-    DELETE FROM sws_heap WHERE id = 6000;
+    DELETE FROM sws_heap WHERE id = 30000;
 END $$;
 
 -- A statement timeout while the worker is busy between two batches of a scan.
@@ -192,4 +187,3 @@ DROP TABLE sws_slow_rows, sws_guarded, sws_wide, sws_other, sws_heap, sws_lake;
 DROP FUNCTION sws_slow(int);
 DROP OWNED BY sws_user;
 DROP USER sws_user;
-RESET ducklake.worker_scan_batch_size;

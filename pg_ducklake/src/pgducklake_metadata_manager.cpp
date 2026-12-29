@@ -550,8 +550,8 @@ FetchCursorBody(CursorFetch *fetch) {
 
 	auto &pages = *cursor_pages[cursor->id];
 	if (pages.writer.Done()) {
-		// A batch is what one page can take, and less if the setting says so.
-		uint64 budget = Min((uint64)worker_scan_batch_size * 1024, (uint64)reply.page_size);
+		// A batch is what one page can take.
+		uint64 budget = reply.page_size;
 		CursorFill fill = {cursor, budget};
 		if (!RunInSubtransaction(FillCursorRows, &fill, error_message, cursor->table_read)) {
 			reply.error = CursorError(cursor->table_read, error_message);

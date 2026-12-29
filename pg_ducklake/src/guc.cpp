@@ -62,7 +62,6 @@ char *worker_duckdb_settings = strdup("");
 int worker_page_size = 1024;
 int worker_arena_pages = 64;
 int worker_reserved_pages = 1;
-int worker_scan_batch_size = 4096;
 
 static bool
 CheckWorkerDuckdbSettingsHook(char **newval, void **, GucSource) {
@@ -248,13 +247,6 @@ InitGUCs() {
 	                        "A query is admitted only once its reserved pages are free and always makes progress on "
 	                        "them; the remaining pages are a shared overflow.",
 	                        &worker_reserved_pages, 1, 1, 1024, PGC_SIGHUP, 0, NULL, NULL, NULL);
-
-	DefineCustomIntVariable("ducklake.worker_scan_batch_size",
-	                        "Upper bound on the rows this backend writes into one arena page for the shared "
-	                        "DuckDB worker.",
-	                        "A query in the worker reads PostgreSQL tables and inlined DuckLake rows through its "
-	                        "backend, page by page. A value above ducklake.worker_page_size has no effect.",
-	                        &worker_scan_batch_size, 4096, 1, 128 * 1024, PGC_USERSET, GUC_UNIT_KB, NULL, NULL, NULL);
 }
 
 } // namespace pgducklake

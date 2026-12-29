@@ -49,8 +49,8 @@ struct RowsReply {
 };
 
 /*
- * Opens a cursor over `sql` for `owner` and writes its first page. A page takes the rows that fit, at most
- * ducklake.worker_scan_batch_size of them, but always one row, over several pages if it has to.
+ * Opens a cursor over `sql` for `owner` and writes its first page. A page takes the rows that fit, but always
+ * one row, over several pages if it has to.
  * `table_read`: read PostgreSQL relations as the current user, under the active snapshot and the caller's
  * search_path; otherwise like ExecuteMetadataQueryLocally. A cursor keeps the snapshot it was opened with and
  * is closed once exhausted or failed, and with its (sub)transaction at the latest.

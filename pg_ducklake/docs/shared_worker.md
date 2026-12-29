@@ -133,7 +133,6 @@ rule in full.
 | [`ducklake.worker_memory_limit`](settings.md#ducklakeworker_memory_limit) | Memory limit of the worker's engine |
 | [`ducklake.worker_page_size`](settings.md#ducklakeworker_page_size) | Size of one page |
 | [`ducklake.worker_reserved_pages`](settings.md#ducklakeworker_reserved_pages) | Pages reserved for each statement in the worker |
-| [`ducklake.worker_scan_batch_size`](settings.md#ducklakeworker_scan_batch_size) | Upper bound on the rows a backend writes into one page for the worker |
 | [`ducklake.worker_temp_directory`](settings.md#ducklakeworker_temp_directory) | Spill directory for the worker's engine |
 | [`ducklake.worker_threads`](settings.md#ducklakeworker_threads) | DuckDB threads of the worker's engine |
 
