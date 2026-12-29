@@ -87,6 +87,7 @@ test: bytea_constants
 test: insert_column_order
 test: untyped_null
 test: integer_result_cast
+test: numeric_cast
 test: prepare
 test: integer_division
 test: result_types

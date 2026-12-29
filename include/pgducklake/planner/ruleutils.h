@@ -45,6 +45,11 @@ bool pgducklake_append_array_const(Const *constval, StringInfo buf, int showtype
 int32 pgducklake_length_coercion_cast_typmod(FuncExpr *expr, int32 typmod);
 void pgducklake_apply_length_coercion(StringInfo buf, int cast_start, FuncExpr *expr, int32 typmod);
 
+// Writes the cast of arg (just written to buf) to NUMERIC or NUMERIC[] without precision; false for any other cast.
+bool pgducklake_append_numeric_cast(StringInfo buf, const Node *arg, Oid result_type, int32 result_typmod);
+// Rewrites the argument, written to buf from arg_start, of a function that rounds a NUMERIC DuckDB has as a DOUBLE.
+void pgducklake_apply_numeric_rounding_arg(StringInfo buf, int arg_start, const FuncExpr *expr, int arg_index);
+
 // Casts the function or window function call just written to buf to its Postgres result type if that is integer or
 // smallint; many such functions return a BIGINT or UBIGINT in DuckDB.
 void pgducklake_append_result_cast(StringInfo buf, const Node *expr);

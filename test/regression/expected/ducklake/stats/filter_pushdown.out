@@ -63,7 +63,7 @@ ERROR:  (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: No
 	"+"("left" INTERVAL, "right" TIMESTAMPTZ_NS, /) -> TIMESTAMPTZ_NS
 
 
-LINE 1: ... (v, i, d, k, s) SELECT (g.i % 1000), g.i, ('2000-01-01'::date + (g.i % 100)), ((g.i)::numeric / 10.0), lpad((g.i)::text...
+LINE 1: ... (v, i, d, k, s) SELECT (g.i % 1000), g.i, ('2000-01-01'::date + (g.i % 100)), ((g.i)::decimal(10,0) / 10.0), lpad((g.i...
                                                                           ^
 INSERT INTO upstream_filter_stats
 SELECT i % 1000, i, date '2010-01-01' + ((i % 100)::integer), i / 10.0, lpad(i::text, 6, '0')
@@ -125,7 +125,7 @@ ERROR:  (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: No
 	"+"("left" INTERVAL, "right" TIMESTAMPTZ_NS, /) -> TIMESTAMPTZ_NS
 
 
-LINE 1: ... (v, i, d, k, s) SELECT (g.i % 1000), g.i, ('2010-01-01'::date + (g.i % 100)), ((g.i)::numeric / 10.0), lpad((g.i)::text...
+LINE 1: ... (v, i, d, k, s) SELECT (g.i % 1000), g.i, ('2010-01-01'::date + (g.i % 100)), ((g.i)::decimal(10,0) / 10.0), lpad((g.i...
                                                                           ^
 SELECT * FROM upstream_filter_stats WHERE i = 527;
  v | i | d | k | s 

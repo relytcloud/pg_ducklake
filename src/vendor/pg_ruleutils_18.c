@@ -10908,11 +10908,15 @@ get_func_expr(FuncExpr *expr, deparse_context *context,
 	nargs = 0;
 	foreach(l, expr->args)
 	{
+		int			duckdb_arg_start;
+
 		if (nargs++ > 0)
 			appendStringInfoString(buf, ", ");
 		if (use_variadic && lnext(expr->args, l) == NULL)
 			appendStringInfoString(buf, "VARIADIC ");
+		duckdb_arg_start = buf->len;
 		get_rule_expr((Node *) lfirst(l), context, true);
+		pgducklake_apply_numeric_rounding_arg(buf, duckdb_arg_start, expr, nargs - 1);
 	}
 	appendStringInfoChar(buf, ')');
 	pgducklake_append_result_cast(buf, (Node *) expr);
@@ -11494,6 +11498,9 @@ get_coercion_expr(Node *arg, deparse_context *context,
 	if (pgducklake_is_fake_type(resulttype)) {
 		return;
 	}
+
+	if (pgducklake_append_numeric_cast(buf, arg, resulttype, resulttypmod))
+		return;
 
 	/*
 	 * Never emit resulttype(arg) functional notation. A pg_proc entry could

@@ -12,6 +12,8 @@
 #include "pgducklake/types/ducklake_types.hpp"
 #include "pgducklake/write/volatile_buffer.hpp"
 
+#include <cfloat>
+
 extern "C" {
 #include "postgres.h"
 #include "pgducklake/planner/ruleutils.h"
@@ -108,6 +110,186 @@ NumericTypeName(size_t integer_digits, size_t scale) {
 		return "double";
 	}
 	return psprintf("decimal(%zu,%zu)", width, scale);
+}
+
+/* The DuckDB type for a cast of a value of this type to a NUMERIC without precision; NULL if it needs no cast. */
+static const char *
+BareNumericTypeName(Oid source_type) {
+	switch (getBaseType(source_type)) {
+	case NUMERICOID:
+		return NULL;
+	case INT2OID:
+		return "decimal(5,0)";
+	case INT4OID:
+		return "decimal(10,0)";
+	case INT8OID:
+		return "decimal(19,0)";
+	default:
+		return "double";
+	}
+}
+
+/*
+ * A NUMERIC without precision keeps all digits in Postgres, but DuckDB reads it as DECIMAL(18,3). DuckDB has no type
+ * that holds every NUMERIC, so the cast depends on the value: a numeric(p,s) gets none, an integer a DECIMAL that
+ * holds the type, everything else a DOUBLE (like a NUMERIC column without precision). A real goes through its text:
+ * 0.1::real is 0.1 as a NUMERIC, but 0.10000000149011612 as a DOUBLE.
+ */
+bool
+pgducklake_append_numeric_cast(StringInfo buf, const Node *arg, Oid result_type, int32 result_typmod) {
+	if (result_typmod >= 0 || (result_type != NUMERICOID && result_type != NUMERICARRAYOID)) {
+		return false;
+	}
+
+	Oid source_type = getBaseType(exprType(arg));
+	Oid source_element_type = get_element_type(source_type);
+	if (OidIsValid(source_element_type)) {
+		source_type = getBaseType(source_element_type);
+	}
+
+	const char *type_name = BareNumericTypeName(source_type);
+	if (!type_name) {
+		return true;
+	}
+
+	const char *array_suffix = result_type == NUMERICARRAYOID ? "[]" : "";
+	if (source_type == FLOAT4OID) {
+		appendStringInfo(buf, "::varchar%s", array_suffix);
+	}
+	appendStringInfo(buf, "::%s%s", type_name, array_suffix);
+	return true;
+}
+
+static bool IsDoubleNumeric(const Node *node);
+
+static bool
+AnyDoubleNumeric(const List *nodes) {
+	ListCell *lc;
+	foreach (lc, nodes) {
+		const Node *node = (const Node *)lfirst(lc);
+		if (IsA(node, TargetEntry)) {
+			node = (const Node *)((const TargetEntry *)node)->expr;
+		}
+		if (IsDoubleNumeric(node)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* Whether DuckDB evaluates this NUMERIC expression as a DOUBLE, because of pgducklake_append_numeric_cast. */
+static bool
+IsDoubleNumeric(const Node *node) {
+	if (!node || exprType(node) != NUMERICOID) {
+		return false;
+	}
+
+	const Node *cast_arg = NULL;
+	switch (nodeTag(node)) {
+	case T_RelabelType:
+		cast_arg = (const Node *)((const RelabelType *)node)->arg;
+		break;
+	case T_CoerceViaIO:
+		cast_arg = (const Node *)((const CoerceViaIO *)node)->arg;
+		break;
+	case T_FuncExpr: {
+		const FuncExpr *func = (const FuncExpr *)node;
+		if (func->funcformat != COERCE_EXPLICIT_CAST || exprIsLengthCoercion(node, NULL)) {
+			return false;
+		}
+		cast_arg = (const Node *)linitial(func->args);
+		break;
+	}
+	case T_OpExpr: {
+		const OpExpr *op = (const OpExpr *)node;
+		switch (get_opcode(op->opno)) {
+		case F_NUMERIC_ADD:
+		case F_NUMERIC_SUB:
+		case F_NUMERIC_MUL:
+		case F_NUMERIC_DIV:
+		case F_NUMERIC_MOD:
+		case F_NUMERIC_UMINUS:
+			return AnyDoubleNumeric(op->args);
+		default:
+			return false;
+		}
+	}
+	case T_Aggref: {
+		const Aggref *agg = (const Aggref *)node;
+		switch (agg->aggfnoid) {
+		case F_SUM_NUMERIC:
+		case F_AVG_NUMERIC:
+		case F_MIN_NUMERIC:
+		case F_MAX_NUMERIC:
+			return AnyDoubleNumeric(agg->args);
+		default:
+			return false;
+		}
+	}
+	case T_CoalesceExpr:
+		return AnyDoubleNumeric(((const CoalesceExpr *)node)->args);
+	default:
+		return false;
+	}
+
+	if (exprTypmod(node) >= 0) {
+		return false;
+	}
+	if (exprType(cast_arg) == NUMERICOID) {
+		return IsDoubleNumeric(cast_arg);
+	}
+	const char *type_name = BareNumericTypeName(exprType(cast_arg));
+	return type_name && strcmp(type_name, "double") == 0;
+}
+
+/*
+ * round(x::numeric, 2) is how a double precision is rounded to decimals in Postgres. Rounding the DOUBLE differs:
+ * 0.015 is stored as slightly less, so DuckDB gives 0.01 where Postgres gives 0.02. So the value is converted to a
+ * DECIMAL by its first 15 (DBL_DIG) digits, like Postgres does. For round() the DECIMAL has the requested scale, so
+ * the conversion rounds, and only once; the other functions need more digits than they return.
+ */
+void
+pgducklake_apply_numeric_rounding_arg(StringInfo buf, int arg_start, const FuncExpr *expr, int arg_index) {
+	if (arg_index != 0) {
+		return;
+	}
+
+	bool is_round = false;
+	switch (expr->funcid) {
+	case F_ROUND_NUMERIC:
+	case F_ROUND_NUMERIC_INT4:
+		is_round = true;
+		break;
+	case F_TRUNC_NUMERIC:
+	case F_TRUNC_NUMERIC_INT4:
+	case F_CEIL_NUMERIC:
+	case F_CEILING_NUMERIC:
+	case F_FLOOR_NUMERIC:
+		break;
+	default:
+		return;
+	}
+
+	if (!IsDoubleNumeric((const Node *)linitial(expr->args))) {
+		return;
+	}
+
+	int scale = DBL_DIG;
+	if (list_length(expr->args) == 1) {
+		scale = is_round ? 0 : DBL_DIG;
+	} else if (IsA(lsecond(expr->args), Const) && !((const Const *)lsecond(expr->args))->constisnull) {
+		int digits = DatumGetInt32(((const Const *)lsecond(expr->args))->constvalue);
+		if (digits >= 0) {
+			scale = Min(is_round ? digits : Max(digits, DBL_DIG), (int)duckdb::Decimal::MAX_WIDTH_DECIMAL);
+		}
+	}
+
+	char *arg = pstrdup(buf->data + arg_start);
+	buf->len = arg_start;
+	buf->data[buf->len] = '\0';
+	appendStringInfo(buf, "format('{:.%dg}', %s)::decimal(%d,%d)", DBL_DIG, arg,
+	                 (int)duckdb::Decimal::MAX_WIDTH_DECIMAL, scale);
+	pfree(arg);
 }
 
 /*
