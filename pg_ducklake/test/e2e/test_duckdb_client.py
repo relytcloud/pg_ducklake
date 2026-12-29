@@ -1317,22 +1317,35 @@ async def test_native_copy_rejects_unsupported_semantics_before_consuming(
         "WHERE event = 'copy_rows_consumed'"
     ) == 0
 
-    await pg.execute("CREATE TABLE copy_constrained (id int NOT NULL) USING ducklake")
+    await pg.execute("CREATE TABLE copy_triggered (id int) USING ducklake")
+    await pg.execute(
+        """
+        CREATE FUNCTION copy_triggered_fn() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          RETURN NEW;
+        END
+        $$
+        """
+    )
+    await pg.execute(
+        "CREATE TRIGGER copy_triggered_tg BEFORE INSERT ON copy_triggered "
+        "FOR EACH ROW EXECUTE FUNCTION copy_triggered_fn()"
+    )
     await pg.fetchval(
         "SELECT count(*) FROM "
-        "ducklake.ensure_inlined_data_table('copy_constrained'::regclass)"
+        "ducklake.ensure_inlined_data_table('copy_triggered'::regclass)"
     )
     await pg.execute("SELECT ducklake.reset_native_writer_stats()")
     copy_conn = await connect_copy()
     try:
         await assert_rejected_before_source(
             copy_conn,
-            "COPY copy_constrained FROM STDIN",
+            "COPY copy_triggered FROM STDIN",
             psycopg.errors.FeatureNotSupported,
         )
     finally:
         await copy_conn.close()
-    assert await pg.fetchval("SELECT count(*) FROM copy_constrained") == 0
+    assert await pg.fetchval("SELECT count(*) FROM copy_triggered") == 0
     assert await pg.fetchval(
         "SELECT count FROM ducklake.native_writer_stats() "
         "WHERE event = 'copy_rows_consumed'"
