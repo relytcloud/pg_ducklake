@@ -18,7 +18,7 @@ protected:
 	void VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &frame,
 	                  duckdb::SQLStatement &statement) override;
 	void RewriteText(const pgddb::QueryFrame &frame, std::string &message) override;
-	std::string ServeRequest(uint64_t dispatch, const std::string &request) override;
+	std::string ServeRequest(uint64_t dispatch, const std::string &request, char *page, size_t page_size) override;
 	void DispatchEnded(uint64_t dispatch, bool in_statement) override;
 
 private:
@@ -27,7 +27,7 @@ private:
 
 // Worker session: the rows of a metadata SELECT that its backend runs, scannable
 // in the worker's engine as TableExpression() for as long as this object lives.
-// A scan reads them batch by batch.
+// A scan reads them page by page.
 class BackendRows {
 public:
 	// Throws if the backend cannot run `sql`.
@@ -41,6 +41,10 @@ public:
 private:
 	uint64_t token_;
 };
+
+// Worker session: the materialized result of metadata SQL that its backend runs. A failure of the SQL is the
+// result's error; losing the backend throws.
+duckdb::unique_ptr<duckdb::QueryResult> BackendQueryResult(duckdb::ClientContext &session, const std::string &sql);
 
 // Worker: the dispatched connection whose backend answers the requests of `context`: itself, or the one
 // `context` was opened for; null if that runs no query now.

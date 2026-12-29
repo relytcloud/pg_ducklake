@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
@@ -12,8 +13,7 @@
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
-#include "duckdb/common/types/column/column_data_collection.hpp"
-#include "duckdb/main/query_result.hpp"
+#include "duckdb/common/types/data_chunk.hpp"
 
 #include "pgddb/utility/cpp_only_file.hpp" // Must be last include.
 
@@ -143,11 +143,6 @@ EncodeSchemaFrame(const ResultSchema &schema) {
 }
 
 std::string
-EncodeChunkFrame(duckdb::DataChunk &chunk) {
-	return EncodeFrame(FrameTag::CHUNK, [&](duckdb::Serializer &s) { chunk.Serialize(s); });
-}
-
-std::string
 EncodeDoneFrame() {
 	return std::string(1, static_cast<char>(FrameTag::DONE));
 }
@@ -163,8 +158,10 @@ ErrorWithMessage(const duckdb::ErrorData &error, const std::string &message) {
 }
 
 std::string
-EncodeRpcFrame(const std::string &payload) {
-	return PayloadFrame(FrameTag::RPC, payload);
+EncodeRpcFrame(const std::string &payload, uint32_t page) {
+	std::string frame(1, static_cast<char>(FrameTag::RPC));
+	frame.append(reinterpret_cast<const char *>(&page), sizeof(page));
+	return frame + payload;
 }
 
 FrameTag
@@ -178,7 +175,6 @@ DecodeFrameTag(const char *data, size_t len) {
 	case FrameTag::RPC_REPLY:
 	case FrameTag::CHUNK_FREE:
 	case FrameTag::SCHEMA:
-	case FrameTag::CHUNK:
 	case FrameTag::DONE:
 	case FrameTag::QUERY_ERROR:
 	case FrameTag::RPC:
@@ -210,13 +206,19 @@ DecodeQueryFrame(const char *data, size_t len) {
 }
 
 std::string
-DecodePayloadFrame(const char *data, size_t len) {
-	auto tag = DecodeFrameTag(data, len);
-	if (tag != FrameTag::RPC && tag != FrameTag::RPC_REPLY) {
-		throw duckdb::SerializationException("Failed to deserialize frame: expected an RPC tag, got %d",
-		                                     static_cast<int>(tag));
-	}
+DecodeRpcReplyFrame(const char *data, size_t len) {
+	ExpectTag(FrameTag::RPC_REPLY, data, len);
 	return std::string(data + 1, len - 1);
+}
+
+std::string
+DecodeRpcFrame(const char *data, size_t len, uint32_t &page) {
+	ExpectTag(FrameTag::RPC, data, len);
+	if (len < 1 + sizeof(page)) {
+		throw duckdb::SerializationException("Failed to deserialize frame: truncated RPC frame");
+	}
+	memcpy(&page, data + 1, sizeof(page));
+	return std::string(data + 1 + sizeof(page), len - 1 - sizeof(page));
 }
 
 ResultSchema
@@ -230,14 +232,6 @@ DecodeSchemaFrame(const char *data, size_t len) {
 	return schema;
 }
 
-duckdb::unique_ptr<duckdb::DataChunk>
-DecodeChunkFrame(const char *data, size_t len) {
-	// DataChunk::Deserialize initializes the chunk on the default allocator, so it owns its data.
-	auto chunk = duckdb::make_uniq<duckdb::DataChunk>();
-	DecodeFrame(FrameTag::CHUNK, data, len, [&](duckdb::Deserializer &d) { chunk->Deserialize(d); });
-	return chunk;
-}
-
 duckdb::ErrorData
 DecodeErrorFrame(const char *data, size_t len) {
 	duckdb::ErrorData error;
@@ -246,63 +240,17 @@ DecodeErrorFrame(const char *data, size_t len) {
 }
 
 std::string
-EncodeQueryResult(duckdb::QueryResult &result) {
+SerializeChunk(duckdb::DataChunk &chunk) {
 	duckdb::MemoryStream stream(duckdb::Allocator::DefaultAllocator());
-	if (result.HasError()) {
-		return Serialize(stream, [&](duckdb::Serializer &s) {
-			s.WriteProperty(100, "has_error", true);
-			WriteError(s, result.GetErrorObject());
-		});
-	}
-	duckdb::vector<duckdb::unique_ptr<duckdb::DataChunk>> chunks;
-	while (auto chunk = result.Fetch()) {
-		if (chunk->size() == 0) {
-			break;
-		}
-		chunks.push_back(std::move(chunk));
-	}
-	duckdb::vector<std::string> names;
-	for (auto &name : result.GetNames()) {
-		names.push_back(name.GetIdentifierName());
-	}
-	return Serialize(stream, [&](duckdb::Serializer &s) {
-		s.WriteProperty(100, "has_error", false);
-		s.WriteProperty(101, "statement_type", static_cast<uint8_t>(result.GetStatementType()));
-		s.WriteProperty(103, "names", names);
-		s.WriteProperty(104, "types", result.GetTypes());
-		s.WriteList(105, "chunks", chunks.size(), [&](duckdb::Serializer::List &list, duckdb::idx_t i) {
-			list.WriteObject([&](duckdb::Serializer &object) { chunks[i]->Serialize(object); });
-		});
-	});
+	return Serialize(stream, [&](duckdb::Serializer &s) { chunk.Serialize(s); });
 }
 
-duckdb::unique_ptr<duckdb::QueryResult>
-DecodeQueryResult(const std::string &payload) {
-	duckdb::unique_ptr<duckdb::QueryResult> result;
-	Deserialize(payload.data(), payload.size(), [&](duckdb::Deserializer &d) {
-		if (d.ReadProperty<bool>(100, "has_error")) {
-			result = duckdb::make_uniq<duckdb::QueryResult>(ReadError(d));
-			return;
-		}
-		auto statement_type = static_cast<duckdb::StatementType>(d.ReadProperty<uint8_t>(101, "statement_type"));
-		duckdb::vector<duckdb::Identifier> names;
-		for (auto &name : d.ReadProperty<duckdb::vector<std::string>>(103, "names")) {
-			names.emplace_back(name);
-		}
-		auto types = d.ReadProperty<duckdb::vector<duckdb::LogicalType>>(104, "types");
-		auto collection =
-		    duckdb::make_uniq<duckdb::ColumnDataCollection>(duckdb::Allocator::DefaultAllocator(), std::move(types));
-		d.ReadList(105, "chunks", [&](duckdb::Deserializer::List &list, duckdb::idx_t) {
-			list.ReadObject([&](duckdb::Deserializer &object) {
-				duckdb::DataChunk chunk;
-				chunk.Deserialize(object);
-				collection->Append(chunk);
-			});
-		});
-		result = duckdb::make_uniq<duckdb::QueryResult>(statement_type, duckdb::StatementProperties(), std::move(names),
-		                                                std::move(collection), duckdb::ClientProperties());
-	});
-	return result;
+duckdb::unique_ptr<duckdb::DataChunk>
+DeserializeChunk(const char *data, size_t len) {
+	// DataChunk::Deserialize initializes the chunk on the default allocator, so it owns its data.
+	auto chunk = duckdb::make_uniq<duckdb::DataChunk>();
+	Deserialize(data, len, [&](duckdb::Deserializer &d) { chunk->Deserialize(d); });
+	return chunk;
 }
 
 } // namespace pgddb

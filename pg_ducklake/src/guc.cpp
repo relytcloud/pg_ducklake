@@ -234,13 +234,13 @@ InitGUCs() {
 	                           &worker_duckdb_settings, "", PGC_SUSET, GUC_SUPERUSER_ONLY,
 	                           CheckWorkerDuckdbSettingsHook, NULL, NULL);
 
-	DefineCustomIntVariable("ducklake.worker_page_size", "Size of one result page of the shared worker's arena.",
-	                        "Result chunks are written into arena pages and read in place by the dispatching "
-	                        "backend. Applied when the worker starts.",
+	DefineCustomIntVariable("ducklake.worker_page_size", "Size of one page of the shared worker's arena.",
+	                        "Every row that crosses between a backend and the worker is written into an arena "
+	                        "page and read there by the other side. Applied when the worker starts.",
 	                        &worker_page_size, 1024, 64, 1024 * 1024, PGC_SIGHUP, GUC_UNIT_KB, NULL, NULL, NULL);
 
-	DefineCustomIntVariable("ducklake.worker_arena_pages", "Number of result pages in the shared worker's arena.",
-	                        "Bounds the memory results in flight can take; sessions that outrun their backends wait "
+	DefineCustomIntVariable("ducklake.worker_arena_pages", "Number of pages in the shared worker's arena.",
+	                        "Bounds the memory rows in flight can take; sessions that outrun their backends wait "
 	                        "for a page. Applied when the worker starts.",
 	                        &worker_arena_pages, 64, 1, 1024 * 1024, PGC_SIGHUP, 0, NULL, NULL, NULL);
 
@@ -250,9 +250,10 @@ InitGUCs() {
 	                        &worker_reserved_pages, 1, 1, 1024, PGC_SIGHUP, 0, NULL, NULL, NULL);
 
 	DefineCustomIntVariable("ducklake.worker_scan_batch_size",
-	                        "Size of one batch of rows this backend reads for the shared DuckDB worker.",
+	                        "Upper bound on the rows this backend writes into one arena page for the shared "
+	                        "DuckDB worker.",
 	                        "A query in the worker reads PostgreSQL tables and inlined DuckLake rows through its "
-	                        "backend, batch by batch. A row larger than a batch travels alone.",
+	                        "backend, page by page. A value above ducklake.worker_page_size has no effect.",
 	                        &worker_scan_batch_size, 4096, 1, 128 * 1024, PGC_USERSET, GUC_UNIT_KB, NULL, NULL, NULL);
 }
 

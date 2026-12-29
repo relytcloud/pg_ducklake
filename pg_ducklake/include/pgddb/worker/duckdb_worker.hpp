@@ -14,6 +14,13 @@
 // PostgreSQL table scans) is an RPC back to the dispatching backend, executed
 // there inside that backend's own transaction and snapshot.
 //
+// The rings of a dispatch are its control plane and the worker's page arena
+// is the data plane: no row travels on a ring. The worker writes result rows
+// into arena pages and the backend reads them in place; for rows the worker
+// needs from the backend it lends a page with the RPC, the backend writes the
+// rows into it and the worker reads them in place. Only the worker takes and
+// accounts pages, so a backend never waits for the arena.
+//
 // A dispatch creates a dsm segment (header + two shm_mq rings), posts its
 // handle on the worker registry's mailbox and waits for frames. The worker
 // drains the mailbox while it has capacity, attaches, validates the nonce in
@@ -58,9 +65,9 @@ public:
 		const char *library_name;  // bgw_library_name
 		const char *function_name; // bgw_function_name; that function calls Main()
 		int *max_sessions;         // worker capacity, read each time a session is admitted
-		// Result page arena, read when the worker starts: page size in kB, total
-		// pages, and pages reserved for each admitted session (the rest is a
-		// shared overflow). Admission also waits for the reserved pages.
+		// Page arena, read when the worker starts: page size in kB, total pages,
+		// and pages reserved for each admitted session (the rest is a shared
+		// overflow). Admission also waits for the reserved pages.
 		int *page_size_kb;
 		int *arena_pages;
 		int *reserved_pages;
@@ -83,6 +90,8 @@ public:
 		int pid;
 		int active_sessions;
 		uint64_t total_sessions;
+		int arena_pages;
+		int free_arena_pages;
 	};
 	// Registry entry for the current database; false while no worker is registered.
 	bool GetStats(Stats &stats);
@@ -106,8 +115,10 @@ protected:
 	RewriteText(const QueryFrame &, std::string &) {
 	}
 	// Backend, inside the dispatching statement: answer an RPC from the worker.
-	// `dispatch` identifies the dispatched query within this backend.
-	virtual std::string ServeRequest(uint64_t dispatch, const std::string &request) = 0;
+	// `dispatch` identifies the dispatched query within this backend. Rows of
+	// the answer go into `page` (null if the worker lent none), written with a
+	// PageWriter; the returned reply is control data only and must stay small.
+	virtual std::string ServeRequest(uint64_t dispatch, const std::string &request, char *page, size_t page_size) = 0;
 	// Backend: a dispatched query ended, so what was kept to answer its requests
 	// can go. `in_statement` is false when the dispatch was dropped instead
 	// (cancel, end of its transaction, exit); PostgreSQL must not be called then.
@@ -129,8 +140,52 @@ bool InDuckdbWorker();
 bool OnWorkerMainThread();
 // Worker: true if `context` is a dispatched session's connection.
 bool HasWorkerSession(duckdb::ClientContext &context);
+// Worker: an arena page taken for rows that a session's backend writes. It
+// goes back to the arena with the last reference to it.
+class SessionPage {
+public:
+	~SessionPage();
+	SessionPage(const SessionPage &) = delete;
+	SessionPage &operator=(const SessionPage &) = delete;
+
+	const char *
+	Data() const {
+		return data_;
+	}
+	size_t
+	Size() const {
+		return size_;
+	}
+	// The page is one of the session's reserved pages: its rows must be copied
+	// out and the page released before DuckDB runs on. Any other page may stay
+	// referenced by the vectors that were read from it.
+	bool
+	Reserved() const {
+		return reserved_;
+	}
+	uint32_t
+	Number() const {
+		return page_;
+	}
+
+private:
+	friend struct WorkerInternals;
+	SessionPage(uint64_t session, uint32_t page, char *data, size_t size, bool reserved);
+
+	uint64_t session_;
+	uint32_t page_;
+	char *data_;
+	size_t size_;
+	bool reserved_;
+};
+
+// Worker, any thread: take a page for the session owning `context`; waits
+// while the session has neither a reserved page nor an overflow page free.
+duckdb::shared_ptr<SessionPage> AcquireSessionPage(duckdb::ClientContext &context);
 // Worker, any thread: round-trip a request to the backend that dispatched the
-// session owning `context`. Throws once that backend is gone.
-std::string WorkerSessionRequest(duckdb::ClientContext &context, const std::string &request);
+// session owning `context`, lending it `page` for the rows of its answer.
+// Throws once that backend is gone.
+std::string WorkerSessionRequest(duckdb::ClientContext &context, const std::string &request,
+                                 const SessionPage *page = nullptr);
 
 } // namespace pgddb

@@ -1,7 +1,9 @@
 #pragma once
-// Wire format between a dispatching backend and the duckdb worker: every shm_mq
-// message is one frame, a FrameTag byte followed by a payload written with
-// DuckDB's BinarySerializer, so values, types and chunks reuse DuckDB's codecs.
+// Wire format between a dispatching backend and the duckdb worker. The two
+// shm_mq rings are the control plane: every message is one frame, a FrameTag
+// byte followed by a payload (query text, schemas, errors, request and reply
+// headers, page numbers). Rows never travel in a frame: they are written into
+// pages of the worker's arena, the data plane, in either direction.
 
 #include "duckdb.hpp"
 
@@ -16,16 +18,17 @@ namespace pgddb {
 enum class FrameTag : uint8_t {
 	// backend -> worker
 	QUERY = 1,      // the query to run or describe: sql, parameters, session settings
-	RPC_REPLY = 2,  // reply to an RPC frame; payload is extension-defined
-	CHUNK_FREE = 3, // the backend is done with an arena page
+	RPC_REPLY = 2,  // reply to an RPC frame; payload is extension-defined and holds no rows
+	CHUNK_FREE = 3, // the backend is done with a result page
 	// worker -> backend
-	SCHEMA = 10,      // result columns, sent once before any chunk
-	CHUNK = 11,       // one serialized result DataChunk (nested types, oversized rows)
+	SCHEMA = 10,      // result columns, sent once before any page
 	DONE = 12,        // the result is complete
 	QUERY_ERROR = 13, // the query failed: exception type + message
-	RPC = 14,         // the worker needs the backend; payload is extension-defined
-	CHUNK_REF = 15,   // one result chunk, laid out by reference in an arena page
+	RPC = 14,         // the worker needs the backend; may lend a page for the rows of the answer
+	CHUNK_REF = 15,   // a result page the worker wrote
 };
+
+constexpr uint32_t NO_ARENA_PAGE = UINT32_MAX;
 
 struct QueryFrame {
 	std::string sql;
@@ -68,45 +71,75 @@ struct ResultSchema {
 std::string EncodeQueryFrame(const QueryFrame &frame);
 std::string EncodeRpcReplyFrame(const std::string &payload);
 std::string EncodeSchemaFrame(const ResultSchema &schema);
-std::string EncodeChunkFrame(duckdb::DataChunk &chunk);
 std::string EncodeDoneFrame();
 std::string EncodeErrorFrame(const duckdb::ErrorData &error);
 // `error` with its raw message replaced.
 duckdb::ErrorData ErrorWithMessage(const duckdb::ErrorData &error, const std::string &message);
-std::string EncodeRpcFrame(const std::string &payload);
+// `page` is the arena page lent for the reply's rows, or NO_ARENA_PAGE.
+std::string EncodeRpcFrame(const std::string &payload, uint32_t page);
 
 // Decoders take a complete frame; the tag must match the decoder.
 FrameTag DecodeFrameTag(const char *data, size_t len);
 QueryFrame DecodeQueryFrame(const char *data, size_t len);
-std::string DecodePayloadFrame(const char *data, size_t len); // RPC and RPC_REPLY
+std::string DecodeRpcReplyFrame(const char *data, size_t len);
+std::string DecodeRpcFrame(const char *data, size_t len, uint32_t &page);
 ResultSchema DecodeSchemaFrame(const char *data, size_t len);
-duckdb::unique_ptr<duckdb::DataChunk> DecodeChunkFrame(const char *data, size_t len);
 duckdb::ErrorData DecodeErrorFrame(const char *data, size_t len);
 
-// A materialized query result as an RPC payload: either an error or names,
-// types and rows. Encoding consumes the result.
-std::string EncodeQueryResult(duckdb::QueryResult &result);
-duckdb::unique_ptr<duckdb::QueryResult> DecodeQueryResult(const std::string &payload);
-
-// Arena pages: a result chunk written once into shared memory by the worker
-// and read in place by the backend. Fixed-width columns are stored as their
-// flat vector data, text and blob columns as offsets plus bytes, each with
-// an optional validity mask; nested types are not supported and travel as
-// serialized CHUNK frames instead.
+// Arena pages carry every row that crosses between a backend and the worker:
+// the worker writes result pages and the backend reads them, the backend
+// writes the rows the worker asked it for into a page the worker lent and the
+// worker reads them. A page holds either rows, laid out so the reader uses
+// them in place (fixed-width columns as their flat vector data, text and blob
+// columns as offsets plus bytes, each with an optional validity mask), or one
+// part of a serialized chunk, which the reader copies out and decodes once the
+// last part arrived. Serialized parts carry what the row layout cannot: nested
+// types, and a single row larger than a page.
 std::string EncodeChunkRefFrame(uint32_t page);
 uint32_t DecodeChunkRefFrame(const char *data, size_t len);
 std::string EncodeChunkFreeFrame(uint32_t page);
 uint32_t DecodeChunkFreeFrame(const char *data, size_t len);
 
 bool PageLayoutSupported(const duckdb::vector<duckdb::LogicalType> &types);
-// Rows of the flat `chunk`, starting at `start`, that fit into `capacity`
-// bytes; 0 when even the first row does not fit.
-duckdb::idx_t RowsThatFitPage(duckdb::DataChunk &chunk, duckdb::idx_t start, size_t capacity);
-void WritePage(duckdb::DataChunk &chunk, duckdb::idx_t start, duckdb::idx_t count, char *page);
-// The chunk references `page` and `strings` (text/blob pointers into the page);
-// both must outlive it.
-duckdb::unique_ptr<duckdb::DataChunk> ReadPage(const char *page, size_t capacity,
-                                               const duckdb::vector<duckdb::LogicalType> &types,
-                                               duckdb::vector<duckdb::unsafe_unique_array<duckdb::string_t>> &strings);
+
+std::string SerializeChunk(duckdb::DataChunk &chunk);
+duckdb::unique_ptr<duckdb::DataChunk> DeserializeChunk(const char *data, size_t len);
+
+// Writes one chunk as a sequence of pages.
+class PageWriter {
+public:
+	// `chunk` must stay as it is until Done(). `row_layout`: the reader knows the
+	// chunk's types, so rows may be laid out for reading in place.
+	void Begin(duckdb::DataChunk &chunk, bool row_layout);
+	bool
+	Done() const {
+		return !chunk_;
+	}
+	void WriteNext(char *page, size_t capacity);
+
+private:
+	void WriteBytes(char *page, size_t capacity);
+
+	duckdb::DataChunk *chunk_ = nullptr;
+	duckdb::idx_t start_ = 0;
+	bool row_layout_ = false;
+	std::string bytes_; // serialized rows not written yet, from bytes_start_
+	size_t bytes_start_ = 0;
+	bool in_bytes_ = false;
+};
+
+// Reads the pages of a PageWriter back.
+class PageReader {
+public:
+	// The chunk a page completes, or nullptr while parts of it are missing.
+	// `in_place` tells that the chunk references the page, which must then
+	// outlive it; `owner`, if given, is kept by such a chunk's vectors.
+	duckdb::unique_ptr<duckdb::DataChunk> Read(const char *page, size_t capacity,
+	                                           const duckdb::vector<duckdb::LogicalType> &types, bool &in_place,
+	                                           duckdb::shared_ptr<void> owner = nullptr);
+
+private:
+	std::string bytes_;
+};
 
 } // namespace pgddb

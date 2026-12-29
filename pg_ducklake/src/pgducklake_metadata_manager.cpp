@@ -460,9 +460,29 @@ FillCursorRows(void *arg) {
 	}
 }
 
+/* What a LocalCursor keeps outside its portal's memory: the rows converted and not written to a page yet. */
+struct CursorPages {
+	duckdb::DataChunk chunk;
+	pgddb::PageWriter writer;
+};
+
+std::unordered_map<uint64_t, duckdb::unique_ptr<CursorPages>> cursor_pages;
+
+/* The materialized rows of a metadata query, kept until the worker has read them all. */
+struct QueryStream {
+	uint64_t owner;
+	duckdb::unique_ptr<duckdb::QueryResult> result;
+	duckdb::unique_ptr<duckdb::DataChunk> chunk; // the rows the next page starts in
+	pgddb::PageWriter writer;
+};
+
+std::unordered_map<uint64_t, duckdb::unique_ptr<QueryStream>> query_streams;
+
 void
 ForgetCursor(void *arg) {
-	local_cursors.erase(((LocalCursor *)arg)->id);
+	uint64_t id = ((LocalCursor *)arg)->id;
+	cursor_pages.erase(id);
+	local_cursors.erase(id);
 }
 
 void
@@ -471,25 +491,30 @@ DropCursorPortal(Portal portal) {
 }
 
 struct CursorFetch {
-	uint64_t id;
+	RowsReply *reply;
 	const duckdb::string *sql;
 	bool table_read;
 	uint64_t owner;
 };
 
+duckdb::ErrorData
+CursorError(bool table_read, const duckdb::string &message) {
+	// A table read fails with the plain PostgreSQL message.
+	return table_read ? duckdb::ErrorData(duckdb::ExceptionType::EXECUTOR, message)
+	                  : duckdb::ErrorData(duckdb::ExceptionType::IO, "SPI execution failed: " + message);
+}
+
 /* Below the guard frame -- see CreateSPIResultBody. */
-duckdb::unique_ptr<duckdb::QueryResult>
+bool
 FetchCursorBody(CursorFetch *fetch) {
+	RowsReply &reply = *fetch->reply;
 	duckdb::string error_message;
 	LocalCursor *cursor;
-	if (fetch->id == 0) {
+	if (reply.cursor == 0) {
 		CursorOpen open = {fetch->sql->c_str(), fetch->table_read, nullptr};
 		if (!RunInSubtransaction(OpenCursorPortal, &open, error_message, fetch->table_read)) {
-			// A table read fails with the plain PostgreSQL message.
-			return duckdb::make_uniq<duckdb::QueryResult>(
-			    fetch->table_read
-			        ? duckdb::ErrorData(duckdb::ExceptionType::EXECUTOR, error_message)
-			        : duckdb::ErrorData(duckdb::ExceptionType::IO, "SPI execution failed: " + error_message));
+			reply.error = CursorError(fetch->table_read, error_message);
+			return false;
 		}
 		cursor = (LocalCursor *)MemoryContextAllocZero(open.portal->portalContext, sizeof(LocalCursor));
 		cursor->id = ++next_local_cursor;
@@ -500,64 +525,63 @@ FetchCursorBody(CursorFetch *fetch) {
 		cursor->on_drop.arg = cursor;
 		local_cursors[cursor->id] = cursor;
 		MemoryContextRegisterResetCallback(open.portal->portalContext, &cursor->on_drop);
-		fetch->id = cursor->id;
+		reply.cursor = cursor->id;
+
+		TupleDesc tupdesc = cursor->portal->tupDesc;
+		for (int i = 0; i < tupdesc->natts; i++) {
+			Form_pg_attribute attr = TupleDescAttr(tupdesc, i);
+			reply.names.emplace_back(NameStr(attr->attname));
+			reply.types.push_back(pgddb::ConvertPostgresToDuckColumnType(attr));
+		}
+		auto pages = duckdb::make_uniq<CursorPages>();
+		pages->chunk.Initialize(duckdb::Allocator::DefaultAllocator(), reply.types, STANDARD_VECTOR_SIZE);
+		cursor_pages[cursor->id] = std::move(pages);
 	} else {
-		auto entry = local_cursors.find(fetch->id);
+		auto entry = local_cursors.find(reply.cursor);
 		if (entry == local_cursors.end() || entry->second->owner != fetch->owner) {
-			fetch->id = 0;
-			return duckdb::make_uniq<duckdb::QueryResult>(duckdb::ErrorData(
+			reply.cursor = 0;
+			reply.error = duckdb::ErrorData(
 			    duckdb::ExceptionType::EXECUTOR,
-			    "the cursor of a scan that the shared DuckDB worker reads was closed with its (sub)transaction"));
+			    "the cursor of a scan that the shared DuckDB worker reads was closed with its (sub)transaction");
+			return false;
 		}
 		cursor = entry->second;
 	}
 
-	uint64 budget = (uint64)worker_scan_batch_size * 1024;
-	CursorFill fill = {cursor, budget};
-	if (!RunInSubtransaction(FillCursorRows, &fill, error_message, cursor->table_read)) {
-		bool table_read = cursor->table_read;
-		PortalDrop(cursor->portal, false);
-		fetch->id = 0;
-		return duckdb::make_uniq<duckdb::QueryResult>(
-		    table_read ? duckdb::ErrorData(duckdb::ExceptionType::EXECUTOR, error_message)
-		               : duckdb::ErrorData(duckdb::ExceptionType::IO, "SPI execution failed: " + error_message));
-	}
+	auto &pages = *cursor_pages[cursor->id];
+	if (pages.writer.Done()) {
+		// A batch is what one page can take, and less if the setting says so.
+		uint64 budget = Min((uint64)worker_scan_batch_size * 1024, (uint64)reply.page_size);
+		CursorFill fill = {cursor, budget};
+		if (!RunInSubtransaction(FillCursorRows, &fill, error_message, cursor->table_read)) {
+			reply.error = CursorError(cursor->table_read, error_message);
+			PortalDrop(cursor->portal, false);
+			reply.cursor = 0;
+			return false;
+		}
+		if (cursor->pending_begin == cursor->pending_end) {
+			PortalDrop(cursor->portal, false);
+			reply.cursor = 0;
+			return true;
+		}
 
-	TupleDesc tupdesc = cursor->portal->tupDesc;
-	int num_columns = tupdesc->natts;
-	duckdb::vector<duckdb::LogicalType> types;
-	duckdb::vector<duckdb::Identifier> names;
-	for (int i = 0; i < num_columns; i++) {
-		Form_pg_attribute attr = TupleDescAttr(tupdesc, i);
-		names.emplace_back(NameStr(attr->attname));
-		types.push_back(pgddb::ConvertPostgresToDuckColumnType(attr));
-	}
-
-	auto &allocator = duckdb::Allocator::DefaultAllocator();
-	auto collection = duckdb::make_uniq<duckdb::ColumnDataCollection>(allocator, types);
-	duckdb::DataChunk chunk;
-	chunk.Initialize(allocator, types, STANDARD_VECTOR_SIZE);
-	duckdb::ColumnDataAppendState append_state;
-	collection->InitializeAppend(append_state);
-
-	auto values = (Datum *)palloc(num_columns * sizeof(Datum));
-	auto nulls = (bool *)palloc(num_columns * sizeof(bool));
-	auto column_append = (pgddb::PostgresToDuckValueFn *)palloc(num_columns * sizeof(pgddb::PostgresToDuckValueFn));
-	for (int i = 0; i < num_columns; i++) {
-		column_append[i] = pgddb::GetPostgresToDuckValueFn(TupleDescAttr(tupdesc, i)->atttypid, chunk.data[i]);
-	}
-
-	// A batch takes rows up to the budget, and always one: a row may be larger than the budget.
-	uint64 bytes = 0;
-	bool more = cursor->pending_begin < cursor->pending_end;
-	while (more) {
+		TupleDesc tupdesc = cursor->portal->tupDesc;
+		int num_columns = tupdesc->natts;
+		auto &chunk = pages.chunk;
+		chunk.Reset();
+		auto values = (Datum *)palloc(num_columns * sizeof(Datum));
+		auto nulls = (bool *)palloc(num_columns * sizeof(bool));
+		auto column_append = (pgddb::PostgresToDuckValueFn *)palloc(num_columns * sizeof(pgddb::PostgresToDuckValueFn));
+		for (int i = 0; i < num_columns; i++) {
+			column_append[i] = pgddb::GetPostgresToDuckValueFn(TupleDescAttr(tupdesc, i)->atttypid, chunk.data[i]);
+		}
+		// Rows up to the budget, and always one: a row may be larger than the budget.
+		uint64 bytes = 0;
 		size_t first = cursor->pending_begin;
 		idx_t chunk_size = 0;
-		chunk.Reset();
 		for (; chunk_size < STANDARD_VECTOR_SIZE; chunk_size++) {
-			more = cursor->pending_begin < cursor->pending_end &&
-			       (bytes == 0 || bytes + cursor->pending[cursor->pending_begin].bytes <= budget);
-			if (!more) {
+			if (cursor->pending_begin == cursor->pending_end ||
+			    (bytes > 0 && bytes + cursor->pending[cursor->pending_begin].bytes > budget)) {
 				break;
 			}
 			auto &row = cursor->pending[cursor->pending_begin++];
@@ -574,52 +598,118 @@ FetchCursorBody(CursorFetch *fetch) {
 			}
 		}
 		chunk.SetChildCardinality(chunk_size);
-		collection->Append(append_state, chunk);
 		for (size_t i = first; i < cursor->pending_begin; i++) {
 			heap_freetuple(cursor->pending[i].tuple);
 		}
+		pfree(values);
+		pfree(nulls);
+		pfree(column_append);
+		pages.writer.Begin(chunk, true);
 	}
 
-	if (cursor->portal->atEnd && cursor->pending_begin == cursor->pending_end) {
+	pages.writer.WriteNext(reply.page, reply.page_size);
+	reply.has_rows = true;
+	if (pages.writer.Done() && cursor->portal->atEnd && cursor->pending_begin == cursor->pending_end) {
 		PortalDrop(cursor->portal, false);
-		fetch->id = 0;
+		reply.cursor = 0;
 	}
-	return duckdb::make_uniq<duckdb::QueryResult>(duckdb::StatementType::SELECT_STATEMENT,
-	                                              duckdb::StatementProperties(), names, std::move(collection),
-	                                              duckdb::ClientProperties());
+	return true;
 }
 
-} // namespace
-
-duckdb::unique_ptr<duckdb::QueryResult>
-FetchCursorLocally(uint64_t &cursor, const duckdb::string &sql, bool table_read, uint64_t owner) {
-	elog(DEBUG1, "Fetching worker cursor %llu: %s", (unsigned long long)cursor, cursor ? "next batch" : sql.c_str());
-
+void
+FetchCursor(RowsReply &reply, const duckdb::string &sql, bool table_read, uint64_t owner) {
 	std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
 	pgddb::PostgresScopedStackReset scoped_stack_reset;
 
-	CursorFetch fetch = {cursor, &sql, table_read, owner};
-	duckdb::unique_ptr<duckdb::QueryResult> result;
+	bool opens = reply.cursor == 0;
+	CursorFetch fetch = {&reply, &sql, table_read, owner};
 	try {
 		SpiConnectionScope spi;
 		std::optional<ActiveSnapshotScope> snapshot;
-		if ((cursor == 0 && !table_read) || !ActiveSnapshotSet()) {
+		if ((opens && !table_read) || !ActiveSnapshotSet()) {
 			snapshot.emplace();
 		}
-		result = PostgresFunctionGuard(FetchCursorBody, &fetch);
+		PostgresFunctionGuard(FetchCursorBody, &fetch);
 	} catch (const std::exception &ex) {
-		result = duckdb::make_uniq<duckdb::QueryResult>(duckdb::ErrorData(ex));
-		auto entry = local_cursors.find(fetch.id);
+		reply.error = duckdb::ErrorData(ex);
+		auto entry = local_cursors.find(reply.cursor);
 		if (entry != local_cursors.end()) {
 			try {
 				PostgresFunctionGuard(DropCursorPortal, entry->second->portal);
 			} catch (const std::exception &) {
 			}
 		}
-		fetch.id = 0;
+		reply.cursor = 0;
 	}
-	cursor = fetch.id;
-	return result;
+}
+
+/* Writes the stream's next page; the stream is kept under `id` while rows are left. */
+void
+WriteQueryStream(RowsReply &reply, uint64_t id, duckdb::unique_ptr<QueryStream> stream) {
+	reply.cursor = 0;
+	if (stream->writer.Done()) {
+		if (!stream->chunk || stream->chunk->size() == 0) {
+			return;
+		}
+		stream->writer.Begin(*stream->chunk, true);
+	}
+	stream->writer.WriteNext(reply.page, reply.page_size);
+	reply.has_rows = true;
+	if (stream->writer.Done()) {
+		stream->chunk = stream->result->Fetch();
+		if (!stream->chunk || stream->chunk->size() == 0) {
+			return;
+		}
+	}
+	reply.cursor = id;
+	query_streams[id] = std::move(stream);
+}
+
+} // namespace
+
+void
+OpenCursorLocally(RowsReply &reply, const duckdb::string &sql, bool table_read, uint64_t owner) {
+	elog(DEBUG1, "Opening worker cursor: %s", sql.c_str());
+	reply.cursor = 0;
+	FetchCursor(reply, sql, table_read, owner);
+}
+
+void
+OpenQueryLocally(RowsReply &reply, const duckdb::string &sql, uint64_t owner) {
+	auto stream = duckdb::make_uniq<QueryStream>();
+	stream->owner = owner;
+	stream->result = CreateSPIResult(sql);
+	if (stream->result->HasError()) {
+		reply.error = stream->result->GetErrorObject();
+		return;
+	}
+	reply.statement_type = stream->result->GetStatementType();
+	reply.types = stream->result->GetTypes();
+	for (auto &name : stream->result->GetNames()) {
+		reply.names.push_back(name.GetIdentifierName());
+	}
+	stream->chunk = stream->result->Fetch();
+	WriteQueryStream(reply, ++next_local_cursor, std::move(stream));
+}
+
+void
+FetchRowsLocally(RowsReply &reply, uint64_t owner) {
+	auto entry = query_streams.find(reply.cursor);
+	if (entry != query_streams.end() && entry->second->owner == owner) {
+		auto stream = std::move(entry->second);
+		query_streams.erase(entry);
+		WriteQueryStream(reply, reply.cursor, std::move(stream));
+		return;
+	}
+	duckdb::string no_sql;
+	FetchCursor(reply, no_sql, false, owner);
+}
+
+void
+ForgetQueryRowsLocally(uint64_t owner) {
+	for (auto entry = query_streams.begin(); entry != query_streams.end();) {
+		entry = entry->second->owner == owner ? query_streams.erase(entry) : std::next(entry);
+	}
 }
 
 bool
@@ -678,8 +768,7 @@ PgDuckLakeMetadataManager::WorkerSessionContext() {
 duckdb::unique_ptr<duckdb::QueryResult>
 PgDuckLakeMetadataManager::RunMetadataQuery(const duckdb::string &query) {
 	if (auto context = WorkerSessionContext()) {
-		return pgddb::DecodeQueryResult(
-		    pgddb::WorkerSessionRequest(*context, WorkerRequest(WORKER_REQUEST_QUERY, query)));
+		return BackendQueryResult(*context, query);
 	}
 	RequireWorkerSpiAccess();
 	return CreateSPIResult(query);
@@ -821,13 +910,14 @@ PgDuckLakeMetadataManager::ExecuteCommit(duckdb::DuckLakeSnapshot snapshot, duck
 		    "such as a partition value, a name or a commit message");
 	}
 	if (auto context = WorkerSessionContext()) {
-		auto result = pgddb::DecodeQueryResult(
-		    pgddb::WorkerSessionRequest(*context, WorkerRequest(WORKER_REQUEST_COMMIT, query)));
-		// The type DuckLake's commit retry loop looks for.
-		if (result->HasError()) {
-			throw duckdb::TransactionException("%s", result->GetErrorObject().RawMessage().c_str());
+		// Empty, or a QUERY_ERROR frame.
+		auto reply = pgddb::WorkerSessionRequest(*context, WorkerRequest(WORKER_REQUEST_COMMIT, query));
+		if (!reply.empty()) {
+			// The type DuckLake's commit retry loop looks for.
+			throw duckdb::TransactionException(
+			    "%s", pgddb::DecodeErrorFrame(reply.data(), reply.size()).RawMessage().c_str());
 		}
-		return result;
+		return CreateEmptyResult(duckdb::StatementType::EXECUTE_STATEMENT);
 	}
 	RequireWorkerSpiAccess();
 	return ExecuteMetadataCommitLocally(query);
@@ -934,13 +1024,12 @@ bool
 PgDuckLakeMetadataManager::MetadataExists() {
 	// A worker session attaches a backend's catalog, which only that backend may see yet.
 	if (auto context = WorkerSessionContext()) {
-		auto result =
-		    pgddb::DecodeQueryResult(pgddb::WorkerSessionRequest(*context, WorkerRequest(WORKER_REQUEST_QUERY, R"(
+		auto result = BackendQueryResult(*context, R"(
 		SELECT 1 FROM pg_catalog.pg_class c
 		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'ducklake' AND c.relkind = 'r' AND starts_with(c.relname, 'ducklake_')
 		LIMIT 1
-		)")));
+		)");
 		if (result->HasError()) {
 			result->ThrowError();
 		}
@@ -963,13 +1052,12 @@ void
 PgDuckLakeMetadataManager::InitializeDuckLake(bool has_explicit_schema, duckdb::DuckLakeEncryption encryption) {
 	DuckLakeMetadataManager::InitializeDuckLake(has_explicit_schema, encryption);
 	if (auto context = WorkerSessionContext()) {
-		auto result =
-		    pgddb::DecodeQueryResult(pgddb::WorkerSessionRequest(*context, WorkerRequest(WORKER_REQUEST_QUERY, R"(
+		auto result = BackendQueryResult(*context, R"(
 		CREATE OR REPLACE TRIGGER ducklake_snapshot_sync_trigger
 		AFTER INSERT ON ducklake.ducklake_snapshot
 		FOR EACH ROW
 		EXECUTE FUNCTION ducklake._snapshot_trigger()
-		)")));
+		)");
 		if (result->HasError()) {
 			throw duckdb::IOException("EnsureSnapshotTrigger failed: %s", result->GetError());
 		}

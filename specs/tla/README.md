@@ -4,7 +4,7 @@ Models of three concurrency cores of the per-database DuckDB worker
 (`pg_ducklake/src/pgddb/worker/pgddb_worker.cpp`, overview in
 `pg_ducklake/include/pgddb/worker/duckdb_worker.hpp`): the handoff of one
 dispatched query between a backend and the worker, the worker main thread's
-pump, and the result page arena. Each action is commented with the code it
+pump, and the page arena that carries rows in both directions. Each action is commented with the code it
 stands for. Constants are small enough that every config finishes in minutes.
 
 ## What the models do not cover
@@ -21,9 +21,23 @@ tests alone:
   is still being read, and `ducklake.recycle_ddb()`;
 - the DuckLake attach per backend and its replacement after an abort or once
   the backend has exited;
-- cursor streaming of PostgreSQL scans: the models know a single request with
-  a single reply (`NeedMeta`/`MetaReturn`), not a cursor that lives across
-  many of them, its batches, or its cleanup when a query is abandoned;
+- cursor streaming of PostgreSQL scans: the session and pump models know a
+  single request with a single reply (`NeedMeta`/`MetaReturn`), not a cursor
+  that lives across many of them or its cleanup when a query is abandoned.
+  `SharedArena` models the pages of such requests, not the cursors;
+- what a page holds: the row layout, serialized parts of nested or oversized
+  rows and their reassembly are covered by tests only. A row over several
+  pages reuses one lent page (backend to worker) or takes and frees one result
+  page per part (worker to backend), which the arena model sees as ordinary
+  batches and chunks;
+- when DuckDB lets go of rows it references in a page. The arena model lets
+  it hold such a page for as long as any thread of the session waits for a
+  page, and assumes it lets go once none does: a pipeline that holds the rows
+  of one scan while it waits for something other than the arena or the
+  result's consumer is outside the model;
+- the reclaim of pages that DuckDB still references when a session closes
+  (`ReturnLentPage` finding no session): the model's `Abort` takes every page
+  back in one step;
 - DuckDB itself, engine-wide settings, secrets, and attached databases.
 
 ## Run
@@ -91,7 +105,7 @@ loop resets it before scanning.
 | `NeedMeta`, `MetaReturn` | `WorkerSessionRequest` |
 | `Interrupted` | the session thread unwinding after `Interrupt()` |
 | `MainWake`, `MainScanEmpty`, `MainSleep` | the `WaitLatch` / `ResetLatch` loop in `WorkerMainLoop` |
-| `Send`, `Recv`, `ObserveDetach`, `Reap` | `PumpSession` (RPC replies and `CHUNK_FREE` both arrive on the request ring), `DetachSession`, `ReapSessions` |
+| `Send`, `Recv`, `ObserveDetach`, `Reap` | `PumpSession` (RPC replies and `CHUNK_FREE` both arrive on the request ring; an RPC frame may name a lent page), `DetachSession`, `ReapSessions` |
 | `Pull`, `Reply`, `FinishDetach`, `Abort` | `BackendSession::ReceiveOne`, `ServeRequest`, `Release` |
 
 Invariants: queues stay bounded, at most one RPC per session is in flight
@@ -110,33 +124,49 @@ backend keeps pulling is served and reaped whatever the other backends do.
 | `WorkerPump_lostwakeup_bug.cfg` (`ResetLatchFirst = FALSE`) | `NoLostWakeup` violated |
 | `WorkerPump_metahang_bug.cfg` (`FailMetaOnDetach = FALSE`) | deadlock: a session waits forever for a reply its backend never sends |
 
-## SharedArena.tla: the result page arena
+## SharedArena.tla: the page arena, in both directions
 
-One arena of result pages shared by every session of a worker. A session
-thread takes a page to write a chunk, the backend consumes the chunk and
-frees the page, and a stalled backend keeps its pages forever. Each session
-owns `ReservedPages` pages that are never lent to another session; the rest
-is a shared overflow.
+One arena of pages shared by every session of a worker. Only the worker takes
+pages. In one direction a session thread takes a page to write a result
+chunk, the backend consumes the chunk and frees the page. In the other a
+scanner (a scan of rows the backend produces: a heap table, metadata, inlined
+rows) takes a page, lends it to the backend with a request, the backend
+writes rows into it while it serves the request, and the scanner reads them.
+Each session has several scanners and a result at once, a stalled backend
+keeps its pages forever and never serves a request. Each session owns
+`ReservedPages` pages that are never lent to another session; the rest is a
+shared overflow.
 
 | Action | Code |
 |---|---|
 | `Produce`, `Block`, `Unblock` | `AcquirePage` and the arena condition variable |
 | `Pull`, `Done` | `BackendSession::ReceiveOne` on `CHUNK_REF`, `FreeHeldPage` at the top of `Fetch` |
+| `ScanTake` | `AcquireLentPage`: an overflow page if there is one, else a reserved one |
+| `ScanRequest`, `Serve` | `WorkerSessionRequest` with a page, `BackendSession::ReceiveOne` on `RPC` and the extension's `ServeRequest` |
+| `ScanRead` | `BackendCursor::Request`: rows of a reserved page are copied out and the page released; an overflow page stays referenced by the vectors |
+| `Unpin` | the last vector that references the page goes away (`SessionPage::~SessionPage`, `ReturnLentPage`) |
 | `BackendFinish`, `Abort` | `Release`, `ReclaimPages` after the thread is joined |
 
 Invariants: every page is free or held by exactly one session
-(`PageConservation`). Liveness: a session whose
-backend keeps consuming always completes, whatever the other backends hold.
-Two orderings in the code carry the model's guarantees: the backend frees
-the page of a consumed chunk before it waits for the next frame, and the
-worker reclaims a session's pages only after the backend freed them or
-detached (`SessionFinished`), never while the backend may still read one.
+(`PageConservation`), and a reserved page is never left referenced by the
+engine (`ReserveNeverPinned`). Liveness: a session whose backend keeps
+consuming and serving always completes, whatever the other backends hold.
+The orderings in the code that carry the model's guarantees: the backend
+frees the page of a consumed chunk before it waits for the next frame; a
+backend only writes a page while it serves the request that lent it, so it
+never waits for the arena; the worker copies the rows of a reserved page out
+before DuckDB runs on, so a session's reserve always comes back to it by the
+backend's doing alone; and the worker reclaims a session's pages only after
+the backend freed them or detached (`SessionFinished`), never while the
+backend may still read or write one.
 
 | Config | Expected |
 |---|---|
-| `SharedArena.cfg` (two reserved pages per session, one overflow page, one backend may stall forever) | pass |
+| `SharedArena.cfg` (one reserved page per session, one overflow page, two scanners and a result per session, one backend may stall forever) | pass |
+| `SharedArena_exhausted.cfg` (no overflow page at all: result and two scanners of each session share its single reserved page) | pass |
 | `SharedArena_noreserve_bug.cfg` (one pooled arena, no reservation) | `FairSessionsComplete` violated: the stalled session's pages starve the other |
 | `SharedArena_freeafterwait_bug.cfg` (the backend frees a page only when the next chunk arrives) | `FairSessionsComplete` violated: producer and consumer wait for each other |
+| `SharedArena_pinreserve_bug.cfg` (`CopyOutReserved = FALSE`: rows are used in place in a reserved page too) | `FairSessionsComplete` violated: the session thread waits for the page its own scan's rows hold |
 
 ## What the models found while the design was written
 
@@ -146,5 +176,9 @@ detached (`SessionFinished`), never while the backend may still read one.
   the session (`WorkerPump_metahang_bug` trace, now `SessionThreadMain`).
 - A reply the backend writes just before aborting is left unread; the
   invariant has to allow it rather than the code having to drain it.
+- Rows the worker uses in place pin their page for as long as DuckDB holds
+  them. If that page is the session's reserved one, the session thread can
+  wait for it behind its own pipeline (`SharedArena_pinreserve_bug` trace),
+  so rows are only left in place in overflow pages.
 - Checking the dsm header nonce after `dsm_attach` is what makes handle reuse
   harmless; without it a reused handle serves a session twice.
