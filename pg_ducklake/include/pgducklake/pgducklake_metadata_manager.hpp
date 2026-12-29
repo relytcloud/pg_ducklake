@@ -5,6 +5,8 @@
 #include <common/ducklake_encryption.hpp>
 #include <common/ducklake_options.hpp>
 #include <common/ducklake_snapshot.hpp>
+#include <duckdb/common/enums/statement_type.hpp>
+#include <duckdb/common/error_data.hpp>
 #include <duckdb/common/shared_ptr.hpp>
 #include <duckdb/common/unique_ptr.hpp>
 #include <metadata_manager/ducklake_metadata_manager_v1_1.hpp>
@@ -15,12 +17,13 @@
 
 namespace pgducklake {
 
-/* Worker RPC request: one kind byte followed by the placeholder-substituted SQL. */
-constexpr char WORKER_REQUEST_QUERY = 'Q';       // Query()/Execute(): materialized or error result
-constexpr char WORKER_REQUEST_COMMIT = 'C';      // ExecuteCommit(): empty or error result
-constexpr char WORKER_REQUEST_TABLE = 'T';       // SELECT over PostgreSQL relations: opens a cursor, first batch
+/* Worker RPC request: one kind byte followed by the placeholder-substituted SQL. The rows of an answer are
+ * written into the page the worker lent with the request, never into the reply. */
+constexpr char WORKER_REQUEST_QUERY = 'Q';       // Query()/Execute(): runs the SQL, first page of its rows
+constexpr char WORKER_REQUEST_COMMIT = 'C';      // ExecuteCommit(): empty reply, or an error
+constexpr char WORKER_REQUEST_TABLE = 'T';       // SELECT over PostgreSQL relations: opens a cursor, first page
 constexpr char WORKER_REQUEST_ROWS = 'R';        // like TABLE, with the snapshot and search_path of QUERY
-constexpr char WORKER_REQUEST_FETCH = 'F';       // cursor id: its next batch
+constexpr char WORKER_REQUEST_FETCH = 'F';       // cursor id: the next page of a QUERY, TABLE or ROWS
 constexpr char WORKER_REQUEST_DESCRIBE = 'D';    // columns and row estimate of a PostgreSQL relation
 constexpr char WORKER_REQUEST_INDEX_ORDER = 'O'; // whether an index of a PostgreSQL relation yields an order
 
@@ -28,15 +31,37 @@ constexpr char WORKER_REQUEST_INDEX_ORDER = 'O'; // whether an index of a Postgr
  * worker's RPC service runs them on the dispatching backend. The SQL
  * must be fully placeholder-substituted. */
 duckdb::unique_ptr<duckdb::QueryResult> ExecuteMetadataQueryLocally(const duckdb::string &sql);
+
+/* One answer with rows: the page lent for them, and what the reply tells the worker about it. */
+struct RowsReply {
+	char *page;
+	size_t page_size;
+	// In: the cursor to read on, for FetchRowsLocally. Out: the cursor to read on for more, 0 if nothing follows.
+	uint64_t cursor = 0;
+	// The page was written (pgddb::PageWriter); it may hold one part of a row that takes several pages.
+	bool has_rows = false;
+	// Set by the call that opens the cursor.
+	duckdb::StatementType statement_type = duckdb::StatementType::SELECT_STATEMENT;
+	duckdb::vector<duckdb::LogicalType> types;
+	duckdb::vector<std::string> names;
+	// The query failed; its cursor is closed.
+	duckdb::ErrorData error;
+};
+
 /*
- * The next batch of a cursor: at most ducklake.worker_scan_batch_size of rows, but always one row. `cursor` 0
- * opens one over `sql` for `owner`; it comes back 0 once the cursor is exhausted or failed, which closes it.
+ * Opens a cursor over `sql` for `owner` and writes its first page. A page takes the rows that fit, at most
+ * ducklake.worker_scan_batch_size of them, but always one row, over several pages if it has to.
  * `table_read`: read PostgreSQL relations as the current user, under the active snapshot and the caller's
  * search_path; otherwise like ExecuteMetadataQueryLocally. A cursor keeps the snapshot it was opened with and
- * is closed with its (sub)transaction at the latest.
+ * is closed once exhausted or failed, and with its (sub)transaction at the latest.
  */
-duckdb::unique_ptr<duckdb::QueryResult> FetchCursorLocally(uint64_t &cursor, const duckdb::string &sql, bool table_read,
-                                                           uint64_t owner);
+void OpenCursorLocally(RowsReply &reply, const duckdb::string &sql, bool table_read, uint64_t owner);
+/* Runs `sql` like ExecuteMetadataQueryLocally and writes the first page of its rows; the rest is kept for `owner`. */
+void OpenQueryLocally(RowsReply &reply, const duckdb::string &sql, uint64_t owner);
+/* The next page of reply.cursor, opened by either of the above. */
+void FetchRowsLocally(RowsReply &reply, uint64_t owner);
+/* Drops what OpenQueryLocally kept for `owner`. Does not call PostgreSQL. */
+void ForgetQueryRowsLocally(uint64_t owner);
 /* Does not call PostgreSQL. */
 bool HasCursorsLocally(uint64_t owner);
 void CloseCursorsLocally(uint64_t owner);
