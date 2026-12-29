@@ -16,6 +16,8 @@
   <text x="512" y="324" text-anchor="middle" fill="#57606a" font-size="13">shared memory</text>
   <rect x="395" y="42" width="220" height="28" rx="8" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
   <text x="505" y="61" text-anchor="middle" font-size="13">worker registry + mailbox</text>
+  <polyline points="235,86 235,56 393,56" fill="none" stroke="#1f2328" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <text x="368" y="49" text-anchor="end" fill="#57606a" font-size="12">find worker, post DSM</text>
 
   <!-- SQL in -->
   <text x="22" y="226" fill="#d97706" font-size="22" font-weight="bold">SQL</text>
