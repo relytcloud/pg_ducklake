@@ -28,8 +28,8 @@
 // drains the mailbox while it has capacity, attaches, validates the nonce in
 // the header and spawns the session thread. Segments live while a process is
 // attached: backend abort and worker exit detach, nothing else is refcounted.
-// specs/tla/SessionLifecycle.tla models the handoff and cleanup,
-// specs/tla/WorkerPump.tla the main thread's pump and the RPC round trip.
+// src/worker/specs/SessionLifecycle.tla models the handoff and cleanup,
+// src/worker/specs/WorkerPump.tla the main thread's pump and the RPC round trip.
 
 #include "duckdb.hpp"
 

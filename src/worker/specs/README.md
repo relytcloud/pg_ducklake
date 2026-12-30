@@ -63,7 +63,7 @@ tests alone:
 
 ```sh
 JAR=<path>/tla2tools.jar   # https://github.com/tlaplus/tlaplus/releases
-cd specs/tla
+cd src/worker/specs
 java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -config <cfg> -workers auto <spec>.tla
 ```
 

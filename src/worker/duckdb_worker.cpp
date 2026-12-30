@@ -866,7 +866,7 @@ struct WorkerSession {
 // lend_quota such pages; any other lent page (from the session's reserve, or
 // from the overflow beyond the quota) goes back before DuckDB runs on, so the
 // reserve always returns to the session and the scans of one session keep a
-// bounded part of the overflow. specs/tla/SharedArena.tla models these rules.
+// bounded part of the overflow. src/worker/specs/SharedArena.tla models these rules.
 struct Arena {
 	dsm_segment *seg = nullptr;
 	char *base = nullptr;
