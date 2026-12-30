@@ -189,6 +189,27 @@ struct ArenaMapping {
 };
 std::unordered_map<dsm_handle, ArenaMapping> arena_mappings;
 
+// The PostgreSQL calls of a dispatch that can raise an error run under PostgresFunctionGuard.
+void
+WaitOnLatch(long timeout_ms) {
+	WaitLatch(MyLatch, WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH, timeout_ms, PG_WAIT_EXTENSION);
+	ResetLatch(MyLatch);
+}
+
+shm_mq_result
+SendFrameNowait(shm_mq_handle *mqh, const std::string *frame) {
+	return SendNowait(mqh, *frame);
+}
+
+// The handle lives in TopMemoryContext: an abort must not free it before Release.
+shm_mq_handle *
+AttachQueue(shm_mq *mq, dsm_segment *seg) {
+	MemoryContext old_context = MemoryContextSwitchTo(TopMemoryContext);
+	shm_mq_handle *handle = shm_mq_attach(mq, seg, nullptr);
+	MemoryContextSwitchTo(old_context);
+	return handle;
+}
+
 dsm_segment *
 AttachArena(dsm_handle handle) {
 	auto it = arena_mappings.find(handle);
@@ -196,7 +217,7 @@ AttachArena(dsm_handle handle) {
 		it->second.refs++;
 		return it->second.seg;
 	}
-	dsm_segment *seg = dsm_attach(handle);
+	dsm_segment *seg = PostgresFunctionGuard(dsm_attach, handle);
 	if (!seg) {
 		return nullptr;
 	}
@@ -330,8 +351,7 @@ RemoteResult::EnsureWorker() {
 				    duckdb::StringUtil::Format("duckdb worker for database %u did not start", dboid_));
 			}
 			CheckInterrupts();
-			WaitLatch(MyLatch, WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH, 10, PG_WAIT_EXTENSION);
-			ResetLatch(MyLatch);
+			PostgresFunctionGuard(WaitOnLatch, 10L);
 			waited_ms += 10;
 			continue;
 		}
@@ -422,8 +442,7 @@ RemoteResult::EnsureWorker() {
 				    duckdb::StringUtil::Format("duckdb worker for database %u did not start", dboid_));
 			}
 			CheckInterrupts();
-			WaitLatch(MyLatch, WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH, 10, PG_WAIT_EXTENSION);
-			ResetLatch(MyLatch);
+			PostgresFunctionGuard(WaitOnLatch, 10L);
 		}
 	}
 }
@@ -454,8 +473,7 @@ RemoteResult::Post() {
 			return;
 		}
 		CheckInterrupts();
-		WaitLatch(MyLatch, WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH, 10, PG_WAIT_EXTENSION);
-		ResetLatch(MyLatch);
+		PostgresFunctionGuard(WaitOnLatch, 10L);
 	}
 }
 
@@ -477,7 +495,7 @@ RemoteResult::WorkerAttached() {
 void
 RemoteResult::Send(const std::string &frame) {
 	for (;;) {
-		shm_mq_result res = SendNowait(req_, frame);
+		shm_mq_result res = PostgresFunctionGuard(SendFrameNowait, req_, &frame);
 		if (res == SHM_MQ_SUCCESS) {
 			return;
 		}
@@ -499,8 +517,7 @@ RemoteResult::WaitForWorker() {
 	if (gone) {
 		ThrowWorkerExited(WorkerAttached());
 	}
-	WaitLatch(MyLatch, WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH, 1000, PG_WAIT_EXTENSION);
-	ResetLatch(MyLatch);
+	PostgresFunctionGuard(WaitOnLatch, 1000L);
 }
 
 // TODO: one segment per backend, reused across statements, instead of one per dispatch.
@@ -508,8 +525,6 @@ void
 RemoteResult::Open(QueryFrame &frame) {
 	EnsureWorker();
 
-	// Handles live in TopMemoryContext: a longjmp must not free them before Release.
-	MemoryContext old_context = MemoryContextSwitchTo(TopMemoryContext);
 	seg_ = PostgresFunctionGuard(dsm_create, SEGMENT_SIZE, 0);
 	dsm_pin_mapping(seg_);
 	char *base = (char *)dsm_segment_address(seg_);
@@ -522,9 +537,8 @@ RemoteResult::Open(QueryFrame &frame) {
 	shm_mq_set_sender(req_mq_, MyProc);
 	resp_mq_ = shm_mq_create(base + RESPONSE_OFFSET, RESPONSE_RING);
 	shm_mq_set_receiver(resp_mq_, MyProc);
-	req_ = shm_mq_attach(req_mq_, seg_, nullptr);
-	resp_ = shm_mq_attach(resp_mq_, seg_, nullptr);
-	MemoryContextSwitchTo(old_context);
+	req_ = PostgresFunctionGuard(AttachQueue, req_mq_, seg_);
+	resp_ = PostgresFunctionGuard(AttachQueue, resp_mq_, seg_);
 
 	arena_seg_ = AttachArena(arena_handle_);
 	if (!arena_seg_) {
@@ -565,7 +579,7 @@ void
 RemoteResult::FreePage(uint32 page) {
 	std::string frame = EncodeChunkFreeFrame(page);
 	for (;;) {
-		shm_mq_result res = SendNowait(req_, frame);
+		shm_mq_result res = PostgresFunctionGuard(SendFrameNowait, req_, &frame);
 		if (res == SHM_MQ_SUCCESS || res == SHM_MQ_DETACHED) {
 			return; // a closed session has reclaimed its pages already
 		}
@@ -589,7 +603,7 @@ RemoteResult::ReceiveOne(bool &received) {
 	if (released_) {
 		pg::ThrowProtocolError("duckdb worker session was closed with its transaction");
 	}
-	shm_mq_result res = shm_mq_receive(resp_, &len, &data, true);
+	shm_mq_result res = PostgresFunctionGuard(shm_mq_receive, resp_, &len, &data, true);
 	if (res == SHM_MQ_WOULD_BLOCK) {
 		WaitForWorker();
 		return nullptr;

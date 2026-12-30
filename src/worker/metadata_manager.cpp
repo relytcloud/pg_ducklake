@@ -273,7 +273,7 @@ CreateSPIResultBody(const duckdb::string *query_ptr) {
 
 static duckdb::unique_ptr<duckdb::QueryResult>
 CreateSPIResult(const duckdb::string &query) {
-	elog(DEBUG1, "Creating SPI result for query: %s", query.c_str());
+	pd_log(DEBUG1, "Creating SPI result for query: %s", query.c_str());
 
 	try {
 		SpiConnectionScope spi;
@@ -335,7 +335,7 @@ ExecuteMetadataCommitBody(const duckdb::string *query_ptr) {
 
 duckdb::unique_ptr<duckdb::QueryResult>
 ExecuteMetadataCommitLocally(const duckdb::string &query) {
-	elog(DEBUG1, "ExecuteMetadataCommitLocally: %s", query.c_str());
+	pd_log(DEBUG1, "ExecuteMetadataCommitLocally: %s", query.c_str());
 
 	SpiConnectionScope spi;
 	// PRE_COMMIT of a pipelined implicit txn (extended protocol) has no active snapshot; SPI needs one pushed.
@@ -682,7 +682,7 @@ WriteQueryStream(RowsReply &reply, uint64_t id, duckdb::unique_ptr<QueryStream> 
 
 void
 OpenCursorLocally(RowsReply &reply, const duckdb::string &sql, bool table_read, uint64_t owner) {
-	elog(DEBUG1, "Opening worker cursor: %s", sql.c_str());
+	pd_log(DEBUG1, "Opening worker cursor: %s", sql.c_str());
 	reply.cursor = 0;
 	FetchCursor(reply, sql, table_read, owner);
 }
