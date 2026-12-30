@@ -16,7 +16,7 @@
 
 #include <string>
 
-#include <duckdb/common/string_util.hpp>
+#include <duckdb/common/sql_identifier.hpp>
 
 #include "pgducklake/pg/cpp_wrapper.hpp"
 
@@ -188,16 +188,18 @@ DECLARE_PG_FUNCTION(ducklake_set_sort) {
 	if (nelems == 0)
 		elog(ERROR, "sorted_by cannot be empty");
 
-	std::string spec;
+	/* Each element is a sort key in SQL syntax, e.g. "a DESC NULLS LAST". */
+	StringInfoData spec;
+	initStringInfo(&spec);
 	for (int i = 0; i < nelems; i++) {
 		if (nulls[i])
 			elog(ERROR, "sort key cannot be NULL");
 		if (i > 0)
-			spec += ", ";
-		spec += text_to_cstring(DatumGetTextPP(elems[i]));
+			appendStringInfoString(&spec, ", ");
+		appendStringInfoString(&spec, text_to_cstring(DatumGetTextPP(elems[i])));
 	}
 
-	std::string query = std::string("ALTER TABLE ") + pgducklake_relation_name(relid) + " SET SORTED BY (" + spec + ")";
+	char *query = psprintf("ALTER TABLE %s SET SORTED BY (%s)", pgducklake_relation_name(relid), spec.data);
 
 	pgducklake::sort_synced_from_pg = true;
 	try {
@@ -210,7 +212,7 @@ DECLARE_PG_FUNCTION(ducklake_set_sort) {
 
 	SPI_connect();
 	pgducklake::syncing_from_metadata = true;
-	pgducklake::CreateSortedIndexForTable(relid, spec.c_str());
+	pgducklake::CreateSortedIndexForTable(relid, spec.data);
 	pgducklake::syncing_from_metadata = false;
 	SPI_finish();
 
@@ -224,7 +226,7 @@ DECLARE_PG_FUNCTION(ducklake_reset_sort) {
 	Oid relid = PG_GETARG_OID(0);
 	pgducklake::EnsureDuckLakeTable(relid);
 
-	std::string query = std::string("ALTER TABLE ") + pgducklake_relation_name(relid) + " RESET SORTED BY";
+	char *query = psprintf("ALTER TABLE %s RESET SORTED BY", pgducklake_relation_name(relid));
 
 	pgducklake::sort_synced_from_pg = true;
 	try {
@@ -252,91 +254,83 @@ bool sort_synced_from_pg = false;
 
 namespace {
 
-std::string
-EscapeSQLString(const char *str) {
-	std::string result("'");
-	for (const char *p = str; *p; p++) {
-		if (*p == '\'')
-			result += "''";
-		else
-			result += *p;
-	}
-	result += '\'';
-	return result;
-}
-
-std::string
-NodeToSQL(Node *node) {
+/* Append a raw index expression as DuckDB SQL. */
+void
+AppendNodeSQL(StringInfo buf, Node *node) {
 	if (node == NULL)
-		return "";
+		return;
 
 	switch (nodeTag(node)) {
 	case T_ColumnRef: {
 		ColumnRef *cr = (ColumnRef *)node;
-		std::string result;
 		ListCell *lc;
 		bool first = true;
 		foreach (lc, cr->fields) {
 			if (!first)
-				result += ".";
+				appendStringInfoChar(buf, '.');
 			first = false;
 			Node *field = (Node *)lfirst(lc);
 			if (IsA(field, String))
-				result += strVal(field);
+				appendStringInfoString(buf, strVal(field));
 		}
-		return result;
+		return;
 	}
 	case T_FuncCall: {
 		FuncCall *fc = (FuncCall *)node;
-		std::string result;
 		ListCell *lc;
 		bool first = true;
 		foreach (lc, fc->funcname) {
 			if (!first)
-				result += ".";
+				appendStringInfoChar(buf, '.');
 			first = false;
-			result += strVal(lfirst(lc));
+			appendStringInfoString(buf, strVal(lfirst(lc)));
 		}
-		result += "(";
+		appendStringInfoChar(buf, '(');
 		first = true;
 		foreach (lc, fc->args) {
 			if (!first)
-				result += ", ";
+				appendStringInfoString(buf, ", ");
 			first = false;
-			result += NodeToSQL((Node *)lfirst(lc));
+			AppendNodeSQL(buf, (Node *)lfirst(lc));
 		}
-		result += ")";
-		return result;
+		appendStringInfoChar(buf, ')');
+		return;
 	}
 	case T_A_Const: {
 		A_Const *ac = (A_Const *)node;
 #if PG_VERSION_NUM >= 150000
 		if (ac->isnull)
-			return "NULL";
-		if (IsA(&ac->val, Integer))
-			return std::to_string(ac->val.ival.ival);
-		if (IsA(&ac->val, Float))
-			return ac->val.fval.fval;
-		if (IsA(&ac->val, String))
-			return EscapeSQLString(ac->val.sval.sval);
+			appendStringInfoString(buf, "NULL");
+		else if (IsA(&ac->val, Integer))
+			appendStringInfo(buf, "%d", ac->val.ival.ival);
+		else if (IsA(&ac->val, Float))
+			appendStringInfoString(buf, ac->val.fval.fval);
+		else if (IsA(&ac->val, String))
+			appendStringInfoString(buf, duckdb::SQLString::ToString(ac->val.sval.sval).c_str());
+		else
+			appendStringInfoString(buf, "NULL");
 #else
 		switch (ac->val.type) {
 		case T_Integer:
-			return std::to_string(intVal(&ac->val));
+			appendStringInfo(buf, "%d", intVal(&ac->val));
+			break;
 		case T_Float:
-			return strVal(&ac->val);
+			appendStringInfoString(buf, strVal(&ac->val));
+			break;
 		case T_String:
-			return EscapeSQLString(strVal(&ac->val));
+			appendStringInfoString(buf, duckdb::SQLString::ToString(strVal(&ac->val)).c_str());
+			break;
 		default:
+			appendStringInfoString(buf, "NULL");
 			break;
 		}
 #endif
-		return "NULL";
+		return;
 	}
 	case T_TypeCast: {
 		TypeCast *tc = (TypeCast *)node;
-		std::string result = NodeToSQL(tc->arg);
-		result += "::";
+		AppendNodeSQL(buf, tc->arg);
+		appendStringInfoString(buf, "::");
 		ListCell *lc;
 		bool first = true;
 		foreach (lc, tc->typeName->names) {
@@ -345,17 +339,34 @@ NodeToSQL(Node *node) {
 				if (strcmp(strVal(n), "pg_catalog") == 0)
 					continue;
 				if (!first)
-					result += ".";
+					appendStringInfoChar(buf, '.');
 				first = false;
-				result += strVal(n);
+				appendStringInfoString(buf, strVal(n));
 			}
 		}
-		return result;
+		return;
 	}
 	default:
 		ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED), errmsg("unsupported expression type in index key")));
-		return "";
 	}
+}
+
+struct WorkerError {
+	const char *message; /* palloc'd, or nullptr when the statement succeeded */
+	pg::ErrorFields fields;
+};
+
+/* Run a DuckDB statement; the caller reports a failure once it is outside the catch block. */
+WorkerError
+TryQueryInWorker(const char *query) {
+	WorkerError error = {nullptr, {0, nullptr, nullptr}};
+	try {
+		QueryInWorker(query);
+	} catch (const std::exception &e) {
+		error.message = pstrdup(DuckDBErrorMessage(e).c_str());
+		error.fields = pg::GetErrorFields(e);
+	}
+	return error;
 }
 
 } // anonymous namespace
@@ -387,7 +398,10 @@ GetCreateSortedIndexDef(IndexStmt *stmt) {
 		ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
 		                errmsg("table \"%s\" is not a DuckLake table", get_rel_name(relid))));
 
-	std::string sort_spec;
+	StringInfoData query;
+	initStringInfo(&query);
+	appendStringInfo(&query, "ALTER TABLE %s SET SORTED BY (", pgducklake_relation_name(relid));
+
 	ListCell *lc;
 	bool first = true;
 	foreach (lc, stmt->indexParams) {
@@ -403,29 +417,30 @@ GetCreateSortedIndexDef(IndexStmt *stmt) {
 		}
 
 		if (!first)
-			sort_spec += ", ";
+			appendStringInfoString(&query, ", ");
 		first = false;
 
 		if (elem->name)
-			sort_spec += elem->name;
+			appendStringInfoString(&query, elem->name);
 		else if (elem->expr)
-			sort_spec += NodeToSQL(elem->expr);
+			AppendNodeSQL(&query, elem->expr);
 		else
 			ereport(ERROR,
 			        (errcode(ERRCODE_INVALID_OBJECT_DEFINITION), errmsg("index key must be a column or expression")));
 
 		if (elem->ordering == SORTBY_DESC)
-			sort_spec += " DESC";
+			appendStringInfoString(&query, " DESC");
 		else
-			sort_spec += " ASC";
+			appendStringInfoString(&query, " ASC");
 
 		if (elem->nulls_ordering == SORTBY_NULLS_FIRST)
-			sort_spec += " NULLS FIRST";
+			appendStringInfoString(&query, " NULLS FIRST");
 		else if (elem->nulls_ordering == SORTBY_NULLS_LAST)
-			sort_spec += " NULLS LAST";
+			appendStringInfoString(&query, " NULLS LAST");
 	}
+	appendStringInfoChar(&query, ')');
 
-	return std::string("ALTER TABLE ") + pgducklake_relation_name(relid) + " SET SORTED BY (" + sort_spec + ")";
+	return query.data;
 }
 
 void
@@ -436,25 +451,22 @@ ApplyCreateSortedIndex(const std::string &query) {
 	elog(DEBUG1, "ducklake_sorted: %s", query.c_str());
 
 	PushActiveSnapshot(GetTransactionSnapshot());
-	try {
-		QueryInWorker(query);
-	} catch (const std::exception &e) {
-		PopActiveSnapshot();
-		ereport(ERROR, (DuckDBErrorFields(e), errmsg("failed to set sort order: %s", DuckDBErrorMessage(e).c_str())));
-	}
+	WorkerError error = TryQueryInWorker(query.c_str());
 	PopActiveSnapshot();
+	if (error.message)
+		ereport(ERROR, (pg::AddErrorFields(error.fields), errmsg("failed to set sort order: %s", error.message)));
 }
 
-std::vector<SortedIndexDrop>
-FindSortedIndexDrops(DropStmt *drop) {
-	std::vector<SortedIndexDrop> result;
+namespace {
 
+void
+CollectSortedIndexDrops(DropStmt *drop, List **index_oids, List **table_oids) {
 	if (drop->removeType != OBJECT_INDEX)
-		return result;
+		return;
 
 	Oid am_oid = get_am_oid(PGDUCKLAKE_SORTED_AM, true);
 	if (!OidIsValid(am_oid))
-		return result;
+		return;
 
 	ListCell *lc;
 	foreach (lc, drop->objects) {
@@ -475,68 +487,70 @@ FindSortedIndexDrops(DropStmt *drop) {
 		if (relam != am_oid)
 			continue;
 
-		Oid table_oid = IndexGetRelation(index_oid, false);
-		result.push_back({index_oid, table_oid});
+		*index_oids = lappend_oid(*index_oids, index_oid);
+		*table_oids = lappend_oid(*table_oids, IndexGetRelation(index_oid, false));
 	}
+}
 
+} // anonymous namespace
+
+std::vector<SortedIndexDrop>
+FindSortedIndexDrops(DropStmt *drop) {
+	List *index_oids = NIL;
+	List *table_oids = NIL;
+	CollectSortedIndexDrops(drop, &index_oids, &table_oids);
+
+	/* The vector is built last: no PostgreSQL call may raise an error over it. */
+	std::vector<SortedIndexDrop> result;
+	ListCell *index_cell;
+	ListCell *table_cell;
+	forboth(index_cell, index_oids, table_cell, table_oids) {
+		result.push_back({lfirst_oid(index_cell), lfirst_oid(table_cell)});
+	}
 	return result;
-}
-
-/* Caller must have an active SPI connection and syncing_from_metadata = true. */
-void
-SyncSortedIndexes(const std::vector<SortedIndexCreate> &creates, const std::vector<Oid> &resets) {
-	Oid sorted_am_oid = get_am_oid(PGDUCKLAKE_SORTED_AM, true);
-	if (!OidIsValid(sorted_am_oid))
-		return;
-
-	auto drop_indexes = [sorted_am_oid](Oid relid) {
-		char *sql = psprintf(R"(
-		SELECT c.oid FROM pg_catalog.pg_index i
-		JOIN pg_catalog.pg_class c ON i.indexrelid = c.oid
-		WHERE i.indrelid = %u AND c.relam = %u
-		)",
-		                     relid, sorted_am_oid);
-		int ret = SPI_exec(sql, 0);
-		std::vector<Oid> idx_oids;
-		if (ret == SPI_OK_SELECT) {
-			for (uint64_t j = 0; j < SPI_processed; ++j) {
-				bool isnull;
-				Oid idx_oid = DatumGetObjectId(SPI_getbinval(SPI_tuptable->vals[j], SPI_tuptable->tupdesc, 1, &isnull));
-				if (!isnull)
-					idx_oids.push_back(idx_oid);
-			}
-		}
-		for (Oid idx_oid : idx_oids) {
-			char *drop_sql = psprintf("DROP INDEX %s", quote_identifier(get_rel_name(idx_oid)));
-			SPI_exec(drop_sql, 0);
-		}
-	};
-
-	for (auto &action : creates) {
-		drop_indexes(action.relid);
-
-		char *schema_name = get_namespace_name(get_rel_namespace(action.relid));
-		char *table_name = get_rel_name(action.relid);
-		char *sql = psprintf("CREATE INDEX ON %s.%s USING ducklake_sorted (%s)", quote_identifier(schema_name),
-		                     quote_identifier(table_name), action.sort_spec.c_str());
-		elog(DEBUG1, "Sorted index sync: %s", sql);
-		int ret = SPI_exec(sql, 0);
-		if (ret != SPI_OK_UTILITY)
-			elog(ERROR, "SPI_exec CREATE INDEX failed: %s", SPI_result_code_string(ret));
-	}
-
-	for (Oid relid : resets)
-		drop_indexes(relid);
-}
-
-void
-CreateSortedIndexForTable(Oid relid, const char *sort_spec) {
-	SyncSortedIndexes({{relid, sort_spec}}, {});
 }
 
 void
 DropSortedIndexForTable(Oid relid) {
-	SyncSortedIndexes({}, {relid});
+	Oid sorted_am_oid = get_am_oid(PGDUCKLAKE_SORTED_AM, true);
+	if (!OidIsValid(sorted_am_oid))
+		return;
+
+	char *sql = psprintf(R"(
+		SELECT c.oid FROM pg_catalog.pg_index i
+		JOIN pg_catalog.pg_class c ON i.indexrelid = c.oid
+		WHERE i.indrelid = %u AND c.relam = %u
+		)",
+	                     relid, sorted_am_oid);
+	if (SPI_exec(sql, 0) != SPI_OK_SELECT)
+		return;
+
+	/* DROP INDEX replaces SPI_tuptable; these rows stay valid until SPI_finish. */
+	SPITupleTable *rows = SPI_tuptable;
+	uint64 nrows = SPI_processed;
+	for (uint64 i = 0; i < nrows; ++i) {
+		bool isnull;
+		Oid idx_oid = DatumGetObjectId(SPI_getbinval(rows->vals[i], rows->tupdesc, 1, &isnull));
+		if (isnull)
+			continue;
+		SPI_exec(psprintf("DROP INDEX %s", quote_identifier(get_rel_name(idx_oid))), 0);
+	}
+}
+
+void
+CreateSortedIndexForTable(Oid relid, const char *sort_spec) {
+	if (!OidIsValid(get_am_oid(PGDUCKLAKE_SORTED_AM, true)))
+		return;
+
+	DropSortedIndexForTable(relid);
+
+	char *sql = psprintf("CREATE INDEX ON %s USING ducklake_sorted (%s)",
+	                     quote_qualified_identifier(get_namespace_name(get_rel_namespace(relid)), get_rel_name(relid)),
+	                     sort_spec);
+	elog(DEBUG1, "Sorted index sync: %s", sql);
+	int ret = SPI_exec(sql, 0);
+	if (ret != SPI_OK_UTILITY)
+		elog(ERROR, "SPI_exec CREATE INDEX failed: %s", SPI_result_code_string(ret));
 }
 
 /* Called from the utility hook after PostgreSQL has executed the DROP INDEX. */
@@ -548,19 +562,33 @@ HandleDropSortedIndex(const std::vector<SortedIndexDrop> &drops) {
 	PushActiveSnapshot(GetTransactionSnapshot());
 
 	for (auto &drop : drops) {
-		std::string query = std::string("ALTER TABLE ") + pgducklake_relation_name(drop.table_oid) + " RESET SORTED BY";
-		elog(DEBUG1, "ducklake_sorted drop: %s", query.c_str());
+		char *query = psprintf("ALTER TABLE %s RESET SORTED BY", pgducklake_relation_name(drop.table_oid));
+		elog(DEBUG1, "ducklake_sorted drop: %s", query);
 
-		try {
-			QueryInWorker(query);
-		} catch (const std::exception &e) {
+		WorkerError error = TryQueryInWorker(query);
+		if (error.message) {
 			PopActiveSnapshot();
-			ereport(ERROR,
-			        (DuckDBErrorFields(e), errmsg("failed to reset sort order: %s", DuckDBErrorMessage(e).c_str())));
+			ereport(ERROR, (pg::AddErrorFields(error.fields), errmsg("failed to reset sort order: %s", error.message)));
 		}
 	}
 	PopActiveSnapshot();
 }
+
+namespace {
+
+/* Index the table on the sort keys collected in idx_cols, then empty idx_cols. */
+void
+CreateSyncedSortedIndex(const char *schema_name, const char *table_name, StringInfo idx_cols) {
+	if (idx_cols->len == 0)
+		return;
+	Oid nsp_oid = get_namespace_oid(schema_name, true);
+	Oid relid = OidIsValid(nsp_oid) ? get_relname_relid(table_name, nsp_oid) : InvalidOid;
+	if (OidIsValid(relid))
+		CreateSortedIndexForTable(relid, idx_cols->data);
+	resetStringInfo(idx_cols);
+}
+
+} // anonymous namespace
 
 /* Caller must have an active SPI connection with syncing_from_metadata = true. */
 void
@@ -570,7 +598,7 @@ SyncSortKeys(const char *sid) {
 		return;
 
 	/* New sort keys set */
-	std::string query = duckdb::StringUtil::Format(R"(
+	char *query = psprintf(R"(
 		SELECT s.schema_name, t.table_name,
 		       se.expression, se.sort_direction, se.null_order
 		FROM ducklake.ducklake_sort_info si
@@ -582,75 +610,18 @@ SyncSortKeys(const char *sid) {
 		  AND s.end_snapshot IS NULL
 		ORDER BY t.table_id, se.sort_key_index
 		)",
-	                                               sid);
+	                       sid);
 
-	int ret = SPI_exec(query.c_str(), 0);
+	int ret = SPI_exec(query, 0);
 	if (ret != SPI_OK_SELECT)
 		elog(ERROR, "SPI_exec failed: %s", SPI_result_code_string(ret));
 
-	std::vector<SortedIndexCreate> sort_creates;
-
-	if (SPI_processed > 0) {
-		struct SortKeyInfo {
-			std::string schema_name, table_name, expression, direction, null_order;
-		};
-		std::vector<SortKeyInfo> sort_keys;
-		for (uint64_t i = 0; i < SPI_processed; ++i) {
-			HeapTuple tup = SPI_tuptable->vals[i];
-			TupleDesc td = SPI_tuptable->tupdesc;
-			SortKeyInfo sk;
-			char *v;
-			v = SPI_getvalue(tup, td, 1);
-			sk.schema_name = v ? v : "";
-			v = SPI_getvalue(tup, td, 2);
-			sk.table_name = v ? v : "";
-			v = SPI_getvalue(tup, td, 3);
-			sk.expression = v ? v : "";
-			v = SPI_getvalue(tup, td, 4);
-			sk.direction = v ? v : "ASC";
-			v = SPI_getvalue(tup, td, 5);
-			sk.null_order = v ? v : "";
-			sort_keys.push_back(std::move(sk));
-		}
-
-		std::string prev_schema, prev_table, idx_cols;
-		auto flush = [&]() {
-			if (idx_cols.empty())
-				return;
-			Oid nsp_oid = get_namespace_oid(prev_schema.c_str(), true);
-			if (!OidIsValid(nsp_oid))
-				return;
-			Oid relid = get_relname_relid(prev_table.c_str(), nsp_oid);
-			if (!OidIsValid(relid))
-				return;
-			sort_creates.push_back({relid, std::move(idx_cols)});
-			idx_cols.clear();
-		};
-
-		for (auto &sk : sort_keys) {
-			if (sk.schema_name != prev_schema || sk.table_name != prev_table) {
-				flush();
-				prev_schema = sk.schema_name;
-				prev_table = sk.table_name;
-			}
-
-			if (!idx_cols.empty())
-				idx_cols += ", ";
-			idx_cols += sk.expression;
-			idx_cols += " ";
-			idx_cols += sk.direction;
-			if (!sk.null_order.empty()) {
-				if (sk.null_order == "NULLS_FIRST")
-					idx_cols += " NULLS FIRST";
-				else if (sk.null_order == "NULLS_LAST")
-					idx_cols += " NULLS LAST";
-			}
-		}
-		flush();
-	}
+	/* Later statements replace SPI_tuptable; these rows stay valid until SPI_finish. */
+	SPITupleTable *sort_keys = SPI_tuptable;
+	uint64 nsort_keys = SPI_processed;
 
 	/* Sort keys reset */
-	query = duckdb::StringUtil::Format(R"(
+	query = psprintf(R"(
 		SELECT DISTINCT s.schema_name, t.table_name
 		FROM ducklake.ducklake_sort_info si
 		JOIN ducklake.ducklake_table t ON si.table_id = t.table_id
@@ -664,31 +635,61 @@ SyncSortKeys(const char *sid) {
 		      AND si2.begin_snapshot = %s
 		  )
 		)",
-	                                   sid, sid);
+	                 sid, sid);
 
-	ret = SPI_exec(query.c_str(), 0);
+	ret = SPI_exec(query, 0);
 	if (ret != SPI_OK_SELECT)
 		elog(ERROR, "SPI_exec failed: %s", SPI_result_code_string(ret));
 
-	std::vector<Oid> sort_resets;
-	if (SPI_processed > 0) {
-		for (uint64_t i = 0; i < SPI_processed; ++i) {
-			HeapTuple tup = SPI_tuptable->vals[i];
-			TupleDesc td = SPI_tuptable->tupdesc;
-			char *schema = SPI_getvalue(tup, td, 1);
-			char *table = SPI_getvalue(tup, td, 2);
-			if (!schema || !table)
-				continue;
-			Oid nsp_oid = get_namespace_oid(schema, true);
-			if (!OidIsValid(nsp_oid))
-				continue;
-			Oid relid = get_relname_relid(table, nsp_oid);
-			if (OidIsValid(relid))
-				sort_resets.push_back(relid);
-		}
-	}
+	SPITupleTable *resets = SPI_tuptable;
+	uint64 nresets = SPI_processed;
 
-	SyncSortedIndexes(sort_creates, sort_resets);
+	const char *prev_schema = "";
+	const char *prev_table = "";
+	StringInfoData idx_cols;
+	initStringInfo(&idx_cols);
+	for (uint64 i = 0; i < nsort_keys; ++i) {
+		HeapTuple tup = sort_keys->vals[i];
+		TupleDesc td = sort_keys->tupdesc;
+		char *v;
+		v = SPI_getvalue(tup, td, 1);
+		const char *schema_name = v ? v : "";
+		v = SPI_getvalue(tup, td, 2);
+		const char *table_name = v ? v : "";
+		v = SPI_getvalue(tup, td, 3);
+		const char *expression = v ? v : "";
+		v = SPI_getvalue(tup, td, 4);
+		const char *direction = v ? v : "ASC";
+		const char *null_order = SPI_getvalue(tup, td, 5);
+
+		if (strcmp(schema_name, prev_schema) != 0 || strcmp(table_name, prev_table) != 0) {
+			CreateSyncedSortedIndex(prev_schema, prev_table, &idx_cols);
+			prev_schema = schema_name;
+			prev_table = table_name;
+		}
+
+		if (idx_cols.len > 0)
+			appendStringInfoString(&idx_cols, ", ");
+		appendStringInfo(&idx_cols, "%s %s", expression, direction);
+		if (null_order && strcmp(null_order, "NULLS_FIRST") == 0)
+			appendStringInfoString(&idx_cols, " NULLS FIRST");
+		else if (null_order && strcmp(null_order, "NULLS_LAST") == 0)
+			appendStringInfoString(&idx_cols, " NULLS LAST");
+	}
+	CreateSyncedSortedIndex(prev_schema, prev_table, &idx_cols);
+
+	for (uint64 i = 0; i < nresets; ++i) {
+		char *schema = SPI_getvalue(resets->vals[i], resets->tupdesc, 1);
+		char *table = SPI_getvalue(resets->vals[i], resets->tupdesc, 2);
+		if (!schema || !table)
+			continue;
+		Oid nsp_oid = get_namespace_oid(schema, true);
+		if (!OidIsValid(nsp_oid))
+			continue;
+		Oid relid = get_relname_relid(table, nsp_oid);
+		if (OidIsValid(relid))
+			DropSortedIndexForTable(relid);
+	}
 }
 
 } // namespace pgducklake
