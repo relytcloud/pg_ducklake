@@ -107,11 +107,6 @@ jobs:
         run: make -j$(nproc)
       - name: Install pg_ducklake
         run: make install
-      # Calls of the hook registries must not resolve through the PLT, where
-      # another loaded extension with same-named symbols (e.g. pg_duckdb) could interpose.
-      - name: Check pg_ducklake symbols bind locally
-        run: "! readelf -rW pg_ducklake.so | grep -E 'JUMP_SLOT.*Register_'"
-
       - name: pg_ducklake installcheck
         id: pgducklake_installcheck
         timeout-minutes: 30

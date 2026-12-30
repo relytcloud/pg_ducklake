@@ -1232,14 +1232,9 @@ SyncDroppedTables(const char *sid) {
 	}
 }
 
-static const char *
-DucklakeTableAmHook(const TableAmRoutine *am) {
+const char *
+TableAmGetName(const TableAmRoutine *am) {
 	return am == &ducklake_methods ? PGDUCKLAKE_TABLE_AM : nullptr;
-}
-
-void
-InitTableAmHook() {
-	pgducklake::table_am_get_name_hook = DucklakeTableAmHook;
 }
 
 } // namespace pgducklake

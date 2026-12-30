@@ -95,7 +95,4 @@ namespace pgducklake {
  * writes (SUBXACT_EVENT_START_SUB guard; e.g. DuckLake FlushChanges retry loop). */
 void SetAllowSubtransaction(bool allow);
 
-/* DuckDB catalog that deparsed queries name for DuckLake tables; nullptr restores the default. */
-void SetDeparseCatalog(const char *catalog);
-
 } // namespace pgducklake

@@ -40,24 +40,6 @@ extern "C" {
 
 namespace pgducklake {
 
-// Type-extension hooks: each conversion handles built-in PG types first, then tries these in registration order.
-static std::vector<ConvertPostgresToBaseDuckColumnType_hook_t> g_pg_to_base_duck_hooks;
-static std::vector<GetPostgresDuckDBType_hook_t> g_duck_to_pg_hooks;
-static std::vector<ConvertDuckToPostgresValue_hook_t> g_duck_value_to_pg_hooks;
-
-void
-Register_ConvertPostgresToBaseDuckColumnType(ConvertPostgresToBaseDuckColumnType_hook_t fn) {
-	g_pg_to_base_duck_hooks.push_back(fn);
-}
-void
-Register_GetPostgresDuckDBType(GetPostgresDuckDBType_hook_t fn) {
-	g_duck_to_pg_hooks.push_back(fn);
-}
-void
-Register_ConvertDuckToPostgresValue(ConvertDuckToPostgresValue_hook_t fn) {
-	g_duck_value_to_pg_hooks.push_back(fn);
-}
-
 NumericVar FromNumeric(Numeric num);
 
 struct NumericAsDouble : public duckdb::LogicalTypeInfo {
@@ -1042,11 +1024,8 @@ ConvertDuckToPostgresValue(TupleTableSlot *slot, duckdb::Value &value, idx_t col
 		break;
 	}
 	default: {
-		// Non-built-in PG type: try registered hooks in registration order.
-		for (auto fn : g_duck_value_to_pg_hooks) {
-			if (fn(oid, value, slot, col)) {
-				return true;
-			}
+		if (ConvertDuckToDucklakeValue(oid, value, slot, col)) {
+			return true;
 		}
 		elog(WARNING, "(PGDuckDB/ConvertDuckToPostgresValue) Unsupported type: %d", oid);
 		return false;
@@ -1152,15 +1131,13 @@ ConvertPostgresToBaseDuckColumnType(Form_pg_attribute &attribute) {
 	case BYTEAOID:
 	case BYTEAARRAYOID:
 		return duckdb::LogicalTypeId::BLOB;
-	default:
-		// Non-built-in PG type: try registered hooks in registration order.
-		for (auto fn : g_pg_to_base_duck_hooks) {
-			duckdb::LogicalType out;
-			if (fn(typoid, out)) {
-				return out;
-			}
+	default: {
+		duckdb::LogicalType out;
+		if (DucklakeTypeToDuckType(typoid, out)) {
+			return out;
 		}
 		return CreateUnsupportedPostgresType("Oid=" + std::to_string(attribute->atttypid));
+	}
 	}
 }
 
@@ -1343,12 +1320,9 @@ GetPostgresDuckDBType(const duckdb::LogicalType &type, bool throw_error) {
 	case duckdb::LogicalTypeId::SQLNULL:
 		return INT4OID;
 	default: {
-		// Non-built-in DuckDB type: try registered hooks in registration order.
-		for (auto fn : g_duck_to_pg_hooks) {
-			Oid out;
-			if (fn(type, out)) {
-				return out;
-			}
+		Oid out;
+		if (DuckTypeToDucklakeType(type, out)) {
+			return out;
 		}
 		if (throw_error) {
 			throw duckdb::NotImplementedException("Could not convert DuckDB type: " + type.ToString() +

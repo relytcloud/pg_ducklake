@@ -68,7 +68,7 @@ FindInsertSelectRTI(const Query *query) {
 	return 0;
 }
 
-/* A regular or partitioned table whose table AM table_am_get_name_hook does not claim. */
+/* A regular or partitioned table whose table AM is not ducklake. */
 bool
 IsPostgresTable(Oid relid) {
 	char relkind = get_rel_relkind(relid);
@@ -573,13 +573,6 @@ PlanNode(Query *parse, int cursor_options, bool throw_error) {
 	result->stmt_len = parse->stmt_len;
 
 	return result;
-}
-
-table_am_get_name_hook_t table_am_get_name_hook = nullptr;
-
-const char *
-TableAmGetName(const TableAmRoutine *am) {
-	return table_am_get_name_hook ? table_am_get_name_hook(am) : nullptr;
 }
 
 const char *

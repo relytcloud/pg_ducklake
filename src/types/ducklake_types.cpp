@@ -112,15 +112,13 @@ VariantOid() {
 	return LookupDucklakeType("variant", &cached);
 }
 
-// Type hooks: each returns false to decline so the conversion falls through to the next hook.
-
 // ducklake.variant is a varlena text on the PG side. Mapping it to DuckDB's
 // VARIANT logical type makes DuckLake store it as variant in its catalog;
 // IMPORT FOREIGN SCHEMA queries duckdb_columns() data_type to recover the
 // "variant" string (DuckDB's prepared-statement layer returns VARCHAR
 // regardless).
-static bool
-ConvertPostgresToBaseDuckColumnTypeHook(Oid pg_oid, duckdb::LogicalType &out) {
+bool
+DucklakeTypeToDuckType(Oid pg_oid, duckdb::LogicalType &out) {
 	if (OidIsValid(pg_oid) && pg_oid == VariantOid()) {
 		out = duckdb::LogicalType::VARIANT();
 		return true;
@@ -128,8 +126,8 @@ ConvertPostgresToBaseDuckColumnTypeHook(Oid pg_oid, duckdb::LogicalType &out) {
 	return false;
 }
 
-static bool
-GetPostgresDuckDBTypeHook(const duckdb::LogicalType &type, Oid &out) {
+bool
+DuckTypeToDucklakeType(const duckdb::LogicalType &type, Oid &out) {
 	switch (type.id()) {
 	case duckdb::LogicalTypeId::STRUCT:
 	case duckdb::LogicalTypeId::UNION:
@@ -154,8 +152,8 @@ GetPostgresDuckDBTypeHook(const duckdb::LogicalType &type, Oid &out) {
 	}
 }
 
-static bool
-ConvertDuckToPostgresValueHook(Oid pg_oid, duckdb::Value &value, TupleTableSlot *slot, uint64_t col) {
+bool
+ConvertDuckToDucklakeValue(Oid pg_oid, duckdb::Value &value, TupleTableSlot *slot, uint64_t col) {
 	if (OidIsValid(pg_oid) && (pg_oid == DuckdbStructOid() || pg_oid == VariantOid())) {
 		slot->tts_values[col] = pgducklake::ConvertToStringDatum(value);
 		return true;
@@ -163,34 +161,37 @@ ConvertDuckToPostgresValueHook(Oid pg_oid, duckdb::Value &value, TupleTableSlot 
 	return false;
 }
 
-// planner/ruleutils.h deparse hooks: each declines for non-pg_ducklake nodes so the deparser falls through.
+} // namespace pgducklake
 
-static bool
-IsFakeTypeHook(Oid type_oid) {
+// The DuckLake parts of the deparser surface in planner/ruleutils.h.
+
+bool
+pgducklake_is_fake_type(Oid type_oid) {
 	return OidIsValid(type_oid) &&
-	       (type_oid == DuckdbRowOid() || type_oid == UnresolvedTypeOid() || type_oid == DuckdbStructOid() ||
-	        type_oid == VariantOid() || type_oid == PgDuckdbRowOid() || type_oid == PgDuckdbUnresolvedTypeOid());
+	       (type_oid == pgducklake::DuckdbRowOid() || type_oid == pgducklake::UnresolvedTypeOid() ||
+	        type_oid == pgducklake::DuckdbStructOid() || type_oid == pgducklake::VariantOid() ||
+	        type_oid == pgducklake::PgDuckdbRowOid() || type_oid == pgducklake::PgDuckdbUnresolvedTypeOid());
 }
 
 // Returning -1 suppresses the "::ducklake.variant" cast get_const_expr would
 // otherwise emit on variant literals, which DuckDB can't resolve.
-static int
-ShowTypeHook(Const *constval, int original_showtype) {
-	if (constval && IsFakeTypeHook(constval->consttype))
+int
+pgducklake_show_type(Const *constval, int original_showtype) {
+	if (constval && pgducklake_is_fake_type(constval->consttype))
 		return -1;
 	return original_showtype;
 }
 
-static bool
-VarIsRowHook(Var *var) {
-	return var && IsRowType(var->vartype);
+bool
+pgducklake_var_is_duckdb_row(Var *var) {
+	return var && pgducklake::IsRowType(var->vartype);
 }
 
-static bool
-FuncReturnsRowHook(RangeTblFunction *rtfunc) {
+bool
+pgducklake_func_returns_duckdb_row(RangeTblFunction *rtfunc) {
 	if (rtfunc && rtfunc->funcexpr && IsA(rtfunc->funcexpr, FuncExpr)) {
 		FuncExpr *fexpr = castNode(FuncExpr, rtfunc->funcexpr);
-		if (IsRowType(fexpr->funcresulttype))
+		if (pgducklake::IsRowType(fexpr->funcresulttype))
 			return true;
 	}
 	return false;
@@ -198,14 +199,14 @@ FuncReturnsRowHook(RangeTblFunction *rtfunc) {
 
 // Deparse `r['col']` on a duckdb_row Var as `r.col` for DuckDB, where r is a
 // FROM-clause function alias expanding to real columns. Strips the first index
-// (trailing nested subscripts still print as `[...]`); returns sbsref unchanged to decline.
-static SubscriptingRef *
-StripFirstSubscriptHook(SubscriptingRef *sbsref, StringInfo buf) {
+// (trailing nested subscripts still print as `[...]`); returns sbsref unchanged otherwise.
+SubscriptingRef *
+pgducklake_strip_first_subscript(SubscriptingRef *sbsref, StringInfo buf) {
 	if (!sbsref || !IsA(sbsref->refexpr, Var)) {
 		return sbsref;
 	}
 	Var *var = (Var *)sbsref->refexpr;
-	if (!IsRowType(var->vartype)) {
+	if (!pgducklake::IsRowType(var->vartype)) {
 		return sbsref;
 	}
 	if (sbsref->refupperindexpr == NIL) {
@@ -225,6 +226,8 @@ StripFirstSubscriptHook(SubscriptingRef *sbsref, StringInfo buf) {
 	}
 	return shorter;
 }
+
+namespace pgducklake {
 
 // Map ducklake.variant to "VARIANT" in the CREATE TABLE deparser so DuckDB stores
 // LogicalTypeId::VARIANT instead of falling back to VARCHAR.
@@ -324,25 +327,6 @@ Ruleutils::get_calldef(CallStmt *call) {
 
 	return "CALL " PGDUCKLAKE_DUCKDB_CATALOG "." + duckdb::KeywordHelper::WriteOptionallyQuoted(proc_name) + "(" +
 	       args_joined + named_params + ")";
-}
-
-void
-InitTypeHooks() {
-	pgducklake::Register_ConvertPostgresToBaseDuckColumnType(ConvertPostgresToBaseDuckColumnTypeHook);
-	pgducklake::Register_GetPostgresDuckDBType(GetPostgresDuckDBTypeHook);
-	pgducklake::Register_ConvertDuckToPostgresValue(ConvertDuckToPostgresValueHook);
-
-	Register_pgducklake_is_fake_type(IsFakeTypeHook);
-	Register_pgducklake_show_type(ShowTypeHook);
-	Register_pgducklake_var_is_duckdb_row(VarIsRowHook);
-	Register_pgducklake_func_returns_duckdb_row(FuncReturnsRowHook);
-	Register_pgducklake_strip_first_subscript(StripFirstSubscriptHook);
-
-	// Subscripting any ducklake container (row['col'], struct['f']) resolves to
-	// ducklake.unresolved_type, which carries the casts so r['col']::int parses.
-	pgducklake::pg::subscript_refrestype_hook = [](Oid) {
-		return UnresolvedTypeOid();
-	};
 }
 
 } // namespace pgducklake

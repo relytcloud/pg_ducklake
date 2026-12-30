@@ -13,10 +13,6 @@ namespace pgducklake {
 
 // DuckDB DDL deparser: turns a Postgres relation or an ALTER / RENAME / CALL /
 // CREATE INDEX parsetree into the equivalent DuckDB statement.
-//
-// Unlike the deparser hooks in ruleutils.h (called deep in vendored ruleutils
-// recursion, hence global registration points), these deparsers are called
-// directly: pgducklake::Ruleutils().get_tabledef(relid).
 class Ruleutils {
 public:
 	// CREATE TABLE emits schema, defaults, NOT NULL / CHECK; no UNIQUE/PK.

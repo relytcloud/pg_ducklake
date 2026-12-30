@@ -72,4 +72,7 @@ void DrainVolatileBuffer(Oid relid);
 
 void InitVolatileBuffer();
 
+// FROM-item text that reads a table with a volatile buffer (palloc'd), or nullptr for any other relation.
+char *VolatileQueryRelation(Oid relid);
+
 } // namespace pgducklake

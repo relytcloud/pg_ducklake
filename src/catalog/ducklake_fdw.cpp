@@ -178,7 +178,9 @@ BuildAttachQuery(ForeignServer *server, const char *db_alias, bool if_not_exists
 	                                  exists_clause, dbname, user, db_alias, schema);
 }
 
-static char *
+namespace pgducklake {
+
+char *
 GetDucklakeForeignTableName(Oid relid) {
 	if (get_rel_relkind(relid) != RELKIND_FOREIGN_TABLE)
 		return nullptr;
@@ -201,6 +203,8 @@ GetDucklakeForeignTableName(Oid relid) {
 	return psprintf("%s.%s.%s", quote_identifier(db_alias.c_str()), quote_identifier(schema_name),
 	                quote_identifier(table_name));
 }
+
+} // namespace pgducklake
 
 /* In the shared worker the attach is visible to every backend of the database. */
 static void
@@ -622,10 +626,6 @@ namespace pgducklake {
 
 void
 InitFDW() {
-	// The deparser uses this hook for the DuckDB-qualified name of
-	// ducklake_fdw foreign tables (servers are ATTACHed as fdw_db_* aliases).
-	Register_pgducklake_relation_name(GetDucklakeForeignTableName);
-
 	prev_fdw_process_utility_hook = ProcessUtility_hook ? ProcessUtility_hook : standard_ProcessUtility;
 	ProcessUtility_hook = DucklakeFdwUtilityHook;
 }

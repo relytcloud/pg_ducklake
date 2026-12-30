@@ -6,4 +6,6 @@ namespace pgducklake {
 void RegisterForeignTablesInQuery(Query *query);
 bool QueryReferencesDucklakeForeignTable(Query *query);
 bool IsDucklakeForeignTable(Oid relid);
+// DuckDB-qualified name of a ducklake_fdw foreign table (palloc'd), or nullptr for any other relation.
+char *GetDucklakeForeignTableName(Oid relid);
 } // namespace pgducklake

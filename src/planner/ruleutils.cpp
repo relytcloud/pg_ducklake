@@ -3,11 +3,15 @@
 
 #include <vector>
 
+#include "pgducklake/catalog/ducklake_fdw.hpp"
+#include "pgducklake/catalog/functions.hpp"
+#include "pgducklake/constants.hpp"
 #include "pgducklake/pg/relations.hpp"
 #include "pgducklake/pg/wrappers.hpp"
 #include "pgducklake/planner/ddl_ruleutils.hpp"
 #include "pgducklake/planner/planner.hpp"
 #include "pgducklake/types/conversion.hpp"
+#include "pgducklake/write/volatile_buffer.hpp"
 
 extern "C" {
 #include "postgres.h"
@@ -41,106 +45,33 @@ extern "C" {
 #include "pgducklake/vendor/pg_list.hpp"
 }
 
+extern "C" {} // extern "C"
+
+namespace pgducklake {
+
+static const char *deparse_catalog = PGDUCKLAKE_DUCKDB_CATALOG;
+
+void
+SetDeparseCatalog(const char *catalog) {
+	deparse_catalog = catalog ? catalog : PGDUCKLAKE_DUCKDB_CATALOG;
+}
+
+} // namespace pgducklake
+
 extern "C" {
 
-/* Deparser hooks, registered in _PG_init and tried in registration order. */
-static std::vector<pgducklake_function_name_hook_t> g_function_name_hooks;
-static std::vector<pgducklake_relation_name_hook_t> g_relation_name_hooks;
-static std::vector<pgducklake_query_relation_hook_t> g_query_relation_hooks;
-static std::vector<pgducklake_is_fake_type_hook_t> g_is_fake_type_hooks;
-static std::vector<pgducklake_var_is_duckdb_row_hook_t> g_var_is_duckdb_row_hooks;
-static std::vector<pgducklake_func_returns_duckdb_row_hook_t> g_func_returns_duckdb_row_hooks;
-static std::vector<pgducklake_show_type_hook_t> g_show_type_hooks;
-static std::vector<pgducklake_strip_first_subscript_hook_t> g_strip_first_subscript_hooks;
-static std::vector<pgducklake_db_and_schema_hook_t> g_db_and_schema_hooks;
-
-void
-Register_pgducklake_function_name(pgducklake_function_name_hook_t fn) {
-	g_function_name_hooks.push_back(fn);
-}
-void
-Register_pgducklake_relation_name(pgducklake_relation_name_hook_t fn) {
-	g_relation_name_hooks.push_back(fn);
-}
-void
-Register_pgducklake_query_relation(pgducklake_query_relation_hook_t fn) {
-	g_query_relation_hooks.push_back(fn);
-}
-void
-Register_pgducklake_is_fake_type(pgducklake_is_fake_type_hook_t fn) {
-	g_is_fake_type_hooks.push_back(fn);
-}
-void
-Register_pgducklake_var_is_duckdb_row(pgducklake_var_is_duckdb_row_hook_t fn) {
-	g_var_is_duckdb_row_hooks.push_back(fn);
-}
-void
-Register_pgducklake_func_returns_duckdb_row(pgducklake_func_returns_duckdb_row_hook_t fn) {
-	g_func_returns_duckdb_row_hooks.push_back(fn);
-}
-void
-Register_pgducklake_show_type(pgducklake_show_type_hook_t fn) {
-	g_show_type_hooks.push_back(fn);
-}
-void
-Register_pgducklake_strip_first_subscript(pgducklake_strip_first_subscript_hook_t fn) {
-	g_strip_first_subscript_hooks.push_back(fn);
-}
-void
-Register_pgducklake_db_and_schema(pgducklake_db_and_schema_hook_t fn) {
-	g_db_and_schema_hooks.push_back(fn);
-}
-
+/* A ducklake-only function deparses as "system.main.<name>", where DuckDB finds its wrapper macro. */
 char *
 pgducklake_function_name(Oid funcid, bool *use_variadic_p) {
-	for (auto fn : g_function_name_hooks) {
-		char *result = fn(funcid, use_variadic_p);
-		if (result) {
-			return result;
-		}
-	}
-	return NULL;
-}
-
-bool
-pgducklake_is_fake_type(Oid type_oid) {
-	for (auto fn : g_is_fake_type_hooks) {
-		if (fn(type_oid)) {
-			return true;
-		}
-	}
-	return false;
-}
-
-bool
-pgducklake_var_is_duckdb_row(Var *var) {
-	for (auto fn : g_var_is_duckdb_row_hooks) {
-		if (fn(var)) {
-			return true;
-		}
-	}
-	return false;
-}
-
-bool
-pgducklake_func_returns_duckdb_row(RangeTblFunction *rtfunc) {
-	for (auto fn : g_func_returns_duckdb_row_hooks) {
-		if (fn(rtfunc)) {
-			return true;
-		}
-	}
-	return false;
-}
-
-int
-pgducklake_show_type(Const *constval, int original_showtype) {
-	for (auto fn : g_show_type_hooks) {
-		int result = fn(constval, original_showtype);
-		if (result != original_showtype) {
-			return result;
-		}
-	}
-	return original_showtype;
+	if (!pgducklake::IsDucklakeOnlyFunction(funcid))
+		return NULL;
+	if (use_variadic_p)
+		*use_variadic_p = false;
+	char *func_name = get_func_name(funcid);
+	// ducklake.query() is DuckDB's built-in query() table function.
+	if (strcmp(func_name, "query") == 0)
+		return pstrdup("query");
+	return psprintf("system.main.%s", quote_identifier(func_name));
 }
 
 /*
@@ -208,17 +139,6 @@ pgducklake_deparse_const_literal(Const *constval, StringInfo buf) {
 	return true;
 }
 
-SubscriptingRef *
-pgducklake_strip_first_subscript(SubscriptingRef *sbsref, StringInfo buf) {
-	for (auto fn : g_strip_first_subscript_hooks) {
-		SubscriptingRef *result = fn(sbsref, buf);
-		if (result != sbsref) {
-			return result;
-		}
-	}
-	return sbsref;
-}
-
 // Emit `<ref>.*` at top level so DuckDB returns the underlying columns, else the
 // bare alias.
 char *
@@ -247,34 +167,23 @@ get_relation_table_am_name(Oid relam) {
 }
 
 /*
- * "db.schema" for a PG schema and table-AM name. Resolvers are tried in
- * registration order (each claims only its own table AM); unclaimed relations
- * fall back to the "pgduckdb" catalog name (DuckDB-internal, never
+ * "db.schema" for a PG schema and table-AM name: the DuckLake catalog for the
+ * ducklake table AM, else the "pgduckdb" catalog name (DuckDB-internal, never
  * user-visible), which the worker resolves to a scan by the backend.
  */
 const char *
 pgducklake_db_and_schema_string(const char *postgres_schema_name, const char *table_am_name) {
-	const char *db_name = "pgduckdb";
-	const char *schema_name = postgres_schema_name;
-	for (auto fn : g_db_and_schema_hooks) {
-		List *db_and_schema = fn(postgres_schema_name, table_am_name);
-		if (db_and_schema) {
-			db_name = (const char *)linitial(db_and_schema);
-			schema_name = (const char *)lsecond(db_and_schema);
-			break;
-		}
-	}
-	return psprintf("%s.%s", quote_identifier(db_name), quote_identifier(schema_name));
+	bool is_ducklake = table_am_name && strcmp(PGDUCKLAKE_TABLE_AM, table_am_name) == 0;
+	const char *db_name = is_ducklake ? pgducklake::deparse_catalog : "pgduckdb";
+	return psprintf("%s.%s", quote_identifier(db_name), quote_identifier(postgres_schema_name));
 }
 
 /* Fully qualified DuckDB-side name "db.schema.table" for the PG relation. */
 char *
 pgducklake_relation_name(Oid relation_oid) {
-	for (auto fn : g_relation_name_hooks) {
-		char *overridden = fn(relation_oid);
-		if (overridden)
-			return overridden;
-	}
+	char *foreign_table_name = pgducklake::GetDucklakeForeignTableName(relation_oid);
+	if (foreign_table_name)
+		return foreign_table_name;
 
 	HeapTuple tp = SearchSysCache1(RELOID, ObjectIdGetDatum(relation_oid));
 	if (!HeapTupleIsValid(tp))
@@ -295,21 +204,8 @@ pgducklake_relation_name(Oid relation_oid) {
 
 char *
 pgducklake_query_relation_name(Oid relation_oid) {
-	for (auto fn : g_query_relation_hooks) {
-		char *replaced = fn(relation_oid);
-		if (replaced)
-			return replaced;
-	}
-	return pgducklake_relation_name(relation_oid);
-}
-
-static bool
-pgducklake_query_relation_is_replaced(Oid relation_oid) {
-	for (auto fn : g_query_relation_hooks) {
-		if (fn(relation_oid))
-			return true;
-	}
-	return false;
+	char *replaced = pgducklake::VolatileQueryRelation(relation_oid);
+	return replaced ? replaced : pgducklake_relation_name(relation_oid);
 }
 
 /* A replaced relation is no longer addressable by its own name, so it needs an alias. */
@@ -323,7 +219,7 @@ AliasReplacedRelations(Node *node, void *context) {
 		foreach_node(RangeTblEntry, rte, query->rtable) {
 			if (rte->rtekind != RTE_RELATION || rte->alias != NULL)
 				continue;
-			if (pgducklake_query_relation_is_replaced(rte->relid))
+			if (pgducklake::VolatileQueryRelation(rte->relid))
 				rte->alias = makeAlias(rte->eref->aliasname, NIL);
 		}
 #if PG_VERSION_NUM >= 160000
@@ -343,8 +239,7 @@ AliasReplacedRelations(Node *node, void *context) {
 /* Forces ISO date format, the only one DuckDB understands. */
 char *
 pgducklake_get_querydef(Query *query) {
-	if (!g_query_relation_hooks.empty())
-		AliasReplacedRelations((Node *)query, NULL);
+	AliasReplacedRelations((Node *)query, NULL);
 	auto save_nestlevel = NewGUCNestLevel();
 	SetConfigOption("DateStyle", "ISO, YMD", PGC_USERSET, PGC_S_SESSION);
 	char *result = pgducklake_pg_get_querydef_internal(query, false);
@@ -497,7 +392,7 @@ namespace pgducklake {
 /*
  * DuckDB CREATE TABLE for the relation. UNIQUE/PRIMARY KEY are excluded because
  * they would trigger PG index creation; the catalog name comes from
- * table_am_get_name_hook.
+ * TableAmGetName.
  */
 std::string
 Ruleutils::get_tabledef(Oid relation_oid) {

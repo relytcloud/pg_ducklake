@@ -180,9 +180,11 @@ IsUserColumnName(Relation rel, const char *name) {
 	return false;
 }
 
+} // namespace
+
 /*
- * pgducklake_query_relation_hook: a table with a volatile buffer reads as its data
- * files minus tombstoned rows, plus the buffered rows of both generations.
+ * A table with a volatile buffer reads as its data files minus tombstoned rows,
+ * plus the buffered rows of both generations.
  */
 char *
 VolatileQueryRelation(Oid relid) {
@@ -236,6 +238,8 @@ VolatileQueryRelation(Oid relid) {
 	appendStringInfoChar(&buf, ')');
 	return buf.data;
 }
+
+namespace {
 
 /* ---- DELETE, UPDATE, MERGE ----------------------------------------- */
 
@@ -1056,7 +1060,6 @@ RewriteVolatileCopyFrom(CopyStmt *stmt) {
 void
 InitVolatileBuffer() {
 	RegisterCustomScanMethods(&volatile_delete_scan_methods);
-	Register_pgducklake_query_relation(VolatileQueryRelation);
 }
 
 namespace {

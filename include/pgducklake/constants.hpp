@@ -10,7 +10,7 @@
 #define PGDUCKLAKE_PG_SCHEMA        "ducklake"
 #define PGDUCKLAKE_PG_SCHEMA_QUOTED "'ducklake'"
 
-// Must match `CREATE ACCESS METHOD ducklake` in the SQL and the table_am_get_name_hook prefix.
+// Must match `CREATE ACCESS METHOD ducklake` in the SQL and TableAmGetName.
 #define PGDUCKLAKE_TABLE_AM "ducklake"
 
 #define PGDUCKLAKE_SORTED_AM "ducklake_sorted"

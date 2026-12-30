@@ -1,4 +1,5 @@
 #include "pgducklake/planner/subscript.h"
+#include "pgducklake/types/ducklake_types.hpp"
 
 extern "C" {
 #include "postgres.h"
@@ -20,8 +21,6 @@ namespace pgducklake {
 
 namespace pg {
 
-subscript_refrestype_hook_t subscript_refrestype_hook = nullptr;
-
 /* "<schema>.<typname>" without format_type_be's reserved-keyword quoting. */
 static char *
 TypeNameOf(Oid type_oid) {
@@ -35,15 +34,11 @@ TypeNameOf(Oid type_oid) {
 	return result;
 }
 
+/* `r['col']` has type ducklake.unresolved_type, which carries the casts so r['col']::int parses. */
 static Oid
 ResolveRefrestype(Oid container_oid) {
-	if (subscript_refrestype_hook) {
-		Oid oid = subscript_refrestype_hook(container_oid);
-		if (OidIsValid(oid)) {
-			return oid;
-		}
-	}
-	return container_oid;
+	Oid oid = UnresolvedTypeOid();
+	return OidIsValid(oid) ? oid : container_oid;
 }
 
 static Node *

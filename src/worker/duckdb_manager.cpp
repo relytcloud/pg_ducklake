@@ -386,51 +386,6 @@ DuckDBManager::Get() {
 namespace pgducklake {
 
 /*
- * pgducklake_db_and_schema_hook impl. Claims only relations on the ducklake table AM,
- * routing them to the DuckLake catalog; returns nullptr otherwise so the deparser
- * falls back to its "pgduckdb" catalog name for heap/foreign tables and views.
- */
-static const char *deparse_catalog = PGDUCKLAKE_DUCKDB_CATALOG;
-
-void
-SetDeparseCatalog(const char *catalog) {
-	deparse_catalog = catalog ? catalog : PGDUCKLAKE_DUCKDB_CATALOG;
-}
-
-static List *
-DbAndSchemaForDucklake(const char *postgres_schema_name, const char *table_am_name) {
-	if (table_am_name == nullptr || strcmp(PGDUCKLAKE_TABLE_AM, table_am_name) != 0)
-		return nullptr;
-	return list_make2((void *)deparse_catalog, (void *)postgres_schema_name);
-}
-
-/*
- * pgducklake_function_name_hook impl: rewrites a ducklake-only function to
- * "system.main.<func_name>" so DuckDB resolves the wrapper macro registered
- * under DEFAULT_SCHEMA; returns NULL otherwise for standard name resolution.
- */
-static char *
-DucklakeFunctionName(Oid function_oid, bool *use_variadic_p) {
-	if (!IsDucklakeOnlyFunction(function_oid))
-		return nullptr;
-	if (use_variadic_p)
-		*use_variadic_p = false;
-	char *func_name = get_func_name(function_oid);
-	// ducklake.query() wraps DuckDB's built-in query() table function; deparse
-	// directly rather than routing through a system.main wrapper macro.
-	if (std::strcmp(func_name, "query") == 0)
-		return pstrdup("query");
-	return psprintf("system.main.%s", quote_identifier(func_name));
-}
-
-void
-InitRuleutilsHooks() {
-	Register_pgducklake_db_and_schema(DbAndSchemaForDucklake); // object-scoped: ducklake table AM
-	// Heap/view/foreign relations fall back to the "pgduckdb" catalog name.
-	Register_pgducklake_function_name(DucklakeFunctionName);
-}
-
-/*
  * Gate flipped on only around DuckLake's metadata-commit
  * BeginInternalSubTransaction (its retry loop catches unique-violations); any
  * other SAVEPOINT while the worker holds this transaction's writes is rejected below.

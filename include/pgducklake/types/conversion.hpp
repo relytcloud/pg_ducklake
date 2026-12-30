@@ -27,7 +27,7 @@ const duckdb::date_t PGDUCKDB_PG_MAX_DATE_VALUE = duckdb::Date::FromDate(PG_MAXY
 constexpr int64_t PGDUCKDB_MAX_TIMESTAMP_VALUE = 9223371244800000000;
 constexpr int64_t PGDUCKDB_MIN_TIMESTAMP_VALUE = -210866803200000000;
 
-// Type conversion between Postgres and DuckDB for the built-in PG types; the hooks below add others.
+// Type conversion between Postgres and DuckDB for the built-in PG types and the DuckLake types.
 void CheckForUnsupportedPostgresType(duckdb::LogicalType type);
 duckdb::LogicalType ConvertPostgresToDuckColumnType(Form_pg_attribute &attribute);
 Oid GetPostgresDuckDBType(const duckdb::LogicalType &type, bool throw_error = false);
@@ -36,7 +36,7 @@ duckdb::Value ConvertPostgresParameterToDuckValue(Datum value, Oid postgres_type
 void ConvertPostgresToDuckValue(Oid attr_type, Datum value, duckdb::Vector &result, uint64_t offset);
 bool ConvertDuckToPostgresValue(TupleTableSlot *slot, duckdb::Value &value, uint64_t col);
 
-// Helpers for array_conversion.hpp and the type hook implementations.
+// Helpers for array_conversion.hpp and ducklake_types.cpp.
 bool IsNestedType(duckdb::LogicalTypeId type_id);
 const duckdb::LogicalType &GetChildType(const duckdb::LogicalType &type);
 Datum ConvertToStringDatum(const duckdb::Value &value);
@@ -47,19 +47,13 @@ using PostgresToDuckValueFn = void (*)(duckdb::Vector &result, Datum value, duck
 
 PostgresToDuckValueFn GetPostgresToDuckValueFn(Oid attr_type, duckdb::Vector &result);
 
-// Type extension hooks. Built-in PG types are handled first, then each registered hook is
-// tried in registration order until one returns true; ducklake_types.cpp registers them in _PG_init.
+// The DuckLake types (ducklake_types.cpp), tried after the built-in PG types; each returns true if handled.
 
-// PG Oid -> DuckDB base (non-array) type. Fill out and return true if handled.
-typedef bool (*ConvertPostgresToBaseDuckColumnType_hook_t)(Oid pg_oid, duckdb::LogicalType &out);
-extern "C" void Register_ConvertPostgresToBaseDuckColumnType(ConvertPostgresToBaseDuckColumnType_hook_t fn);
-
-// DuckDB LogicalType -> PG Oid (scalar form). Fill out and return true if handled.
-typedef bool (*GetPostgresDuckDBType_hook_t)(const duckdb::LogicalType &type, Oid &out);
-extern "C" void Register_GetPostgresDuckDBType(GetPostgresDuckDBType_hook_t fn);
-
-// DuckDB Value -> PG Datum stored into slot->tts_values[col]. Return true if handled.
-typedef bool (*ConvertDuckToPostgresValue_hook_t)(Oid pg_oid, duckdb::Value &value, TupleTableSlot *slot, uint64_t col);
-extern "C" void Register_ConvertDuckToPostgresValue(ConvertDuckToPostgresValue_hook_t fn);
+// PG Oid -> DuckDB base (non-array) type.
+bool DucklakeTypeToDuckType(Oid pg_oid, duckdb::LogicalType &out);
+// DuckDB LogicalType -> PG Oid (scalar form).
+bool DuckTypeToDucklakeType(const duckdb::LogicalType &type, Oid &out);
+// DuckDB Value -> PG Datum stored into slot->tts_values[col].
+bool ConvertDuckToDucklakeValue(Oid pg_oid, duckdb::Value &value, TupleTableSlot *slot, uint64_t col);
 
 } // namespace pgducklake
