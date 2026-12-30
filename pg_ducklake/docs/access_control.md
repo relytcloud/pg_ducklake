@@ -31,7 +31,7 @@ See also the upstream
 | `INSERT` target and source privileges | Checked by PostgreSQL, including the source relations of `INSERT ... SELECT`, cached plans and role changes |
 | `INSERT` whose source has row-level security | Rejected: DuckDB cannot apply the source's policies |
 | `ducklake.flush_volatile_buffer()` | Table owner only |
-| `ducklake.add_data_files()` | `INSERT` on the table; for local files outside the DuckLake data directories also both file roles, because the table may later delete them |
+| `ducklake.add_data_files()` | `INSERT` on the table; for local files outside the DuckLake data directories also both file roles, because the table may later delete them. Remote files need no other privilege: a role with `INSERT` on one table can hand it, and later have deleted, any object the [secrets](#state-shared-by-all-backends) of the database reach |
 | `ducklake.query()`, `ducklake.raw_query()`, `ducklake.worker_stats()` | `EXECUTE` is granted to `ducklake_superuser` only |
 | `COPY ... TO/FROM '<server file>'` | PostgreSQL's own check (`pg_read_server_files` / `pg_write_server_files`) |
 | Reading or writing a local file through DuckDB | `pg_read_server_files` / `pg_write_server_files` outside the DuckLake data directories, whatever the statement (see [Server files](#server-files)) |

@@ -82,8 +82,9 @@ CREATE PROCEDURE ducklake.flush_volatile_buffer(tbl regclass)
 --   SELECT ducklake.add_data_files('events', 's3://bucket/events/*.parquet');
 -- A path may be a glob. Columns are matched by name. The table owns its files
 -- from then on: maintenance deletes a file once compaction has replaced it.
--- Add each file only once and to one table. This is not checked: adding a file
--- twice duplicates its rows, and deletes may then miss some of them.
+-- A file that the catalog already knows, in any table or snapshot, is refused:
+-- adding it twice would duplicate its rows and make deletes miss some of them.
+-- Files that open transactions added, this one included, are not seen.
 --   allow_missing: accept files that lack columns of the table; they read as
 --     the column's default.
 --   ignore_extra_columns: accept files with columns the table does not have.
