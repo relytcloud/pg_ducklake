@@ -14,14 +14,13 @@
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
 
-#include <sstream>
+#include <initializer_list>
 #include <string>
-#include <vector>
 
 #include "duckdb.hpp"
+#include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
-#include "duckdb/parser/keyword_helper.hpp"
 
 extern "C" {
 #include "postgres.h"
@@ -41,6 +40,7 @@ extern "C" {
 #include "miscadmin.h"
 #include "nodes/parsenodes.h"
 #include "utils/builtins.h"
+#include "utils/formatting.h"
 #include "utils/inval.h"
 #include "utils/syscache.h"
 
@@ -104,8 +104,9 @@ FindUserMapping(Oid userid, Oid serverid, bool with_options) {
 void
 appendOptions(StringInfoData &buf, List *options) {
 	foreach_node(DefElem, def, options) {
+		const char *value = defGetString(def);
 		// Option names went through PG's validation, no need to sanitize.
-		appendStringInfo(&buf, ", %s %s", def->defname, quote_literal_cstr(defGetString(def)));
+		appendStringInfo(&buf, ", %s %s", def->defname, duckdb::SQLString::ToString(value).c_str());
 	}
 }
 
@@ -116,8 +117,8 @@ MakeCreateSecretQuery(const char *server_name, const char *type, List *server_op
 	initStringInfo(&buf);
 	// Quote the secret name as an identifier: server_name comes from the
 	// catalog and may contain arbitrary characters from a quoted CREATE SERVER.
-	auto secret_name = duckdb::KeywordHelper::WriteOptionallyQuoted(std::string(SECRET_PREFIX) + server_name);
-	appendStringInfo(&buf, "CREATE SECRET %s (", secret_name.c_str());
+	char *secret_name = psprintf("%s%s", SECRET_PREFIX, server_name);
+	appendStringInfo(&buf, "CREATE SECRET %s (", duckdb::SQLIdentifier::ToString(secret_name).c_str());
 	appendStringInfo(&buf, "TYPE %s", type);
 	appendOptions(buf, server_options);
 	if (list_length(mapping_options) > 0) {
@@ -131,36 +132,32 @@ MakeCreateSecretQuery(const char *server_name, const char *type, List *server_op
  * Find a unique server name for a given prefix by appending an incrementing
  * suffix until an unused name is found.
  */
-std::string
+char *
 FindServerName(const char *server_prefix) {
 	if (get_foreign_server_oid(server_prefix, true) == InvalidOid) {
-		return server_prefix;
+		return pstrdup(server_prefix);
 	}
-	uint32_t i = 0;
-	std::ostringstream oss;
-	oss << server_prefix << "_";
-	const auto len = oss.str().length();
-	while (true) {
-		oss.seekp(len);
-		oss << ++i;
-		auto server_name = oss.str();
-		if (get_foreign_server_oid(server_name.c_str(), true) == InvalidOid) {
+	for (uint32 i = 1;; i++) {
+		char *server_name = psprintf("%s_%u", server_prefix, i);
+		if (get_foreign_server_oid(server_name, true) == InvalidOid) {
 			return server_name;
 		}
+		pfree(server_name);
 	}
 }
 
 /*
  * Drop the helper-created servers (prefix or prefix_N) with the same type and
  * scope, which DuckDB cannot tell apart from the new secret, and return the
- * name to create it under. Must run inside SPI.
+ * name to create it under. An empty scope means none. Must run inside SPI.
  */
-std::string
-ReplaceServerName(const char *server_prefix, const std::string &type, const std::string &scope) {
+char *
+ReplaceServerName(const char *server_prefix, const char *type, const char *scope) {
+	bool has_scope = scope[0] != '\0';
 	Oid argtypes[3] = {TEXTOID, TEXTOID, TEXTOID};
-	Datum values[3] = {CStringGetTextDatum(server_prefix), CStringGetTextDatum(type.c_str()),
-	                   scope.empty() ? (Datum)0 : CStringGetTextDatum(scope.c_str())};
-	char nulls[3] = {' ', ' ', scope.empty() ? 'n' : ' '};
+	Datum values[3] = {CStringGetTextDatum(server_prefix), CStringGetTextDatum(type),
+	                   has_scope ? CStringGetTextDatum(scope) : (Datum)0};
+	char nulls[3] = {' ', ' ', has_scope ? ' ' : 'n'};
 	auto ret = SPI_execute_with_args(R"(
 SELECT s.srvname
 FROM pg_catalog.pg_foreign_server s
@@ -173,41 +170,49 @@ WHERE w.fdwname = 'ducklake_secret'
 ORDER BY length(s.srvname), s.srvname)",
 	                                 3, argtypes, values, nulls, true, 0);
 	if (ret != SPI_OK_SELECT) {
-		elog(ERROR, "Could not look up existing '%s' secrets: %s", type.c_str(), SPI_result_code_string(ret));
+		elog(ERROR, "Could not look up existing '%s' secrets: %s", type, SPI_result_code_string(ret));
 	}
 
-	std::vector<std::string> names;
-	for (uint64 i = 0; i < SPI_processed; i++) {
-		names.push_back(SPI_getvalue(SPI_tuptable->vals[i], SPI_tuptable->tupdesc, 1));
-	}
-	for (const auto &name : names) {
-		auto query = std::string("DROP SERVER ") + quote_identifier(name.c_str()) + " CASCADE";
-		ret = SPI_exec(query.c_str(), 0);
+	// DROP SERVER replaces SPI_tuptable; these rows stay valid until SPI_finish.
+	SPITupleTable *servers = SPI_tuptable;
+	uint64 nservers = SPI_processed;
+	char *first_name = nullptr;
+	for (uint64 i = 0; i < nservers; i++) {
+		char *name = SPI_getvalue(servers->vals[i], servers->tupdesc, 1);
+		if (i == 0) {
+			first_name = name;
+		}
+		ret = SPI_exec(psprintf("DROP SERVER %s CASCADE", quote_identifier(name)), 0);
 		if (ret != SPI_OK_UTILITY) {
-			elog(ERROR, "Could not drop '%s' SERVER: %s", name.c_str(), SPI_result_code_string(ret));
+			elog(ERROR, "Could not drop '%s' SERVER: %s", name, SPI_result_code_string(ret));
 		}
 	}
-	return names.empty() ? FindServerName(server_prefix) : names[0];
+	return first_name ? first_name : FindServerName(server_prefix);
 }
 
-std::string
-ReadOptions(FunctionCallInfo fcinfo, int start, const std::vector<std::string> &names) {
-	std::ostringstream oss;
+// A required text argument, palloc'd.
+char *
+ArgString(FunctionCallInfo fcinfo, int argno) {
+	return pstrdup(pgducklake::pg::GetArgString(fcinfo, argno).c_str());
+}
+
+// The non-empty arguments from `start` on as the body of an OPTIONS clause; empty when there are none.
+char *
+ReadOptions(FunctionCallInfo fcinfo, int start, std::initializer_list<const char *> names) {
+	StringInfoData buf;
+	initStringInfo(&buf);
 	int opt_idx = start;
-	for (const auto &name : names) {
+	for (const char *name : names) {
 		if (opt_idx >= PG_NARGS()) {
 			break;
 		}
-		auto value = pgducklake::pg::GetArgString(fcinfo, opt_idx++);
-		if (value.empty()) {
+		char *value = ArgString(fcinfo, opt_idx++);
+		if (value[0] == '\0') {
 			continue;
 		}
-		if (!oss.str().empty()) {
-			oss << ", ";
-		}
-		oss << name << " " << duckdb::KeywordHelper::WriteQuoted(value);
+		appendStringInfo(&buf, "%s%s %s", buf.len > 0 ? ", " : "", name, duckdb::SQLString::ToString(value).c_str());
 	}
-	return oss.str();
+	return buf.data;
 }
 
 /*
@@ -221,7 +226,7 @@ ReadOptions(FunctionCallInfo fcinfo, int start, const std::vector<std::string> &
 const char *
 GetQueryError(const char *query, List *server_options) {
 	bool in_block = WorkerTransactionOpen() || IsInTransactionBlock(true);
-	std::vector<std::string> redacted_keys;
+	List *redacted_keys = NIL;
 	try {
 		auto result = QueryInWorker(duckdb::StringUtil::Format(
 		    "%s%s; SELECT secret_string FROM duckdb_secrets() WHERE name = 'pgducklake_secret_validation'",
@@ -230,7 +235,7 @@ GetQueryError(const char *query, List *server_options) {
 			for (auto &entry : duckdb::StringUtil::Split(row.GetValue<std::string>(0), ';')) {
 				auto separator = entry.find('=');
 				if (separator != std::string::npos && entry.substr(separator + 1) == "redacted") {
-					redacted_keys.push_back(entry.substr(0, separator));
+					redacted_keys = lappend(redacted_keys, pstrdup(entry.substr(0, separator).c_str()));
 				}
 			}
 		}
@@ -241,19 +246,21 @@ GetQueryError(const char *query, List *server_options) {
 		return pstrdup(duckdb::ErrorData(e.what()).RawMessage().c_str());
 	}
 
-	std::ostringstream restricted;
+	StringInfoData restricted;
+	initStringInfo(&restricted);
 	int count = 0;
-	for (auto &key : redacted_keys) {
-		if (FindOption(server_options, key.c_str()) != nullptr) {
-			restricted << (count++ ? ", '" : "'") << key << "'";
+	ListCell *lc;
+	foreach (lc, redacted_keys) {
+		const char *key = (const char *)lfirst(lc);
+		if (FindOption(server_options, key) != nullptr) {
+			appendStringInfo(&restricted, "%s'%s'", count++ ? ", " : "", key);
 		}
 	}
 	if (count == 0) {
 		return nullptr;
 	}
-	auto message = std::string(count == 1 ? "Option " : "Options ") + restricted.str() +
-	               " cannot be used in the SERVER's OPTIONS, please move it to the USER MAPPING";
-	return pstrdup(message.c_str());
+	return psprintf("%s %s cannot be used in the SERVER's OPTIONS, please move it to the USER MAPPING",
+	                count == 1 ? "Option" : "Options", restricted.data);
 }
 
 // Set by the ProcessUtility hook so the FDW validator (which only receives
@@ -422,82 +429,90 @@ DECLARE_PG_FUNCTION(ducklake_secret_fdw_validator) {
 }
 
 DECLARE_PG_FUNCTION(ducklake_create_s3_secret) {
-	auto type = pgducklake::pg::GetArgString(fcinfo, 0);
-	auto lc_type = duckdb::StringUtil::Lower(type);
-	if (lc_type != "r2" && lc_type != "s3" && lc_type != "gcs") {
+	char *type = pgducklake::ArgString(fcinfo, 0);
+	char *lc_type = asc_tolower(type, strlen(type));
+	if (strcmp(lc_type, "r2") != 0 && strcmp(lc_type, "s3") != 0 && strcmp(lc_type, "gcs") != 0) {
 		elog(ERROR,
 		     "Invalid type '%s': this helper only supports 's3', 'gcs' or 'r2'. Use a raw CREATE SERVER / CREATE USER "
 		     "MAPPING on the ducklake_secret FDW for advanced secrets.",
-		     type.c_str());
+		     type);
 	}
 
-	auto key = pgducklake::pg::GetArgString(fcinfo, 1);
-	auto secret = pgducklake::pg::GetArgString(fcinfo, 2);
-	auto session_token = pgducklake::pg::GetArgString(fcinfo, 3);
-	auto secret_name = "simple_" + lc_type + "_secret";
+	char *key = pgducklake::ArgString(fcinfo, 1);
+	char *secret = pgducklake::ArgString(fcinfo, 2);
+	char *session_token = pgducklake::ArgString(fcinfo, 3);
+	char *secret_name = psprintf("simple_%s_secret", lc_type);
 
+	MemoryContext caller_context = CurrentMemoryContext;
 	SPI_connect();
-	auto scope = PG_NARGS() > 8 ? pgducklake::pg::GetArgString(fcinfo, 8) : "";
-	auto server_name = pgducklake::ReplaceServerName(secret_name.c_str(), lc_type, scope);
+	const char *scope = PG_NARGS() > 8 ? pgducklake::ArgString(fcinfo, 8) : "";
+	char *server_name = MemoryContextStrdup(caller_context, pgducklake::ReplaceServerName(secret_name, lc_type, scope));
 	{
-		std::ostringstream create_server_query;
-		create_server_query << "CREATE SERVER " << server_name << " TYPE '" << type
-		                    << "' FOREIGN DATA WRAPPER ducklake_secret";
-		auto options = pgducklake::ReadOptions(
+		StringInfoData create_server_query;
+		initStringInfo(&create_server_query);
+		appendStringInfo(&create_server_query, "CREATE SERVER %s TYPE %s FOREIGN DATA WRAPPER ducklake_secret",
+		                 quote_identifier(server_name), quote_literal_cstr(type));
+		char *options = pgducklake::ReadOptions(
 		    fcinfo, 4, {"region", "url_style", "provider", "endpoint", "scope", "validation", "use_ssl"});
-		if (!options.empty()) {
-			create_server_query << " OPTIONS (" << options << ")";
+		if (options[0] != '\0') {
+			appendStringInfo(&create_server_query, " OPTIONS (%s)", options);
 		}
-		auto ret = SPI_exec(create_server_query.str().c_str(), 0);
+		auto ret = SPI_exec(create_server_query.data, 0);
 		if (ret != SPI_OK_UTILITY) {
-			elog(ERROR, "Could not create '%s' SERVER: %s", type.c_str(), SPI_result_code_string(ret));
+			elog(ERROR, "Could not create '%s' SERVER: %s", type, SPI_result_code_string(ret));
 		}
 	}
 	{
-		std::ostringstream create_mapping_query;
-		create_mapping_query << "CREATE USER MAPPING FOR CURRENT_USER SERVER " << server_name << " OPTIONS (KEY_ID "
-		                     << duckdb::KeywordHelper::WriteQuoted(key) << ", SECRET "
-		                     << duckdb::KeywordHelper::WriteQuoted(secret);
-		if (!session_token.empty()) {
-			create_mapping_query << ", session_token " << duckdb::KeywordHelper::WriteQuoted(session_token);
+		StringInfoData create_mapping_query;
+		initStringInfo(&create_mapping_query);
+		appendStringInfo(&create_mapping_query, "CREATE USER MAPPING FOR CURRENT_USER SERVER %s OPTIONS (KEY_ID %s",
+		                 quote_identifier(server_name), duckdb::SQLString::ToString(key).c_str());
+		appendStringInfo(&create_mapping_query, ", SECRET %s", duckdb::SQLString::ToString(secret).c_str());
+		if (session_token[0] != '\0') {
+			appendStringInfo(&create_mapping_query, ", session_token %s",
+			                 duckdb::SQLString::ToString(session_token).c_str());
 		}
-		create_mapping_query << ");";
-		auto ret = SPI_exec(create_mapping_query.str().c_str(), 0);
+		appendStringInfoString(&create_mapping_query, ");");
+		auto ret = SPI_exec(create_mapping_query.data, 0);
 		if (ret != SPI_OK_UTILITY) {
-			elog(ERROR, "Could not create '%s' USER MAPPING: %s", type.c_str(), SPI_result_code_string(ret));
+			elog(ERROR, "Could not create '%s' USER MAPPING: %s", type, SPI_result_code_string(ret));
 		}
 	}
 	SPI_finish();
 
-	PG_RETURN_TEXT_P(cstring_to_text(server_name.c_str()));
+	PG_RETURN_TEXT_P(cstring_to_text(server_name));
 }
 
 DECLARE_PG_FUNCTION(ducklake_create_azure_secret) {
-	auto connection_string = pgducklake::pg::GetArgString(fcinfo, 0);
+	char *connection_string = pgducklake::ArgString(fcinfo, 0);
+	MemoryContext caller_context = CurrentMemoryContext;
 	SPI_connect();
-	auto scope = PG_NARGS() > 1 ? pgducklake::pg::GetArgString(fcinfo, 1) : "";
-	auto server_name = pgducklake::ReplaceServerName("azure_secret", "azure", scope);
+	const char *scope = PG_NARGS() > 1 ? pgducklake::ArgString(fcinfo, 1) : "";
+	char *server_name =
+	    MemoryContextStrdup(caller_context, pgducklake::ReplaceServerName("azure_secret", "azure", scope));
 	{
-		std::ostringstream create_server_query;
-		create_server_query << "CREATE SERVER " << server_name << " TYPE 'azure' FOREIGN DATA WRAPPER ducklake_secret";
-		auto options = pgducklake::ReadOptions(fcinfo, 1, {"scope"});
-		if (!options.empty()) {
-			create_server_query << " OPTIONS (" << options << ")";
+		StringInfoData create_server_query;
+		initStringInfo(&create_server_query);
+		appendStringInfo(&create_server_query, "CREATE SERVER %s TYPE 'azure' FOREIGN DATA WRAPPER ducklake_secret",
+		                 quote_identifier(server_name));
+		char *options = pgducklake::ReadOptions(fcinfo, 1, {"scope"});
+		if (options[0] != '\0') {
+			appendStringInfo(&create_server_query, " OPTIONS (%s)", options);
 		}
-		auto ret = SPI_exec(create_server_query.str().c_str(), 0);
+		auto ret = SPI_exec(create_server_query.data, 0);
 		if (ret != SPI_OK_UTILITY) {
 			elog(ERROR, "Could not create 'azure' SERVER: %s", SPI_result_code_string(ret));
 		}
 	}
-	auto query = "CREATE USER MAPPING FOR CURRENT_USER SERVER " + server_name + " OPTIONS (connection_string " +
-	             duckdb::KeywordHelper::WriteQuoted(connection_string) + ");";
-	auto ret = SPI_exec(query.c_str(), 0);
+	char *query = psprintf("CREATE USER MAPPING FOR CURRENT_USER SERVER %s OPTIONS (connection_string %s);",
+	                       quote_identifier(server_name), duckdb::SQLString::ToString(connection_string).c_str());
+	auto ret = SPI_exec(query, 0);
 	if (ret != SPI_OK_UTILITY) {
 		elog(ERROR, "Could not create 'azure' USER MAPPING: %s", SPI_result_code_string(ret));
 	}
 	SPI_finish();
 
-	PG_RETURN_TEXT_P(cstring_to_text(server_name.c_str()));
+	PG_RETURN_TEXT_P(cstring_to_text(server_name));
 }
 
 } // extern "C"
