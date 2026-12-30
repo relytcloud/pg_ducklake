@@ -151,7 +151,7 @@ CheckNativeCopySemantics(Relation rel, CopyStmt *stmt) {
 	TupleConstr *constr = tupdesc->constr;
 	bool unsupported = rel->rd_rel->relkind != RELKIND_RELATION || rel->trigdesc != NULL || rel->rd_rules != NULL ||
 	                   rel->rd_rel->relrowsecurity ||
-	                   (constr && (constr->has_not_null || constr->num_check > 0 || constr->has_generated_stored));
+	                   (constr && (constr->num_check > 0 || constr->has_generated_stored));
 #if PG_VERSION_NUM >= 180000
 	unsupported = unsupported || (constr && constr->has_generated_virtual);
 #endif
@@ -172,8 +172,8 @@ CheckNativeCopySemantics(Relation rel, CopyStmt *stmt) {
 		    ERROR,
 		    (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 		     errmsg("COPY FROM STDIN cannot use the native writer for this DuckLake table"),
-		     errdetail("Constraints, generated or identity columns, triggers, rules, and row-level security are not "
-		               "supported by the native COPY producer.")));
+		     errdetail("CHECK constraints, generated or identity columns, triggers, rules, and row-level security are "
+		               "not supported by the native COPY producer.")));
 	}
 }
 
@@ -291,11 +291,19 @@ DucklakeCopyFromStdin(CopyStmt *stmt, const char *query_string) {
 
 		stats_col = 0;
 		for (int i = 0; i < natts; i++) {
-			if (TupleDescAttr(user_tupdesc, i)->attisdropped) {
+			Form_pg_attribute attr = TupleDescAttr(user_tupdesc, i);
+			if (attr->attisdropped) {
 				continue;
 			}
 			int dst = stats_col + INLINED_SYSTEM_COLS;
 			if (copy_nulls[i]) {
+				if (attr->attnotnull) {
+					ereport(ERROR,
+					        (errcode(ERRCODE_NOT_NULL_VIOLATION),
+					         errmsg("null value in column \"%s\" of relation \"%s\" violates not-null constraint",
+					                NameStr(attr->attname), RelationGetRelationName(user_rel)),
+					         errtablecol(user_rel, attr->attnum)));
+				}
 				ObserveInlineColStatsNull(col_stats, stats_col);
 				slot_values[dst] = (Datum)0;
 				slot_isnull[dst] = true;
