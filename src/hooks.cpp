@@ -262,12 +262,11 @@ TryRewriteRegclassFunc(FuncExpr *func) {
 
 	Oid relid = DatumGetObjectId(regclass_const->constvalue);
 
-	Oid ducklake_am_oid = get_am_oid("ducklake", false);
 	Relation rel = relation_open(relid, AccessShareLock);
-	Oid rel_am = rel->rd_rel->relam;
+	bool is_ducklake = pgducklake::IsDucklakeRelation(rel);
 	relation_close(rel, AccessShareLock);
 
-	if (rel_am != ducklake_am_oid)
+	if (!is_ducklake)
 		ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
 		                errmsg("table \"%s\" is not a DuckLake table", get_rel_name(relid))));
 
@@ -321,7 +320,7 @@ RewriteRegclassFunctions(Query *parse) {
 
 /* True if any RTE's relation is on the ducklake table AM. */
 static bool
-QueryReferencesRegisteredTableAm(Node *node, void *context) {
+QueryReferencesDucklakeTable(Node *node, void *context) {
 	if (node == NULL)
 		return false;
 
@@ -330,20 +329,20 @@ QueryReferencesRegisteredTableAm(Node *node, void *context) {
 		foreach_node(RangeTblEntry, rte, q->rtable) {
 			if (rte->relid == InvalidOid)
 				continue;
-			if (pgducklake::TableAmGetName(rte->relid) != nullptr)
+			if (pgducklake::IsDucklakeRelation(rte->relid))
 				return true;
 		}
 #if PG_VERSION_NUM >= 160000
-		return query_tree_walker(q, QueryReferencesRegisteredTableAm, context, 0);
+		return query_tree_walker(q, QueryReferencesDucklakeTable, context, 0);
 #else
-		return query_tree_walker(q, (bool (*)())((void *)QueryReferencesRegisteredTableAm), context, 0);
+		return query_tree_walker(q, (bool (*)())((void *)QueryReferencesDucklakeTable), context, 0);
 #endif
 	}
 
 #if PG_VERSION_NUM >= 160000
-	return expression_tree_walker(node, QueryReferencesRegisteredTableAm, context);
+	return expression_tree_walker(node, QueryReferencesDucklakeTable, context);
 #else
-	return expression_tree_walker(node, (bool (*)())((void *)QueryReferencesRegisteredTableAm), context);
+	return expression_tree_walker(node, (bool (*)())((void *)QueryReferencesDucklakeTable), context);
 #endif
 }
 
@@ -430,7 +429,7 @@ PlanDuckDBQuery(Query *parse, int cursor_options) {
 			Var *var = IsA(tle->expr, Var) ? castNode(Var, tle->expr) : NULL;
 			RangeTblEntry *rte = var ? rt_fetch(var->varno, parse->rtable) : NULL;
 			if (var && var->varattno < 0 && tle->ressortgroupref == 0 && rte->rtekind == RTE_RELATION &&
-			    pgducklake::TableAmGetName(rte->relid) != nullptr) {
+			    pgducklake::IsDucklakeRelation(rte->relid)) {
 				if (var->varattno == TableOidAttributeNumber)
 					pg_output = (Expr *)makeConst(OIDOID, -1, InvalidOid, sizeof(Oid), ObjectIdGetDatum(rte->relid),
 					                              false, true);
@@ -513,7 +512,7 @@ DucklakePlannerHook(Query *parse, const char *query_string, int cursor_options, 
 	/* Any ducklake-AM table or ducklake-only function routes the whole
 	 * query to DuckDB via the CustomScan. */
 	bool refs_ducklake_only_func = QueryReferencesDucklakeOnlyFunc((Node *)parse, NULL);
-	if (QueryReferencesRegisteredTableAm((Node *)parse, NULL) || refs_ducklake_only_func ||
+	if (QueryReferencesDucklakeTable((Node *)parse, NULL) || refs_ducklake_only_func ||
 	    pgducklake::QueryReferencesDucklakeForeignTable(parse)) {
 		if (parse->commandType != CMD_SELECT &&
 		    pgducklake::IsPostgresTable(rt_fetch(parse->resultRelation, parse->rtable)->relid))
@@ -769,12 +768,9 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 		CopyStmt *copy_stmt = castNode(CopyStmt, parsetree);
 		if (copy_stmt->is_from && copy_stmt->filename == NULL && copy_stmt->relation) {
 			Relation rel = table_openrv(copy_stmt->relation, AccessShareLock);
-			Oid am_oid = rel->rd_rel->relam;
+			bool is_ducklake = pgducklake::IsDucklakeRelation(rel);
 			table_close(rel, AccessShareLock);
-			static Oid ducklake_am_oid = InvalidOid;
-			if (!OidIsValid(ducklake_am_oid))
-				ducklake_am_oid = get_am_oid("ducklake", true);
-			if (OidIsValid(ducklake_am_oid) && am_oid == ducklake_am_oid) {
+			if (is_ducklake) {
 				uint64 processed = pgducklake::DucklakeCopyFromStdin(copy_stmt, query_string);
 				if (qc)
 					SetQueryCompletion(qc, CMDTAG_COPY, processed);
@@ -825,7 +821,7 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 			}
 		}
 
-		if (access_method && strcmp(access_method, "ducklake") == 0) {
+		if (access_method && strcmp(access_method, PGDUCKLAKE_TABLE_AM) == 0) {
 			bool is_ctas = IsA(parsetree, CreateTableAsStmt);
 			bool has_ducklake_options = options_ref && *options_ref != NIL;
 

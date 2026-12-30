@@ -8,6 +8,10 @@ void EnsureDuckLakeTable(Oid relid);
 
 namespace pgducklake {
 
+/* True for a table that uses the ducklake table access method. */
+bool IsDucklakeRelation(Relation rel);
+bool IsDucklakeRelation(Oid relid);
+
 /* Preserve a CTAS query before PostgreSQL's planner destructively rewrites it.
  * The utility hook pushes it and the create-table event trigger consumes it. */
 void PushPendingCtasQuery(Query *query);

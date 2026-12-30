@@ -18,6 +18,7 @@ extern "C" {
 #include "nodes/parsenodes.h"
 #include "nodes/primnodes.h"
 #include "utils/builtins.h"
+#include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
 
@@ -29,29 +30,49 @@ extern "C" {
 
 namespace pgducklake {
 
-// OID of the `ducklake` schema, cached after first resolution; InvalidOid before CREATE EXTENSION.
-Oid
-DucklakeNamespaceOid() {
-	static Oid cached = InvalidOid;
-	if (OidIsValid(cached))
-		return cached;
-	Oid nsp = get_namespace_oid(PGDUCKLAKE_PG_SCHEMA, /*missing_ok=*/true);
-	if (OidIsValid(nsp))
-		cached = nsp;
-	return nsp;
+// Schema and type OIDs, looked up once and forgotten when a schema is dropped (DROP EXTENSION drops ours).
+static struct {
+	Oid ducklake_namespace;
+	Oid row;
+	Oid unresolved_type;
+	Oid duckdb_struct;
+	Oid variant;
+	Oid pg_duckdb_row;
+	Oid pg_duckdb_unresolved_type;
+} cached_oids;
+
+static void
+#if PG_VERSION_NUM >= 190000
+ResetCachedOids(Datum, SysCacheIdentifier, uint32) {
+#else
+ResetCachedOids(Datum, int, uint32) {
+#endif
+	cached_oids = {};
 }
 
 static Oid
-LookupDucklakeType(const char *type_name, Oid *cache) {
-	if (OidIsValid(*cache))
-		return *cache;
-	Oid nsp = DucklakeNamespaceOid();
-	if (!OidIsValid(nsp))
-		return InvalidOid;
-	Oid type_oid = GetSysCacheOid2(TYPENAMENSP, Anum_pg_type_oid, PointerGetDatum(type_name), ObjectIdGetDatum(nsp));
-	if (OidIsValid(type_oid))
-		*cache = type_oid;
-	return type_oid;
+LookupNamespace(const char *name, Oid *cache) {
+	static bool callback_registered = false;
+	if (!callback_registered) {
+		CacheRegisterSyscacheCallback(NAMESPACEOID, ResetCachedOids, (Datum)0);
+		callback_registered = true;
+	}
+	if (!OidIsValid(*cache))
+		*cache = get_namespace_oid(name, /*missing_ok=*/true);
+	return *cache;
+}
+
+static Oid
+LookupType(Oid nsp, const char *type_name, Oid *cache) {
+	if (!OidIsValid(*cache) && OidIsValid(nsp))
+		*cache = GetSysCacheOid2(TYPENAMENSP, Anum_pg_type_oid, PointerGetDatum(type_name), ObjectIdGetDatum(nsp));
+	return *cache;
+}
+
+// OID of the `ducklake` schema; InvalidOid before CREATE EXTENSION.
+Oid
+DucklakeNamespaceOid() {
+	return LookupNamespace(PGDUCKLAKE_PG_SCHEMA, &cached_oids.ducklake_namespace);
 }
 
 // pg_duckdb's `duckdb.row` / `duckdb.unresolved_type` (what its read_parquet() & co. return). Statements
@@ -61,25 +82,18 @@ static Oid
 LookupPgDuckdbType(const char *type_name, Oid *cache) {
 	if (OidIsValid(*cache))
 		return *cache;
-	Oid nsp = get_namespace_oid("duckdb", /*missing_ok=*/true);
-	if (!OidIsValid(nsp))
-		return InvalidOid;
-	Oid type_oid = GetSysCacheOid2(TYPENAMENSP, Anum_pg_type_oid, PointerGetDatum(type_name), ObjectIdGetDatum(nsp));
-	if (OidIsValid(type_oid))
-		*cache = type_oid;
-	return type_oid;
+	Oid nsp = InvalidOid;
+	return LookupType(LookupNamespace("duckdb", &nsp), type_name, cache);
 }
 
 static Oid
 PgDuckdbRowOid() {
-	static Oid cached = InvalidOid;
-	return LookupPgDuckdbType("row", &cached);
+	return LookupPgDuckdbType("row", &cached_oids.pg_duckdb_row);
 }
 
 static Oid
 PgDuckdbUnresolvedTypeOid() {
-	static Oid cached = InvalidOid;
-	return LookupPgDuckdbType("unresolved_type", &cached);
+	return LookupPgDuckdbType("unresolved_type", &cached_oids.pg_duckdb_unresolved_type);
 }
 
 // True for a row type whose `r['col']` we deparse as `r.col`: ours or pg_duckdb's.
@@ -90,26 +104,22 @@ IsRowType(Oid type_oid) {
 
 Oid
 DuckdbRowOid() {
-	static Oid cached = InvalidOid;
-	return LookupDucklakeType("row", &cached);
+	return LookupType(DucklakeNamespaceOid(), "row", &cached_oids.row);
 }
 
 Oid
 UnresolvedTypeOid() {
-	static Oid cached = InvalidOid;
-	return LookupDucklakeType("unresolved_type", &cached);
+	return LookupType(DucklakeNamespaceOid(), "unresolved_type", &cached_oids.unresolved_type);
 }
 
 Oid
 DuckdbStructOid() {
-	static Oid cached = InvalidOid;
-	return LookupDucklakeType("struct", &cached);
+	return LookupType(DucklakeNamespaceOid(), "struct", &cached_oids.duckdb_struct);
 }
 
 Oid
 VariantOid() {
-	static Oid cached = InvalidOid;
-	return LookupDucklakeType("variant", &cached);
+	return LookupType(DucklakeNamespaceOid(), "variant", &cached_oids.variant);
 }
 
 // ducklake.variant is a varlena text on the PG side. Mapping it to DuckDB's

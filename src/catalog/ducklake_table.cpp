@@ -731,15 +731,11 @@ DECLARE_PG_FUNCTION(ducklake_drop_table_trigger) {
 
 void
 EnsureDuckLakeTable(Oid relid) {
-	static Oid ducklake_am_oid = InvalidOid;
-	if (!OidIsValid(ducklake_am_oid))
-		ducklake_am_oid = get_am_oid("ducklake", false);
-
 	Relation rel = relation_open(relid, AccessShareLock);
-	Oid am_oid = rel->rd_rel->relam;
+	bool is_ducklake = pgducklake::IsDucklakeRelation(rel);
 	relation_close(rel, AccessShareLock);
 
-	if (am_oid != ducklake_am_oid)
+	if (!is_ducklake)
 		ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
 		                errmsg("table \"%s\" is not a DuckLake table", get_rel_name(relid))));
 }
@@ -1229,9 +1225,19 @@ SyncDroppedTables(const char *sid) {
 	}
 }
 
-const char *
-TableAmGetName(const TableAmRoutine *am) {
-	return am == &ducklake_methods ? PGDUCKLAKE_TABLE_AM : nullptr;
+bool
+IsDucklakeRelation(Relation rel) {
+	return rel->rd_tableam == &ducklake_methods;
+}
+
+bool
+IsDucklakeRelation(Oid relid) {
+	Relation rel = RelationIdGetRelation(relid);
+	if (!RelationIsValid(rel))
+		return false;
+	bool is_ducklake = IsDucklakeRelation(rel);
+	RelationClose(rel);
+	return is_ducklake;
 }
 
 } // namespace pgducklake

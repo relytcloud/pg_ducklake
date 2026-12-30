@@ -379,12 +379,11 @@ Ruleutils::get_create_sorted_index_def(IndexStmt *stmt) {
 		                errmsg("TABLESPACE is not supported for ducklake_sorted indexes")));
 
 	Oid relid = RangeVarGetRelid(stmt->relation, AccessShareLock, false);
-	Oid ducklake_am_oid = get_am_oid("ducklake", false);
 	Relation rel = relation_open(relid, AccessShareLock);
-	Oid rel_am = rel->rd_rel->relam;
+	bool is_ducklake = IsDucklakeRelation(rel);
 	relation_close(rel, AccessShareLock);
 
-	if (rel_am != ducklake_am_oid)
+	if (!is_ducklake)
 		ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
 		                errmsg("table \"%s\" is not a DuckLake table", get_rel_name(relid))));
 

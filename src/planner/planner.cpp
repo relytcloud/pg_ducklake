@@ -1,4 +1,5 @@
 #include "pgducklake/planner/planner.hpp"
+#include "pgducklake/catalog/ducklake_table.hpp"
 #include "pgducklake/types/conversion.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
 
@@ -72,7 +73,7 @@ bool
 IsPostgresTable(Oid relid) {
 	char relkind = get_rel_relkind(relid);
 	return (relkind == RELKIND_RELATION || relkind == RELKIND_PARTITIONED_TABLE) &&
-	       pgducklake::TableAmGetName(relid) == nullptr;
+	       !pgducklake::IsDucklakeRelation(relid);
 }
 
 /* An INSERT into a Postgres table: only its SELECT source runs in DuckDB. */
@@ -562,17 +563,6 @@ PlanNode(Query *parse, int cursor_options, bool throw_error) {
 	result->stmt_len = parse->stmt_len;
 
 	return result;
-}
-
-const char *
-TableAmGetName(Oid relid) {
-	if (relid == InvalidOid) {
-		return nullptr;
-	}
-	auto rel = RelationIdGetRelation(relid);
-	const char *name = TableAmGetName(rel->rd_tableam);
-	RelationClose(rel);
-	return name;
 }
 
 } // namespace pgducklake

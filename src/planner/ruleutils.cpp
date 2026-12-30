@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "pgducklake/catalog/ducklake_fdw.hpp"
+#include "pgducklake/catalog/ducklake_table.hpp"
 #include "pgducklake/catalog/functions.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/pg/relations.hpp"
@@ -20,7 +21,6 @@ extern "C" {
 #include "access/relation.h"
 #include "access/htup_details.h"
 #include "catalog/heap.h"
-#include "catalog/pg_am.h"
 #include "catalog/pg_class.h"
 #include "catalog/pg_collation.h"
 #include "catalog/pg_type.h"
@@ -146,29 +146,13 @@ pgducklake_write_row_refname(StringInfo buf, char *refname, bool is_top_level) {
 	return refname;
 }
 
-static const char *
-get_relation_table_am_name(Oid relam) {
-	if (relam == InvalidOid) {
-		return nullptr;
-	}
-	HeapTuple tp = SearchSysCache1(AMOID, ObjectIdGetDatum(relam));
-	if (!HeapTupleIsValid(tp)) {
-		return nullptr;
-	}
-	Form_pg_am amform = (Form_pg_am)GETSTRUCT(tp);
-	char *result = pstrdup(NameStr(amform->amname));
-	ReleaseSysCache(tp);
-	return result;
-}
-
 /*
- * "db.schema" for a PG schema and table-AM name: the DuckLake catalog for the
- * ducklake table AM, else the "pgduckdb" catalog name (DuckDB-internal, never
- * user-visible), which the worker resolves to a scan by the backend.
+ * "db.schema" for a PG schema: the DuckLake catalog for a DuckLake table, else
+ * the "pgduckdb" catalog name (DuckDB-internal, never user-visible), which the
+ * worker resolves to a scan by the backend.
  */
-const char *
-pgducklake_db_and_schema_string(const char *postgres_schema_name, const char *table_am_name) {
-	bool is_ducklake = table_am_name && strcmp(PGDUCKLAKE_TABLE_AM, table_am_name) == 0;
+static const char *
+DbAndSchemaString(const char *postgres_schema_name, bool is_ducklake) {
 	const char *db_name = is_ducklake ? pgducklake::deparse_catalog : "pgduckdb";
 	return psprintf("%s.%s", quote_identifier(db_name), quote_identifier(postgres_schema_name));
 }
@@ -186,9 +170,7 @@ pgducklake_relation_name(Oid relation_oid) {
 	Form_pg_class relation = (Form_pg_class)GETSTRUCT(tp);
 	const char *relname = NameStr(relation->relname);
 	const char *postgres_schema_name = get_namespace_name_or_temp(relation->relnamespace);
-	const char *table_am_name = get_relation_table_am_name(relation->relam);
-
-	const char *db_and_schema = pgducklake_db_and_schema_string(postgres_schema_name, table_am_name);
+	const char *db_and_schema = DbAndSchemaString(postgres_schema_name, pgducklake::IsDucklakeRelation(relation_oid));
 
 	char *result = psprintf("%s.%s", db_and_schema, quote_identifier(relname));
 
@@ -386,16 +368,14 @@ namespace pgducklake {
 
 /*
  * DuckDB CREATE TABLE for the relation. UNIQUE/PRIMARY KEY are excluded because
- * they would trigger PG index creation; the catalog name comes from
- * TableAmGetName.
+ * they would trigger PG index creation.
  */
 std::string
 Ruleutils::get_tabledef(Oid relation_oid) {
 	Relation relation = relation_open(relation_oid, AccessShareLock);
 	const char *relation_name = pgducklake_relation_name(relation_oid);
 	const char *postgres_schema_name = get_namespace_name_or_temp(relation->rd_rel->relnamespace);
-	const char *duckdb_table_am_name = pgducklake::TableAmGetName(relation->rd_tableam);
-	const char *db_and_schema = pgducklake_db_and_schema_string(postgres_schema_name, duckdb_table_am_name);
+	const char *db_and_schema = DbAndSchemaString(postgres_schema_name, pgducklake::IsDucklakeRelation(relation));
 
 	StringInfoData buffer;
 	initStringInfo(&buffer);
@@ -512,7 +492,7 @@ Ruleutils::get_tabledef(Oid relation_oid) {
 
 	appendStringInfoString(&buffer, ")");
 
-	if (pgducklake::TableAmGetName(relation->rd_tableam) == nullptr) {
+	if (!pgducklake::IsDucklakeRelation(relation)) {
 		elog(ERROR, "Relation %u uses a table AM not registered with pg_ducklake", relation_oid);
 	}
 
@@ -535,8 +515,7 @@ Ruleutils::get_rename_relationdef(Oid relation_oid, RenameStmt *rename_stmt) {
 	Relation relation = relation_open(relation_oid, AccessShareLock);
 
 	const char *postgres_schema_name = get_namespace_name_or_temp(relation->rd_rel->relnamespace);
-	const char *duckdb_table_am_name = pgducklake::TableAmGetName(relation->rd_tableam);
-	const char *db_and_schema = pgducklake_db_and_schema_string(postgres_schema_name, duckdb_table_am_name);
+	const char *db_and_schema = DbAndSchemaString(postgres_schema_name, pgducklake::IsDucklakeRelation(relation));
 	const char *old_table_name = psprintf("%s.%s", db_and_schema, quote_identifier(rename_stmt->relation->relname));
 
 	const char *relation_type = "TABLE";

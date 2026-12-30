@@ -2,6 +2,7 @@
  * bypass DuckDB and write straight into the inlined data table. */
 
 #include "pgducklake/write/direct_insert.hpp"
+#include "pgducklake/catalog/ducklake_table.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/metadata_manager.hpp"
@@ -420,14 +421,8 @@ CheckDucklakeInsertSafety(Query *parse) {
 		return false;
 	}
 
-	static Oid ducklake_am_oid = InvalidOid;
-	if (!OidIsValid(ducklake_am_oid))
-		ducklake_am_oid = get_am_oid("ducklake", true);
-	if (!OidIsValid(ducklake_am_oid))
-		return false;
-
 	Relation target_rel = relation_open(target_rte->relid, AccessShareLock);
-	if (target_rel->rd_rel->relam != ducklake_am_oid) {
+	if (!IsDucklakeRelation(target_rel)) {
 		relation_close(target_rel, AccessShareLock);
 		return false;
 	}
@@ -525,16 +520,9 @@ CheckInsertPreconditions(Query *parse, InsertPreconditionResult *result_out, Dir
 
 	Oid target_oid = target_rte->relid;
 
-	static Oid ducklake_am_oid = InvalidOid;
-	if (!OidIsValid(ducklake_am_oid))
-		ducklake_am_oid = get_am_oid("ducklake", true);
-	if (!OidIsValid(ducklake_am_oid))
-		return false; /* gating: extension not fully initialized */
-
 	Relation target_rel = relation_open(target_oid, AccessShareLock);
-	Oid am_oid = target_rel->rd_rel->relam;
 
-	if (am_oid != ducklake_am_oid) {
+	if (!IsDucklakeRelation(target_rel)) {
 		relation_close(target_rel, AccessShareLock);
 		return false; /* gating: not a ducklake table */
 	}

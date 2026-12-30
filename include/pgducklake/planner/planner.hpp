@@ -18,8 +18,4 @@ bool IsPostgresInsert(const Query *query);
 // Caller must ensure `query` modifies a Postgres table.
 bool IsAllowedPostgresInsert(Query *query, bool throw_error = false);
 
-// "ducklake" for the ducklake table AM, nullptr for any other (ducklake_table.cpp).
-const char *TableAmGetName(const TableAmRoutine *am);
-const char *TableAmGetName(Oid relid);
-
 } // namespace pgducklake

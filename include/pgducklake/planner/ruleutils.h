@@ -56,7 +56,6 @@ void pgducklake_add_tablesample_percent(const char *tsm_name, StringInfo buf, in
 char *pgducklake_relation_name(Oid relid);
 char *pgducklake_query_relation_name(Oid relid);
 char *pgducklake_get_querydef(Query *);
-const char *pgducklake_db_and_schema_string(const char *postgres_schema_name, const char *table_am_name);
 
 /*
  * CREATE/ALTER/RENAME TABLE deparsers and their customization points live on

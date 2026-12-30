@@ -1,4 +1,5 @@
 #include "pgducklake/write/volatile_buffer.hpp"
+#include "pgducklake/catalog/ducklake_table.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/planner/planner.hpp"
@@ -1352,7 +1353,7 @@ AlterVolatileBufferOption(AlterTableStmt *stmt) {
 	if (!rel)
 		return true;
 	Oid relid = RelationGetRelid(rel);
-	if (rel->rd_rel->relam != get_am_oid("ducklake", false))
+	if (!IsDucklakeRelation(rel))
 		ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
 		                errmsg("\"%s\" is not a DuckLake table", RelationGetRelationName(rel))));
 #if PG_VERSION_NUM >= 160000
