@@ -13,9 +13,9 @@ extern "C" {
 
 namespace pgducklake {
 
-char *default_table_path = strdup("");
-char *allowed_directories = strdup("");
-char *azure_transport_option_type = strdup("");
+char *default_table_path = nullptr;
+char *allowed_directories = nullptr;
+char *azure_transport_option_type = nullptr;
 double vacuum_delete_threshold = 0.1;
 bool enable_direct_insert = true;
 bool ctas_skip_data = false;
@@ -42,9 +42,9 @@ static const struct config_enum_entry native_writer_test_fault_options[] = {
 
 bool enable_metadata_sync = true;
 
-char *superuser_role = strdup("ducklake_superuser");
-char *writer_role = strdup("ducklake_writer");
-char *reader_role = strdup("ducklake_reader");
+char *superuser_role = nullptr;
+char *writer_role = nullptr;
+char *reader_role = nullptr;
 
 bool maintenance_enabled = true;
 int maintenance_naptime = 60;
@@ -57,9 +57,9 @@ bool maintenance_cleanup_old_files = false;
 int max_worker_sessions = 8;
 int worker_threads = -1;
 int worker_memory_limit = 0;
-char *worker_temp_directory = strdup("");
-char *worker_oom_score_adj = strdup("");
-char *worker_duckdb_settings = strdup("");
+char *worker_temp_directory = nullptr;
+char *worker_oom_score_adj = nullptr;
+char *worker_duckdb_settings = nullptr;
 int worker_page_size = 1024;
 int worker_arena_pages = 64;
 int worker_reserved_pages = 1;

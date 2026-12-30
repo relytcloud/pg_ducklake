@@ -271,8 +271,6 @@ IsSecretFdwServer(const char *servername) {
 	return fdw_oid != InvalidOid && server->fdwid == fdw_oid;
 }
 
-bool secret_callback_configured = false;
-
 void
 #if PG_VERSION_NUM >= 190000
 InvalidateSecretsCallback(Datum, SysCacheIdentifier, uint32) {
@@ -381,10 +379,6 @@ CaptureSecretServer(Node *parsetree) {
 
 void
 InitSecrets() {
-	if (secret_callback_configured) {
-		return;
-	}
-	secret_callback_configured = true;
 	CacheRegisterSyscacheCallback(USERMAPPINGOID, InvalidateSecretsCallback, (Datum)0);
 	CacheRegisterSyscacheCallback(FOREIGNSERVEROID, InvalidateSecretsCallback, (Datum)0);
 }

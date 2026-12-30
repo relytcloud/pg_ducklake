@@ -4,7 +4,6 @@
 #include <pthread.h>
 #include <iomanip>
 #include <sstream>
-#include <stdexcept>
 
 extern "C" {
 #include "postgres.h"
@@ -32,36 +31,21 @@ ThrowQueryInterrupt(const char *name) {
 	pg::ThrowWithSqlState(duckdb::ExceptionType::EXECUTOR, "57014", "Query cancelled");
 }
 
-ThreadSignalBlockGuard::ThreadSignalBlockGuard() : _blocked(false), _saved_set() {
+ThreadSignalBlockGuard::ThreadSignalBlockGuard() : _saved_set() {
 	sigset_t new_set;
 	if (sigfillset(&new_set) < 0) {
-		throw std::runtime_error("sigfillset() failed");
+		throw duckdb::InternalException("sigfillset() failed");
 	}
 
 	const int err = pthread_sigmask(SIG_BLOCK, &new_set, &_saved_set);
 	if (err != 0) {
-		throw std::runtime_error("pthread_sigmask(SIG_BLOCK) failed");
+		throw duckdb::InternalException("pthread_sigmask(SIG_BLOCK) failed");
 	}
-
-	_blocked = true;
 }
 
 ThreadSignalBlockGuard::~ThreadSignalBlockGuard() {
-	unblock();
-}
-
-void
-ThreadSignalBlockGuard::unblock() {
-	if (!_blocked) {
-		return;
-	}
-
-	const int err = pthread_sigmask(SIG_SETMASK, &_saved_set, /*old_set*/ nullptr);
-	if (err != 0) {
-		throw std::runtime_error("pthread_sigmask(SIG_SETMASK) failed");
-	}
-
-	_blocked = false;
+	// Restoring a mask pthread_sigmask() returned cannot fail.
+	pthread_sigmask(SIG_SETMASK, &_saved_set, /*old_set*/ nullptr);
 }
 
 } // namespace pgducklake

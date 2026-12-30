@@ -11,7 +11,7 @@ namespace pgducklake {
 class DuckDBManager {
 public:
 	DuckDBManager()
-	    : database(nullptr), connection(nullptr), duckdb_temp_directory(strdup("")), duckdb_maximum_memory(0),
+	    : database(nullptr), connection(nullptr), duckdb_temp_directory(nullptr), duckdb_maximum_memory(0),
 	      duckdb_threads(1) {
 	}
 

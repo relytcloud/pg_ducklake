@@ -284,7 +284,7 @@ void ResetWorkerSession();
 // Why `value` cannot be ducklake.worker_duckdb_settings, as far as that shows without an engine; empty if it can.
 std::string CheckWorkerDuckdbSettings(const char *value);
 
-// _PG_init: construct the singleton and register its hooks.
+// _PG_init: the worker's shared memory hooks and the backend's transaction callbacks.
 void InitDuckdbWorker();
 
 } // namespace pgducklake

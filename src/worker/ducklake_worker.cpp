@@ -827,14 +827,6 @@ ParseBackendTag(const std::string &tag) {
 	        tag.substr(pid_end + 1, generation_end - pid_end - 1), tag.substr(generation_end + 1)};
 }
 
-void
-RunOrThrow(duckdb::Connection &con, const std::string &sql) {
-	auto result = con.Query(sql);
-	if (result->HasError()) {
-		result->ThrowError();
-	}
-}
-
 /*
  * Session thread. The attach reads DuckLake metadata through the session's
  * backend, so the mutex is not held across it; a backend starts one query at
@@ -856,11 +848,11 @@ EnsureBackendCatalog(duckdb::Connection &con, const BackendTag &tag) {
 	duckdb::Connection attach(*con.context->db);
 	SetConnectionId(*attach.context, ConnectionId(*con.context));
 	auto name = duckdb::SQLIdentifier::ToString(tag.catalog);
-	RunOrThrow(attach, "DETACH DATABASE IF EXISTS " + name);
+	DuckDBQueryOrThrow(*attach.context, "DETACH DATABASE IF EXISTS " + name);
 	// Its own metadata catalog: no session touches another attach.
-	RunOrThrow(attach, "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " + name +
-	                       " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED ", METADATA_CATALOG " + name +
-	                       tag.attach_options + ")");
+	DuckDBQueryOrThrow(*attach.context, "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " + name +
+	                                        " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED ", METADATA_CATALOG " +
+	                                        name + tag.attach_options + ")");
 	std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
 	g_backend_catalogs[tag.catalog].generation = tag.generation;
 }
@@ -885,7 +877,7 @@ DetachDeadBackendCatalogs() {
 	}
 	duckdb::Connection con(DuckDBManager::Get().GetDatabase());
 	for (auto &catalog : dead) {
-		RunOrThrow(con, "DETACH DATABASE IF EXISTS " + duckdb::SQLIdentifier::ToString(catalog));
+		DuckDBQueryOrThrow(*con.context, "DETACH DATABASE IF EXISTS " + duckdb::SQLIdentifier::ToString(catalog));
 	}
 }
 
@@ -936,7 +928,7 @@ DuckLakeWorker::ConfigureSession(duckdb::Connection &con, const pgducklake::Quer
 		has_table_path |= setting.first == "ducklake_default_table_path";
 	}
 	if (!has_table_path) {
-		RunOrThrow(con, "RESET SESSION ducklake_default_table_path");
+		DuckDBQueryOrThrow(*con.context, "RESET SESSION ducklake_default_table_path");
 	}
 	pgducklake::DuckdbWorker::ConfigureSession(con, frame);
 }
@@ -1093,14 +1085,14 @@ ApplyWorkerDuckdbSettings(duckdb::Connection &con) {
 				lock = sql;
 				continue;
 			}
-			RunOrThrow(con, sql);
+			DuckDBQueryOrThrow(*con.context, sql);
 		}
 		if (lock.empty()) {
 			return;
 		}
 		name = "lock_configuration";
 		auto user_allowed = config.GetAllowedConfigs();
-		RunOrThrow(con, lock);
+		DuckDBQueryOrThrow(*con.context, lock);
 		if (!duckdb::Settings::Get<duckdb::LockConfigurationSetting>(config)) {
 			return;
 		}
@@ -1305,13 +1297,10 @@ ApplyOomScoreAdj() {
 
 static void
 LogEngineLimits(duckdb::Connection &con) {
-	auto result = con.Query(R"(
+	auto result = DuckDBQueryOrThrow(*con.context, R"(
 		SELECT current_setting('memory_limit'), current_setting('temp_directory'),
 		       current_setting('max_temp_directory_size'), current_setting('threads')::VARCHAR
 	)");
-	if (result->HasError()) {
-		result->ThrowError();
-	}
 	auto chunk = result->Fetch();
 	auto value = [&](duckdb::idx_t column) {
 		return chunk->GetValue(column, 0).ToString();

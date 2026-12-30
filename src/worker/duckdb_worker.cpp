@@ -3,6 +3,7 @@
 #include "pgducklake/pg/guards.hpp"
 #include "pgducklake/pg/wrappers.hpp"
 #include "pgducklake/types/conversion.hpp"
+#include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/worker_protocol.hpp"
 
 #include <algorithm>
@@ -1874,10 +1875,7 @@ DuckdbWorker::GetStats(Stats &stats) {
 void
 DuckdbWorker::ConfigureSession(duckdb::Connection &con, const QueryFrame &frame) {
 	for (auto &setting : frame.settings) {
-		auto result = con.Query("SET " + setting.first + " = " + setting.second.ToSQLString());
-		if (result->HasError()) {
-			result->ThrowError();
-		}
+		DuckDBQueryOrThrow(*con.context, "SET " + setting.first + " = " + setting.second.ToSQLString());
 	}
 }
 

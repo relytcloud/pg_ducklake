@@ -155,10 +155,8 @@ public:
 
 	explicit ThreadSignalBlockGuard();
 	~ThreadSignalBlockGuard();
-	void unblock();
 
 private:
-	bool _blocked;
 	sigset_t _saved_set;
 };
 

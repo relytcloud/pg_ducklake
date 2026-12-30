@@ -22,7 +22,7 @@
 #define pg_get_statisticsobjdef_string   pgducklake_pg_get_statisticsobjdef_string
 #define get_list_partvalue_string        pgducklake_get_list_partvalue_string
 
-/* Relations inside a deparsed query may be replaced by a query-relation hook. */
+/* A relation inside a deparsed query may be replaced by a FROM item that also reads its volatile buffer. */
 #define generate_qualified_relation_name          pgducklake_relation_name
 #define generate_relation_name(relid, namespaces) pgducklake_query_relation_name(relid)
 
