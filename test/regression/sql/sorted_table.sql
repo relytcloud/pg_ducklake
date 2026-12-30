@@ -155,6 +155,16 @@ INSERT INTO sort_quoted VALUES (2, 1, 'B'), (1, 2, 'A');
 SELECT * FROM sort_quoted ORDER BY "My Col";
 DROP TABLE sort_quoted;
 
+-- 22. set_sort / reset_sort on a table whose schema is not on the search_path
+CREATE SCHEMA "Sort Schema";
+CREATE TABLE "Sort Schema".sort_far (a int, b int) USING ducklake;
+CALL ducklake.set_sort('"Sort Schema".sort_far'::regclass, 'a');
+CALL ducklake.set_sort('"Sort Schema".sort_far'::regclass, 'b DESC');
+SELECT indexrelid::regclass FROM pg_index WHERE indrelid = '"Sort Schema".sort_far'::regclass;
+CALL ducklake.reset_sort('"Sort Schema".sort_far'::regclass);
+SELECT count(*) FROM pg_index WHERE indrelid = '"Sort Schema".sort_far'::regclass;
+DROP SCHEMA "Sort Schema" CASCADE;
+
 -- Cleanup
 DROP TABLE sort_idx_basic;
 DROP INDEX sort_idx_multi_renamed;

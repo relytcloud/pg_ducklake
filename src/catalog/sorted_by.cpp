@@ -533,7 +533,9 @@ DropSortedIndexForTable(Oid relid) {
 		Oid idx_oid = DatumGetObjectId(SPI_getbinval(rows->vals[i], rows->tupdesc, 1, &isnull));
 		if (isnull)
 			continue;
-		SPI_exec(psprintf("DROP INDEX %s", quote_identifier(get_rel_name(idx_oid))), 0);
+		char *index_name =
+		    quote_qualified_identifier(get_namespace_name(get_rel_namespace(idx_oid)), get_rel_name(idx_oid));
+		SPI_exec(psprintf("DROP INDEX %s", index_name), 0);
 	}
 }
 

@@ -232,6 +232,26 @@ SELECT * FROM sort_quoted ORDER BY "My Col";
 (2 rows)
 
 DROP TABLE sort_quoted;
+-- 22. set_sort / reset_sort on a table whose schema is not on the search_path
+CREATE SCHEMA "Sort Schema";
+CREATE TABLE "Sort Schema".sort_far (a int, b int) USING ducklake;
+CALL ducklake.set_sort('"Sort Schema".sort_far'::regclass, 'a');
+CALL ducklake.set_sort('"Sort Schema".sort_far'::regclass, 'b DESC');
+SELECT indexrelid::regclass FROM pg_index WHERE indrelid = '"Sort Schema".sort_far'::regclass;
+          indexrelid          
+------------------------------
+ "Sort Schema".sort_far_b_idx
+(1 row)
+
+CALL ducklake.reset_sort('"Sort Schema".sort_far'::regclass);
+SELECT count(*) FROM pg_index WHERE indrelid = '"Sort Schema".sort_far'::regclass;
+ count 
+-------
+     0
+(1 row)
+
+DROP SCHEMA "Sort Schema" CASCADE;
+NOTICE:  drop cascades to table "Sort Schema".sort_far
 -- Cleanup
 DROP TABLE sort_idx_basic;
 DROP INDEX sort_idx_multi_renamed;
