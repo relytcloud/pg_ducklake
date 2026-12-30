@@ -1397,7 +1397,7 @@ AppendString(duckdb::Vector &result, Datum value, idx_t offset) {
 	auto data = duckdb::FlatVector::GetDataMutable<duckdb::string_t>(result);
 	data[offset] = duckdb::StringVector::AddString(result, str);
 	if (should_free) {
-		duckdb_free(reinterpret_cast<void *>(v));
+		pfree(DatumGetPointer(v));
 	}
 }
 
@@ -1412,7 +1412,7 @@ AppendJsonb(duckdb::Vector &result, Datum value, idx_t offset) {
 	auto data = duckdb::FlatVector::GetDataMutable<duckdb::string_t>(result);
 	data[offset] = duckdb::StringVector::AddString(result, json_str, str->len);
 	if (should_free) {
-		duckdb_free(reinterpret_cast<void *>(v));
+		pfree(DatumGetPointer(v));
 	}
 }
 
@@ -1423,7 +1423,7 @@ AppendBit(duckdb::Vector &result, Datum value, idx_t offset) {
 	Datum v = DetoastPostgresDatumInline(value, buf, &should_free);
 	Append<duckdb::bitstring_t>(result, duckdb::Bit::ToBit(DatumGetBitString(v)), offset);
 	if (should_free) {
-		duckdb_free(reinterpret_cast<void *>(v));
+		pfree(DatumGetPointer(v));
 	}
 }
 
@@ -1438,7 +1438,7 @@ AppendBlob(duckdb::Vector &result, Datum value, idx_t offset) {
 	auto data = duckdb::FlatVector::GetDataMutable<duckdb::string_t>(result);
 	data[offset] = duckdb::StringVector::AddStringOrBlob(result, s);
 	if (should_free) {
-		duckdb_free(reinterpret_cast<void *>(v));
+		pfree(DatumGetPointer(v));
 	}
 }
 
@@ -1576,7 +1576,7 @@ AppendDecimal(duckdb::Vector &result, Datum value, idx_t offset) {
 		Append<T>(result, ConvertDecimal<T>(numeric_var), offset);
 	}
 	if (should_free) {
-		duckdb_free(reinterpret_cast<void *>(v));
+		pfree(DatumGetPointer(v));
 	}
 }
 
@@ -1649,7 +1649,7 @@ AppendList(duckdb::Vector &result, Datum value, idx_t offset) {
 		ConvertPostgresToDuckValue(elem_type, elems[i], *vec, dest_idx);
 	}
 	if (should_free) {
-		duckdb_free(reinterpret_cast<void *>(detoasted_value));
+		pfree(DatumGetPointer(detoasted_value));
 	}
 }
 

@@ -20,6 +20,7 @@ test: native_producer_semantics
 test: copy_from
 test: insert_cte
 test: insert_postgres_table
+test: toast_scan
 test: insert_select_duckdb_row
 test: ctas
 test: gucs
