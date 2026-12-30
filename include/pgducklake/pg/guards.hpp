@@ -2,11 +2,12 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/error_data.hpp"
-#include "pgducklake/worker/duckdb_instance.hpp"
+#include "duckdb.hpp"
 #include "pgducklake/pg/error_data.hpp"
 #include "pgducklake/pg/logger.hpp"
 
 #include <setjmp.h>
+#include <signal.h>
 
 #include "pgducklake/pg/cpp_only_file.hpp" // Must be last include.
 
@@ -143,5 +144,22 @@ InterruptIfOpen(duckdb::ClientContext &context, Result &result) {
  * Main thread only, and only after DuckDB stopped executing the query: a termination exits the process from here.
  */
 [[noreturn]] void ThrowQueryInterrupt(const char *name);
+
+// Blocks all signals for the calling thread; threads it creates meanwhile inherit the mask.
+class ThreadSignalBlockGuard {
+public:
+	ThreadSignalBlockGuard(const ThreadSignalBlockGuard &) = delete;
+	ThreadSignalBlockGuard(ThreadSignalBlockGuard &&) = delete;
+	ThreadSignalBlockGuard &operator=(const ThreadSignalBlockGuard &) = delete;
+	ThreadSignalBlockGuard &operator=(ThreadSignalBlockGuard &&) = delete;
+
+	explicit ThreadSignalBlockGuard();
+	~ThreadSignalBlockGuard();
+	void unblock();
+
+private:
+	bool _blocked;
+	sigset_t _saved_set;
+};
 
 } // namespace pgducklake

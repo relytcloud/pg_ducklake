@@ -3,9 +3,10 @@
 #include "pgducklake/catalog/create_options.hpp"
 #include "pgducklake/write/direct_insert.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
-#include "pgducklake/worker/ducklake_worker.hpp"
+#include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/catalog/ducklake_fdw.hpp"
 #include "pgducklake/catalog/ducklake_table.hpp"
+#include "pgducklake/planner/ddl_ruleutils.hpp"
 #include "pgducklake/types/ducklake_types.hpp"
 #include "pgducklake/catalog/functions.hpp"
 #include "pgducklake/guc.hpp"
@@ -15,7 +16,6 @@
 #include <string>
 
 #include "pgducklake/planner/planner.hpp"
-#include "pgducklake/planner/table_am.hpp"
 
 extern "C" {
 #include "postgres.h"

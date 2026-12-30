@@ -1,6 +1,6 @@
 #pragma once
 
-#include "pgducklake/worker/duckdb_instance.hpp"
+#include "duckdb.hpp"
 
 #include <exception>
 #include <string>
@@ -8,10 +8,22 @@
 namespace pgducklake {
 
 /* The engine of the shared duckdb worker. Backends have none: they dispatch to the worker. */
-class DuckDBManager : public DuckDBInstance {
+class DuckDBManager {
 public:
+	DuckDBManager()
+	    : database(nullptr), connection(nullptr), duckdb_temp_directory(strdup("")), duckdb_maximum_memory(0),
+	      duckdb_threads(1) {
+	}
+
 	// Worker only.
 	static DuckDBManager &Get();
+
+	inline duckdb::DuckDB &
+	GetDatabase() {
+		return *database;
+	}
+
+	duckdb::Connection *GetConnection();
 
 	// Mark cached secrets stale (next GetConnection reloads them). No-op if the
 	// instance is not yet initialized. Called from syscache invalidation.
@@ -29,16 +41,34 @@ public:
 	// The per-table override if one is set, else ducklake.default_table_path.
 	static std::string DesiredTablePath();
 
-protected:
-	void ConfigureDatabase(duckdb::DBConfig &config) override;
-	void OnPostInit(duckdb::ClientContext &context) override;
-	// Reloads S3/Azure secrets per GetConnection so a catalog change reaches the
-	// next session; OnPostInit runs once per instance and would miss it.
-	void RefreshConnectionState(duckdb::ClientContext &context) override;
+	static duckdb::unique_ptr<duckdb::QueryResult> QueryOrThrow(duckdb::ClientContext &context,
+	                                                            const std::string &query);
 
 private:
+	DuckDBManager(const DuckDBManager &) = delete;
+	DuckDBManager &operator=(const DuckDBManager &) = delete;
+
+	void Initialize();
+	void InitializeDatabase();
+	// Before the instance is created.
+	void ConfigureDatabase(duckdb::DBConfig &config);
+	void OnPostInit(duckdb::ClientContext &context);
+	// Reloads S3/Azure secrets per GetConnection so a catalog change reaches the
+	// next session; OnPostInit runs once per instance and would miss it.
+	void RefreshConnectionState(duckdb::ClientContext &context);
+
 	void DropSecrets(duckdb::ClientContext &context);
 	void LoadSecrets(duckdb::ClientContext &context);
+
+	// Raw pointer: deleted only when initialization fails, never at process exit.
+	duckdb::DuckDB *database;
+	duckdb::unique_ptr<duckdb::Connection> connection;
+
+	char *duckdb_temp_directory;
+	// Max memory DuckDB can use in MB (e.g., 4096 for 4GB)
+	int duckdb_maximum_memory;
+	// Max DuckDB threads. -1 leaves DuckDB's default (all cores).
+	int duckdb_threads;
 
 	bool secrets_valid_ = false;
 	static duckdb::unique_ptr<DuckDBManager> instance_;

@@ -3,7 +3,7 @@
 #include "duckdb.hpp"
 
 #include "pgducklake/types/conversion.hpp"
-#include "pgducklake/worker/ducklake_worker.hpp"
+#include "pgducklake/worker/duckdb_worker.hpp"
 
 extern "C" {
 #include "postgres.h"
@@ -38,7 +38,6 @@ extern "C" {
 
 #include "pgducklake/pg/error_data.hpp"
 #include "pgducklake/planner/custom_scan.hpp"
-#include "pgducklake/planner/table_am.hpp"
 #include "pgducklake/vendor/pg_list.hpp"
 #include "pgducklake/pg/cpp_wrapper.hpp"
 
@@ -575,6 +574,24 @@ PlanNode(Query *parse, int cursor_options, bool throw_error) {
 	result->stmt_len = parse->stmt_len;
 
 	return result;
+}
+
+table_am_get_name_hook_t table_am_get_name_hook = nullptr;
+
+const char *
+TableAmGetName(const TableAmRoutine *am) {
+	return table_am_get_name_hook ? table_am_get_name_hook(am) : nullptr;
+}
+
+const char *
+TableAmGetName(Oid relid) {
+	if (relid == InvalidOid) {
+		return nullptr;
+	}
+	auto rel = RelationIdGetRelation(relid);
+	const char *name = TableAmGetName(rel->rd_tableam);
+	RelationClose(rel);
+	return name;
 }
 
 } // namespace pgducklake

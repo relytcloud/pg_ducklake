@@ -1,12 +1,16 @@
 #include "pgducklake/pg/guards.hpp"
 
+#include <pthread.h>
 #include <iomanip>
 #include <sstream>
+#include <stdexcept>
 
-#include "pgducklake/pg/interrupts.hpp"
-#include "pgducklake/worker/duckdb_instance.hpp"
+#include "pgducklake/pg/wrappers.hpp"
 
-#include "duckdb/parser/parser.hpp"
+extern "C" {
+#include "postgres.h"
+#include "libpq/pqsignal.h"
+}
 
 namespace pgducklake {
 
@@ -29,70 +33,36 @@ ThrowQueryInterrupt(const char *name) {
 	pg::ThrowWithSqlState(duckdb::ExceptionType::EXECUTOR, "57014", "Query cancelled");
 }
 
-// Stops a statement that DuckDB still executes or that failed, and destroys its result.
-static void
-StopStatement(duckdb::ClientContext &context, duckdb::unique_ptr<duckdb::QueryResult> &res) {
-	bool interrupted = res && InterruptIfOpen(context, *res);
-	res.reset();
-	// Only clear an interrupt raised here: the flag can be the abort signal of another query.
-	if (interrupted) {
-		context.ClearInterrupt();
+ThreadSignalBlockGuard::ThreadSignalBlockGuard() : _blocked(false), _saved_set() {
+	sigset_t new_set;
+	if (sigfillset(&new_set) < 0) {
+		throw std::runtime_error("sigfillset() failed");
 	}
+
+	const int err = pthread_sigmask(SIG_BLOCK, &new_set, &_saved_set);
+	if (err != 0) {
+		throw std::runtime_error("pthread_sigmask(SIG_BLOCK) failed");
+	}
+
+	_blocked = true;
 }
 
-/*
- * Executes a statement and materializes its result. The main thread reaches no CHECK_FOR_INTERRUPTS() while
- * DuckDB executes, so poll for a cancel or termination in between the DuckDB tasks it runs.
- */
-static duckdb::unique_ptr<duckdb::QueryResult>
-ExecuteStatement(duckdb::ClientContext &context, duckdb::unique_ptr<duckdb::SQLStatement> statement) {
-	duckdb::unique_ptr<duckdb::QueryResult> res;
-	try {
-		res = context.Submit(std::move(statement), duckdb::QueryParameters());
-		if (!res->HasError()) {
-			res->Materialize();
-			while (!duckdb::IsTerminal(res->ExecuteTask())) {
-				if (pg::QueryInterruptPending()) {
-					StopStatement(context, res);
-					ThrowQueryInterrupt("QueryOrThrow");
-				}
-			}
-		}
-	} catch (...) {
-		StopStatement(context, res);
-		throw;
-	}
-	if (res->HasError()) {
-		res->ThrowError();
-	}
-	return res;
+ThreadSignalBlockGuard::~ThreadSignalBlockGuard() {
+	unblock();
 }
 
-duckdb::unique_ptr<duckdb::QueryResult>
-DuckDBInstance::QueryOrThrow(duckdb::ClientContext &context, const std::string &query) {
-	duckdb::Parser parser(context);
-	try {
-		parser.ParseQuery(query);
-	} catch (std::exception &ex) {
-		// Point to the location of the error in the query, like ClientContext::Query() does.
-		duckdb::ErrorData error(ex);
-		error.AddErrorLocation(query);
-		error.Throw();
-	}
-	auto statements = std::move(parser.statements);
-	if (statements.empty()) {
-		auto res = context.Query(query, duckdb::QueryParameters());
-		if (res->HasError()) {
-			res->ThrowError();
-		}
-		return res;
+void
+ThreadSignalBlockGuard::unblock() {
+	if (!_blocked) {
+		return;
 	}
 
-	duckdb::unique_ptr<duckdb::QueryResult> res;
-	for (auto &statement : statements) {
-		res = ExecuteStatement(context, std::move(statement));
+	const int err = pthread_sigmask(SIG_SETMASK, &_saved_set, /*old_set*/ nullptr);
+	if (err != 0) {
+		throw std::runtime_error("pthread_sigmask(SIG_SETMASK) failed");
 	}
-	return res;
+
+	_blocked = false;
 }
 
 } // namespace pgducklake

@@ -4,10 +4,9 @@
 #include <vector>
 
 #include "pgducklake/planner/ddl_ruleutils.hpp"
-#include "pgducklake/pg/locale.hpp"
+#include "pgducklake/pg/wrappers.hpp"
 #include "pgducklake/pg/relations.hpp"
-#include "pgducklake/pg/string_utils.hpp"
-#include "pgducklake/planner/table_am.hpp"
+#include "pgducklake/planner/planner.hpp"
 #include "pgducklake/types/conversion.hpp"
 
 extern "C" {
@@ -501,7 +500,7 @@ namespace pgducklake {
  * table_am_get_name_hook.
  */
 std::string
-DuckdbRuleutils::get_tabledef(Oid relation_oid) {
+Ruleutils::get_tabledef(Oid relation_oid) {
 	Relation relation = relation_open(relation_oid, AccessShareLock);
 	const char *relation_name = pgducklake_relation_name(relation_oid);
 	const char *postgres_schema_name = get_namespace_name_or_temp(relation->rd_rel->relnamespace);
@@ -637,7 +636,7 @@ DuckdbRuleutils::get_tabledef(Oid relation_oid) {
 }
 
 std::string
-DuckdbRuleutils::get_rename_relationdef(Oid relation_oid, RenameStmt *rename_stmt) {
+Ruleutils::get_rename_relationdef(Oid relation_oid, RenameStmt *rename_stmt) {
 	if (rename_stmt->renameType != OBJECT_TABLE && rename_stmt->renameType != OBJECT_VIEW &&
 	    rename_stmt->renameType != OBJECT_COLUMN) {
 		elog(ERROR, "Only renaming tables and columns is supported in DuckDB");
@@ -677,7 +676,7 @@ DuckdbRuleutils::get_rename_relationdef(Oid relation_oid, RenameStmt *rename_stm
  * subcommand is emitted as its own ALTER TABLE.
  */
 std::string
-DuckdbRuleutils::get_alter_tabledef(Oid relation_oid, AlterTableStmt *alter_stmt) {
+Ruleutils::get_alter_tabledef(Oid relation_oid, AlterTableStmt *alter_stmt) {
 	Relation relation = relation_open(relation_oid, AccessShareLock);
 	const char *relation_name = pgducklake_relation_name(relation_oid);
 

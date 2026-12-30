@@ -2,7 +2,7 @@
 
 #include "pgducklake/constants.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
-#include "pgducklake/worker/ducklake_worker.hpp"
+#include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/types/ducklake_types.hpp"
 #include "pgducklake/guc.hpp"
 

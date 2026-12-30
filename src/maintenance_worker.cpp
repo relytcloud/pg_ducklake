@@ -7,9 +7,8 @@
 
 #include "pgducklake/constants.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
-#include "pgducklake/worker/ducklake_worker.hpp"
+#include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/guc.hpp"
-#include "pgducklake/maintenance_worker.hpp"
 #include "pgducklake/write/volatile_buffer.hpp"
 
 #include <string>

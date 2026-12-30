@@ -1,4 +1,5 @@
 #include "pgducklake/constants.hpp"
+#include "pgducklake/planner/ddl_ruleutils.hpp"
 #include "pgducklake/types/ducklake_types.hpp"
 
 #include <string>
@@ -163,7 +164,7 @@ ConvertDuckToPostgresValueHook(Oid pg_oid, duckdb::Value &value, TupleTableSlot 
 	return false;
 }
 
-// pgducklake_ruleutils.h deparse hooks: each declines for non-pg_ducklake nodes so pgducklake falls through.
+// planner/ruleutils.h deparse hooks: each declines for non-pg_ducklake nodes so the deparser falls through.
 
 static bool
 IsFakeTypeHook(Oid type_oid) {
@@ -227,8 +228,7 @@ StripFirstSubscriptHook(SubscriptingRef *sbsref, StringInfo buf) {
 }
 
 // Map ducklake.variant to "VARIANT" in the CREATE TABLE deparser so DuckDB stores
-// LogicalTypeId::VARIANT instead of falling back to VARCHAR. A DuckdbRuleutils virtual
-// override (not a registration hook) since the deparser is invoked directly via pgducklake::Ruleutils.
+// LogicalTypeId::VARIANT instead of falling back to VARCHAR.
 char *
 Ruleutils::column_type_name(Oid type_oid, int32_t /*typemod*/) {
 	if (OidIsValid(type_oid) && type_oid == VariantOid()) {
@@ -270,7 +270,7 @@ DatumToSqlLiteral(Datum value, Oid type_oid, bool isnull) {
 }
 
 // Deparse a CALL of a ducklake-only procedure into the DuckDB statement
-// "CALL pgducklake.<proc>(args, named => ...)". See Ruleutils in the header.
+// "CALL pgducklake.<proc>(args, named => ...)".
 std::string
 Ruleutils::get_calldef(CallStmt *call) {
 	FuncExpr *funcexpr = call->funcexpr;

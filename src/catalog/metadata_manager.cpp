@@ -3,7 +3,7 @@
 #include "pgducklake/catalog/catalog_sync.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
-#include "pgducklake/worker/ducklake_worker.hpp"
+#include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/catalog/metadata_manager.hpp"
 
@@ -11,10 +11,9 @@
 #include <optional>
 #include <unordered_map>
 
-#include "pgducklake/pg/interrupts.hpp"
+#include "pgducklake/pg/wrappers.hpp"
 #include "pgducklake/types/conversion.hpp"
 #include "pgducklake/pg/guards.hpp"
-#include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/worker/worker_protocol.hpp"
 
 #include <common/ducklake_util.hpp>
@@ -55,7 +54,7 @@ extern "C" {
 #include "utils/syscache.h"
 }
 
-// pgducklake_process_lock.hpp transitively pulls postgres.h, so it follows the PG header block.
+// pg/process_lock.hpp transitively pulls postgres.h, so it follows the PG header block.
 #include "pgducklake/pg/process_lock.hpp"
 
 namespace pgducklake {

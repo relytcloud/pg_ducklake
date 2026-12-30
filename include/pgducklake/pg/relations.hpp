@@ -1,5 +1,7 @@
 #pragma once
 
+#include "duckdb/parser/parsed_data/create_table_info.hpp"
+
 #include "pgducklake/pg/declarations.hpp"
 
 namespace pgducklake {
@@ -29,5 +31,13 @@ bool IsValidOid(Oid);
 namespace pg {
 Form_pg_attribute GetAttributeByName(TupleDesc tupdesc, const char *colname);
 }
+
+// How DuckDB sees a PostgreSQL relation.
+class PostgresTable {
+public:
+	static Relation OpenRelation(Oid relid);
+	// Adds the relation's columns, with their DuckDB types, to `info`.
+	static void SetTableInfo(duckdb::CreateTableInfo &info, Relation rel);
+};
 
 } // namespace pgducklake

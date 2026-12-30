@@ -36,7 +36,7 @@ duckdb::Value ConvertPostgresParameterToDuckValue(Datum value, Oid postgres_type
 void ConvertPostgresToDuckValue(Oid attr_type, Datum value, duckdb::Vector &result, uint64_t offset);
 bool ConvertDuckToPostgresValue(TupleTableSlot *slot, duckdb::Value &value, uint64_t col);
 
-// Helpers for pgducklake_types_array.hpp and the type hook implementations.
+// Helpers for array_conversion.hpp and the type hook implementations.
 bool IsNestedType(duckdb::LogicalTypeId type_id);
 const duckdb::LogicalType &GetChildType(const duckdb::LogicalType &type);
 Datum ConvertToStringDatum(const duckdb::Value &value);

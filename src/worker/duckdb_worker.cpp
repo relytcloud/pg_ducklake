@@ -14,10 +14,9 @@
 #include <vector>
 
 #include "pgducklake/pg/error_data.hpp"
-#include "pgducklake/pg/interrupts.hpp"
+#include "pgducklake/pg/wrappers.hpp"
 #include "pgducklake/types/conversion.hpp"
 #include "pgducklake/pg/guards.hpp"
-#include "pgducklake/pg/signal_guard.hpp"
 
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"

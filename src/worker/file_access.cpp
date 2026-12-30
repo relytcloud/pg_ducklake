@@ -1,6 +1,6 @@
 #include "pgducklake/constants.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
-#include "pgducklake/worker/ducklake_worker.hpp"
+#include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/worker/file_access.hpp"
 #include "pgducklake/guc.hpp"
 
@@ -14,7 +14,6 @@
 #include <vector>
 
 #include "pgducklake/pg/error_data.hpp"
-#include "pgducklake/worker/duckdb_worker.hpp"
 
 #include <duckdb/common/file_opener.hpp>
 #include <duckdb/common/local_file_system.hpp>

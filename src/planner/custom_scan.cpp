@@ -6,9 +6,9 @@
 #include "pgducklake/planner/planner.hpp"
 #include "pgducklake/types/conversion.hpp"
 #include "pgducklake/pg/guards.hpp"
-#include "pgducklake/worker/ducklake_worker.hpp"
+#include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/vendor/pg_explain.hpp"
-#include "pgducklake/pg/explain.hpp"
+#include "pgducklake/pg/wrappers.hpp"
 
 extern "C" {
 #include "postgres.h"

@@ -14,3 +14,6 @@
 #define PGDUCKLAKE_TABLE_AM "ducklake"
 
 #define PGDUCKLAKE_SORTED_AM "ducklake_sorted"
+
+/* Hard cap on concurrent maintenance workers (GUC max bound) */
+#define DUCKLAKE_MAX_MAINTENANCE_WORKERS 8

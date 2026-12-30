@@ -15,7 +15,7 @@
 #include "pgducklake/constants.hpp"
 #include "pgducklake/write/direct_insert.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
-#include "pgducklake/worker/ducklake_worker.hpp"
+#include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/catalog/ducklake_fdw.hpp"
 #include "pgducklake/worker/file_access.hpp"
 #include "pgducklake/catalog/functions.hpp"
@@ -34,14 +34,13 @@
 #include <utility>
 #include <vector>
 
-#include "pgducklake/worker/postgres_table.hpp"
-#include "pgducklake/pg/guc.hpp"
 #include "pgducklake/pg/relations.hpp"
+#include "pgducklake/pg/wrappers.hpp"
 #include "pgducklake/planner/planner.hpp"
 #include "pgducklake/pg/process_lock.hpp"
 #include "pgducklake/worker/order_pushdown_optimizer.hpp"
 #include "pgducklake/worker/postgres_scan.hpp"
-#include "pgducklake/pg/signal_guard.hpp"
+#include "pgducklake/pg/guards.hpp"
 #include "pgducklake/worker/worker_protocol.hpp"
 
 #include <duckdb/common/error_data.hpp>

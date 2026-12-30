@@ -38,8 +38,6 @@ void Register_pgducklake_relation_name(pgducklake_relation_name_hook_t fn);
 typedef char *(*pgducklake_query_relation_hook_t)(Oid relid);
 void Register_pgducklake_query_relation(pgducklake_query_relation_hook_t fn);
 
-// CREATE TABLE column-type-name override is a DuckdbRuleutils virtual; see pgducklake/pgducklake_ddl.hpp.
-
 // Is this a parser-only "fake" PG type that must not be cast-emitted to DuckDB?
 typedef bool (*pgducklake_is_fake_type_hook_t)(Oid type_oid);
 void Register_pgducklake_is_fake_type(pgducklake_is_fake_type_hook_t fn);
@@ -95,7 +93,7 @@ const char *pgducklake_db_and_schema_string(const char *postgres_schema_name, co
 
 /*
  * CREATE/ALTER/RENAME TABLE deparsers and their customization points live on
- * pgducklake::DuckdbRuleutils in pgducklake/pgducklake_ddl.hpp, called directly rather than
+ * pgducklake::Ruleutils in pgducklake/planner/ddl_ruleutils.hpp, called directly rather than
  * through this (C) vendored-ruleutils surface.
  */
 
