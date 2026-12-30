@@ -17,7 +17,7 @@
 
 #include "pgducklake/pg/cpp_only_file.hpp" // Must be last include.
 
-namespace pgddb {
+namespace pgducklake {
 
 namespace {
 
@@ -263,4 +263,4 @@ DeserializeChunk(const char *data, size_t len) {
 	return chunk;
 }
 
-} // namespace pgddb
+} // namespace pgducklake

@@ -24,28 +24,28 @@ struct PlannedStmt;
 #define RULE_INDEXDEF_PRETTY		0x01
 #define RULE_INDEXDEF_KEYS_ONLY		0x02	/* ignore included attributes */
 
-extern char *pgddb_pg_get_indexdef_string(Oid indexrelid);
-extern char *pgddb_pg_get_indexdef_columns(Oid indexrelid, bool pretty);
-extern char *pgddb_pg_get_indexdef_columns_extended(Oid indexrelid,
+extern char *pgducklake_pg_get_indexdef_string(Oid indexrelid);
+extern char *pgducklake_pg_get_indexdef_columns(Oid indexrelid, bool pretty);
+extern char *pgducklake_pg_get_indexdef_columns_extended(Oid indexrelid,
 #if PG_VERSION_NUM >= 190000
 											  uint16 flags);
 #else
 											  bits16 flags);
 #endif
-extern char *pgddb_pg_get_querydef_internal(Query *query, bool pretty);
+extern char *pgducklake_pg_get_querydef_internal(Query *query, bool pretty);
 
-extern char *pgddb_pg_get_partkeydef_columns(Oid relid, bool pretty);
-extern char *pgddb_pg_get_partconstrdef_string(Oid partitionId, char *aliasname);
+extern char *pgducklake_pg_get_partkeydef_columns(Oid relid, bool pretty);
+extern char *pgducklake_pg_get_partconstrdef_string(Oid partitionId, char *aliasname);
 
-extern char *pgddb_pg_get_constraintdef_command(Oid constraintId);
-extern char *pgddb_deparse_expression(Node *expr, List *dpcontext,
+extern char *pgducklake_pg_get_constraintdef_command(Oid constraintId);
+extern char *pgducklake_deparse_expression(Node *expr, List *dpcontext,
 								bool forceprefix, bool showimplicit);
-extern List *pgddb_deparse_context_for(const char *aliasname, Oid relid);
-extern List *pgddb_deparse_context_for_plan_tree(struct PlannedStmt *pstmt,
+extern List *pgducklake_deparse_context_for(const char *aliasname, Oid relid);
+extern List *pgducklake_deparse_context_for_plan_tree(struct PlannedStmt *pstmt,
 										   List *rtable_names);
-extern List *pgddb_set_deparse_context_plan(List *dpcontext,
+extern List *pgducklake_set_deparse_context_plan(List *dpcontext,
 									  struct Plan *plan, List *ancestors);
-extern List *pgddb_select_rtable_names_for_explain(List *rtable,
+extern List *pgducklake_select_rtable_names_for_explain(List *rtable,
 											 Bitmapset *rels_used);
 #if PG_VERSION_NUM >= 180000
 extern char *get_window_frame_options_for_explain(int frameOptions,
@@ -54,13 +54,13 @@ extern char *get_window_frame_options_for_explain(int frameOptions,
 												  List *dpcontext,
 												  bool forceprefix);
 #endif
-extern char *pgddb_generate_collation_name(Oid collid);
-extern char *pgddb_generate_opclass_name(Oid opclass);
-extern char *pgddb_get_range_partbound_string(List *bound_datums);
+extern char *pgducklake_generate_collation_name(Oid collid);
+extern char *pgducklake_generate_opclass_name(Oid opclass);
+extern char *pgducklake_get_range_partbound_string(List *bound_datums);
 
-extern char *pgddb_pg_get_statisticsobjdef_string(Oid statextid);
+extern char *pgducklake_pg_get_statisticsobjdef_string(Oid statextid);
 
-extern char *pgddb_get_list_partvalue_string(Const *val);
+extern char *pgducklake_get_list_partvalue_string(Const *val);
 
 extern void* pg_duckdb_get_oper_expr_make_ctx(const char*, Node**, Node**);
 extern void pg_duckdb_get_oper_expr_prefix(StringInfo buf, void* ctx);

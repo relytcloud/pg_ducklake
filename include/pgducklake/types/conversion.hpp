@@ -5,7 +5,7 @@
 
 #include "pgducklake/pg/cpp_only_file.hpp" // Must be last include.
 
-namespace pgddb {
+namespace pgducklake {
 
 // DuckDB has date starting from 1/1/1970 while PG starts from 1/1/2000
 constexpr int32_t PGDUCKDB_DUCK_DATE_OFFSET = 10957;
@@ -36,7 +36,7 @@ duckdb::Value ConvertPostgresParameterToDuckValue(Datum value, Oid postgres_type
 void ConvertPostgresToDuckValue(Oid attr_type, Datum value, duckdb::Vector &result, uint64_t offset);
 bool ConvertDuckToPostgresValue(TupleTableSlot *slot, duckdb::Value &value, uint64_t col);
 
-// Helpers for pgddb_types_array.hpp and the type hook implementations.
+// Helpers for pgducklake_types_array.hpp and the type hook implementations.
 bool IsNestedType(duckdb::LogicalTypeId type_id);
 const duckdb::LogicalType &GetChildType(const duckdb::LogicalType &type);
 Datum ConvertToStringDatum(const duckdb::Value &value);
@@ -62,4 +62,4 @@ extern "C" void Register_GetPostgresDuckDBType(GetPostgresDuckDBType_hook_t fn);
 typedef bool (*ConvertDuckToPostgresValue_hook_t)(Oid pg_oid, duckdb::Value &value, TupleTableSlot *slot, uint64_t col);
 extern "C" void Register_ConvertDuckToPostgresValue(ConvertDuckToPostgresValue_hook_t fn);
 
-} // namespace pgddb
+} // namespace pgducklake

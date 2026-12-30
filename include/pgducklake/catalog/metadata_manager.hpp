@@ -34,7 +34,7 @@ duckdb::unique_ptr<duckdb::QueryResult> ExecuteMetadataQueryLocally(const duckdb
 
 /* One answer with rows: the pages lent for them, and what the reply tells the worker about them. */
 struct RowsReply {
-	// Written in order (pgddb::PageWriter), as many as there are rows for; a page may hold one part of a row
+	// Written in order (pgducklake::PageWriter), as many as there are rows for; a page may hold one part of a row
 	// that takes several.
 	const std::vector<char *> *pages;
 	size_t page_size;

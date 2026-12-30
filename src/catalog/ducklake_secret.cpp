@@ -200,7 +200,7 @@ ReadOptions(FunctionCallInfo fcinfo, int start, const std::vector<std::string> &
 		if (opt_idx >= PG_NARGS()) {
 			break;
 		}
-		auto value = pgddb::pg::GetArgString(fcinfo, opt_idx++);
+		auto value = pgducklake::pg::GetArgString(fcinfo, opt_idx++);
 		if (value.empty()) {
 			continue;
 		}
@@ -430,7 +430,7 @@ DECLARE_PG_FUNCTION(ducklake_secret_fdw_validator) {
 }
 
 DECLARE_PG_FUNCTION(ducklake_create_s3_secret) {
-	auto type = pgddb::pg::GetArgString(fcinfo, 0);
+	auto type = pgducklake::pg::GetArgString(fcinfo, 0);
 	auto lc_type = duckdb::StringUtil::Lower(type);
 	if (lc_type != "r2" && lc_type != "s3" && lc_type != "gcs") {
 		elog(ERROR,
@@ -439,13 +439,13 @@ DECLARE_PG_FUNCTION(ducklake_create_s3_secret) {
 		     type.c_str());
 	}
 
-	auto key = pgddb::pg::GetArgString(fcinfo, 1);
-	auto secret = pgddb::pg::GetArgString(fcinfo, 2);
-	auto session_token = pgddb::pg::GetArgString(fcinfo, 3);
+	auto key = pgducklake::pg::GetArgString(fcinfo, 1);
+	auto secret = pgducklake::pg::GetArgString(fcinfo, 2);
+	auto session_token = pgducklake::pg::GetArgString(fcinfo, 3);
 	auto secret_name = "simple_" + lc_type + "_secret";
 
 	SPI_connect();
-	auto scope = PG_NARGS() > 8 ? pgddb::pg::GetArgString(fcinfo, 8) : "";
+	auto scope = PG_NARGS() > 8 ? pgducklake::pg::GetArgString(fcinfo, 8) : "";
 	auto server_name = pgducklake::ReplaceServerName(secret_name.c_str(), lc_type, scope);
 	{
 		std::ostringstream create_server_query;
@@ -481,9 +481,9 @@ DECLARE_PG_FUNCTION(ducklake_create_s3_secret) {
 }
 
 DECLARE_PG_FUNCTION(ducklake_create_azure_secret) {
-	auto connection_string = pgddb::pg::GetArgString(fcinfo, 0);
+	auto connection_string = pgducklake::pg::GetArgString(fcinfo, 0);
 	SPI_connect();
-	auto scope = PG_NARGS() > 1 ? pgddb::pg::GetArgString(fcinfo, 1) : "";
+	auto scope = PG_NARGS() > 1 ? pgducklake::pg::GetArgString(fcinfo, 1) : "";
 	auto server_name = pgducklake::ReplaceServerName("azure_secret", "azure", scope);
 	{
 		std::ostringstream create_server_query;

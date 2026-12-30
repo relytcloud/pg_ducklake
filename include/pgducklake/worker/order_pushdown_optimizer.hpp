@@ -4,7 +4,7 @@
 
 #include "pgducklake/pg/declarations.hpp"
 
-namespace pgddb {
+namespace pgducklake {
 
 struct PostgresOrderBySpec;
 
@@ -22,4 +22,4 @@ public:
 	PostgresOrderPushdownOptimizer();
 };
 
-} // namespace pgddb
+} // namespace pgducklake

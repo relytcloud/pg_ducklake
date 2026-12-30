@@ -183,7 +183,7 @@ IsUserColumnName(Relation rel, const char *name) {
 }
 
 /*
- * pgddb_query_relation_hook: a table with a volatile buffer reads as its data
+ * pgducklake_query_relation_hook: a table with a volatile buffer reads as its data
  * files minus tombstoned rows, plus the buffered rows of both generations.
  */
 char *
@@ -220,12 +220,12 @@ VolatileQueryRelation(Oid relid) {
 	StringInfoData buf;
 	initStringInfo(&buf);
 	appendStringInfo(&buf, "(SELECT %srowid AS ctid, NULL::BIGINT AS tableoid%s FROM %s", columns.data, file_extra.data,
-	                 pgddb_relation_name(relid));
+	                 pgducklake_relation_name(relid));
 	const char *separator = " WHERE rowid NOT IN (";
 	for (Oid delete_relid : buffer.delete_relid) {
 		if (HasNoBlocks(delete_relid))
 			continue;
-		appendStringInfo(&buf, "%sSELECT row_id FROM %s", separator, pgddb_relation_name(delete_relid));
+		appendStringInfo(&buf, "%sSELECT row_id FROM %s", separator, pgducklake_relation_name(delete_relid));
 		separator = " UNION ALL ";
 	}
 	if (separator[1] == 'U')
@@ -233,7 +233,7 @@ VolatileQueryRelation(Oid relid) {
 	for (Oid data_relid : buffer.data_relid) {
 		if (!HasNoBlocks(data_relid))
 			appendStringInfo(&buf, " UNION ALL SELECT %sNULL, %s%s FROM %s", columns.data, kVidColumn,
-			                 buffer_extra.data, pgddb_relation_name(data_relid));
+			                 buffer_extra.data, pgducklake_relation_name(data_relid));
 	}
 	appendStringInfoChar(&buf, ')');
 	return buf.data;
@@ -1001,7 +1001,7 @@ PlanVolatileDml(Query *parse, const char *query_string, int cursor_options, Para
 		    parse->targetList, makeTargetEntry((Expr *)lfirst(output_cell), resno, psprintf("new_%d", resno), false));
 	}
 
-	PlannedStmt *stmt = pgddb::PlanNode(parse, cursor_options, /*throw_error=*/true);
+	PlannedStmt *stmt = pgducklake::PlanNode(parse, cursor_options, /*throw_error=*/true);
 	List *new_row = command == CMD_DELETE ? NIL : NewRowExprs(stmt->planTree, rel);
 	table_close(rel, NoLock);
 
@@ -1058,7 +1058,7 @@ RewriteVolatileCopyFrom(CopyStmt *stmt) {
 void
 InitVolatileBuffer() {
 	RegisterCustomScanMethods(&volatile_delete_scan_methods);
-	Register_pgddb_query_relation(VolatileQueryRelation);
+	Register_pgducklake_query_relation(VolatileQueryRelation);
 }
 
 namespace {
@@ -1128,13 +1128,13 @@ RunInOpenTransaction(const std::string &query) {
 /* Stage the given tombstones and rows in a new DuckDB transaction; data files are written here. */
 void
 WriteBuffer(Oid relid, const std::vector<Oid> &data_relids, const std::vector<Oid> &delete_relids) {
-	std::string lake_table = pgddb_relation_name(relid);
+	std::string lake_table = pgducklake_relation_name(relid);
 
 	if (!delete_relids.empty()) {
 		std::string tombstones;
 		for (Oid delete_relid : delete_relids)
 			tombstones += std::string(tombstones.empty() ? "" : " UNION ALL ") + "SELECT row_id FROM " +
-			              pgddb_relation_name(delete_relid);
+			              pgducklake_relation_name(delete_relid);
 		RunInOpenTransaction("DELETE FROM " + lake_table + " WHERE rowid IN (" + tombstones + ")");
 	}
 	if (data_relids.empty())
@@ -1154,7 +1154,7 @@ WriteBuffer(Oid relid, const std::vector<Oid> &data_relids, const std::vector<Oi
 	std::string rows;
 	for (Oid data_relid : data_relids)
 		rows += std::string(rows.empty() ? "" : " UNION ALL ") + "SELECT " + columns + " FROM " +
-		        pgddb_relation_name(data_relid);
+		        pgducklake_relation_name(data_relid);
 	RunInOpenTransaction("INSERT INTO " + lake_table + " (" + columns + ") " + rows);
 }
 

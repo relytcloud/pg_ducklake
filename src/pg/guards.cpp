@@ -8,7 +8,7 @@
 
 #include "duckdb/parser/parser.hpp"
 
-namespace pgddb {
+namespace pgducklake {
 
 void
 ThrowQueryInterrupt(const char *name) {
@@ -69,7 +69,7 @@ ExecuteStatement(duckdb::ClientContext &context, duckdb::unique_ptr<duckdb::SQLS
 }
 
 duckdb::unique_ptr<duckdb::QueryResult>
-DuckDBManager::QueryOrThrow(duckdb::ClientContext &context, const std::string &query) {
+DuckDBInstance::QueryOrThrow(duckdb::ClientContext &context, const std::string &query) {
 	duckdb::Parser parser(context);
 	try {
 		parser.ParseQuery(query);
@@ -95,4 +95,4 @@ DuckDBManager::QueryOrThrow(duckdb::ClientContext &context, const std::string &q
 	return res;
 }
 
-} // namespace pgddb
+} // namespace pgducklake

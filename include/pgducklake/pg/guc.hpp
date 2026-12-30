@@ -2,6 +2,6 @@
 
 #include "pgducklake/pg/declarations.hpp"
 
-namespace pgddb::pg {
+namespace pgducklake::pg {
 extern const char *GetConfigOption(const char *name, bool missing_ok = false, bool restrict_privileged = true);
 }

@@ -1,5 +1,5 @@
 #pragma once
-// pg_ducklake's shared per-database DuckDB worker (see pgddb/worker/duckdb_worker.hpp).
+// pg_ducklake's shared per-database DuckDB worker (see pgducklake/worker/duckdb_worker.hpp).
 
 #include "pgducklake/worker/duckdb_worker.hpp"
 
@@ -7,17 +7,17 @@
 
 namespace pgducklake {
 
-class DuckLakeWorker final : public pgddb::DuckdbWorker {
+class DuckLakeWorker final : public pgducklake::DuckdbWorker {
 public:
 	static DuckLakeWorker &Get();
 
 protected:
 	duckdb::DuckDB &Prime() override;
 	void BeforeSession() override;
-	void ConfigureSession(duckdb::Connection &con, const pgddb::QueryFrame &frame) override;
-	void VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &frame,
+	void ConfigureSession(duckdb::Connection &con, const pgducklake::QueryFrame &frame) override;
+	void VetStatement(duckdb::Connection &con, const pgducklake::QueryFrame &frame,
 	                  duckdb::SQLStatement &statement) override;
-	void RewriteText(const pgddb::QueryFrame &frame, std::string &message) override;
+	void RewriteText(const pgducklake::QueryFrame &frame, std::string &message) override;
 	std::string ServeRequest(uint64_t dispatch, const std::string &request, const std::vector<char *> &pages,
 	                         size_t page_size, uint32_t &pages_used) override;
 	void DispatchEnded(uint64_t dispatch, bool in_statement) override;
@@ -73,8 +73,8 @@ duckdb::unique_ptr<duckdb::QueryResult> QueryInWorker(const std::string &sql, bo
 
 // Backend: run a query the planner routed to DuckDB in the worker, for the planner (describe_only) or the
 // CustomScan node. `sql_prefix` is prepended to the deparsed query (the node's EXPLAIN prefix).
-duckdb::unique_ptr<pgddb::RemoteResult> DispatchToWorker(const Query *query, ParamListInfo params,
-                                                         const char *sql_prefix, bool describe_only);
+duckdb::unique_ptr<pgducklake::RemoteResult> DispatchToWorker(const Query *query, ParamListInfo params,
+                                                              const char *sql_prefix, bool describe_only);
 
 // Backend: attach this backend's DuckLake in the worker again, once with these extra ATTACH options.
 void ReattachWorkerCatalog(const std::string &attach_options);

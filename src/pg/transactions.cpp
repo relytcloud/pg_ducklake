@@ -8,7 +8,7 @@ extern "C" {
 
 #include "pgducklake/pg/transactions.hpp"
 
-namespace pgddb::pg {
+namespace pgducklake::pg {
 
 void
 PreventInTransactionBlock(bool is_top_level, const char *statement_type) {
@@ -25,4 +25,4 @@ RegisterSubXactCallback(SubXactCallback callback, void *arg) {
 	return PostgresFunctionGuard(::RegisterSubXactCallback, callback, arg);
 }
 
-} // namespace pgddb::pg
+} // namespace pgducklake::pg

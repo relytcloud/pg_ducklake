@@ -22,7 +22,7 @@ extern "C" {
 #include "pgducklake/planner/custom_scan.hpp"
 #include "pgducklake/pg/cpp_wrapper.hpp"
 
-namespace pgddb {
+namespace pgducklake {
 
 bool explain_analyze = false;
 duckdb::ProfilerPrintFormat explain_format = duckdb::ProfilerPrintFormat::Default();
@@ -111,7 +111,7 @@ CheckResultTypes(DuckdbScanState *state, const duckdb::vector<duckdb::LogicalTyp
 	}
 
 	for (size_t i = 0; i < result_types.size(); i++) {
-		Oid postgres_column_oid = pgddb::GetPostgresDuckDBType(result_types[i], true);
+		Oid postgres_column_oid = pgducklake::GetPostgresDuckDBType(result_types[i], true);
 
 		TargetEntry *target_entry = list_nth_node(TargetEntry, state->custom_scan->custom_scan_tlist, i);
 		Var *var = castNode(Var, target_entry->expr);
@@ -264,7 +264,7 @@ Duckdb_ExecCustomScan_Cpp(CustomScanState *node) {
 				slot->tts_isnull[col] = true;
 			} else {
 				slot->tts_isnull[col] = false;
-				if (!pgddb::ConvertDuckToPostgresValue(slot, value, col)) {
+				if (!pgducklake::ConvertDuckToPostgresValue(slot, value, col)) {
 					throw duckdb::ConversionException("Value conversion failed");
 				}
 			}
@@ -319,8 +319,8 @@ Duckdb_ExplainCustomScan_Cpp(CustomScanState *node, ExplainState *es) {
 	// XXX: ExplainOneQueryHook does not run for EXPLAIN EXECUTE, so set these here too.
 	// It runs too late to affect the DuckDB query but keeps the code below from crashing
 	// (and a second EXPLAIN EXECUTE then shows the intended output).
-	explain_analyze = pgddb::pg::IsExplainAnalyze(es);
-	explain_format = pgddb::pg::DuckdbExplainFormat(es);
+	explain_analyze = pgducklake::pg::IsExplainAnalyze(es);
+	explain_format = pgducklake::pg::DuckdbExplainFormat(es);
 
 	DuckdbScanState *duckdb_scan_state = (DuckdbScanState *)node;
 	// Outside EXPLAIN (e.g. auto_explain) the prepared query is the real one and already ran.
@@ -354,7 +354,7 @@ Duckdb_ExplainCustomScan_Cpp(CustomScanState *node, ExplainState *es) {
 		appendStringInfoString(es->str, "\"DuckDB Execution Plan\": ");
 		formatDuckDbPlanForPG(value.c_str(), es);
 	} else
-		pgddb::pg::ExplainPropertyText("DuckDB Execution Plan", explain_output.str().c_str(), es);
+		pgducklake::pg::ExplainPropertyText("DuckDB Execution Plan", explain_output.str().c_str(), es);
 }
 
 static inline void
@@ -399,4 +399,4 @@ InitNode(const char *custom_scan_name) {
 	scan_exec_methods.ExplainCustomScan = Duckdb_ExplainCustomScan;
 }
 
-} // namespace pgddb
+} // namespace pgducklake

@@ -50,7 +50,8 @@ DECLARE_PG_FUNCTION(ducklake_set_partition) {
 		spec += text_to_cstring(DatumGetTextPP(elems[i]));
 	}
 
-	std::string query = std::string("ALTER TABLE ") + pgddb_relation_name(relid) + " SET PARTITIONED BY (" + spec + ")";
+	std::string query =
+	    std::string("ALTER TABLE ") + pgducklake_relation_name(relid) + " SET PARTITIONED BY (" + spec + ")";
 
 	pgducklake::QueryInWorker(query);
 
@@ -64,7 +65,7 @@ DECLARE_PG_FUNCTION(ducklake_reset_partition) {
 	Oid relid = PG_GETARG_OID(0);
 	EnsureDuckLakeTable(relid);
 
-	std::string query = std::string("ALTER TABLE ") + pgddb_relation_name(relid) + " RESET PARTITIONED BY";
+	std::string query = std::string("ALTER TABLE ") + pgducklake_relation_name(relid) + " RESET PARTITIONED BY";
 
 	pgducklake::QueryInWorker(query);
 

@@ -11,7 +11,7 @@ extern "C" {
 #include "utils/array.h"
 }
 
-namespace pgddb {
+namespace pgducklake {
 
 // Converts a duckdb LIST/ARRAY Value into a multi-dim PG ArrayType. The OP class
 // supplies element-level Datum conversion and final ArrayType construction:
@@ -160,4 +160,4 @@ ConvertDuckToPostgresArray(TupleTableSlot *slot, duckdb::Value &value, duckdb::i
 	slot->tts_values[col] = PointerGetDatum(arr);
 }
 
-} // namespace pgddb
+} // namespace pgducklake

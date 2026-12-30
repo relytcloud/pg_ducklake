@@ -27,7 +27,7 @@ extern "C" {
 
 /* Thread-safe ports of PG detoast logic: palloc/pfree -> duckdb_malloc/duckdb_free, toast access under lock. */
 
-namespace pgddb {
+namespace pgducklake {
 
 static struct varlena *
 PglzDecompressDatum(const struct varlena *value) {
@@ -175,4 +175,4 @@ DetoastPostgresDatum(struct varlena *attr, bool *should_free) {
 	return reinterpret_cast<Datum>(toasted_value);
 }
 
-} // namespace pgddb
+} // namespace pgducklake

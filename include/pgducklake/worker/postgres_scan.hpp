@@ -10,7 +10,7 @@
 
 #include "pgducklake/pg/cpp_only_file.hpp" // Must be last include.
 
-namespace pgddb {
+namespace pgducklake {
 
 struct PostgresOrderBySpec {
 	PostgresOrderBySpec()
@@ -64,4 +64,4 @@ bool PostgresScanCountsOnly(const duckdb::TableFunctionInitInput &input);
 bool PostgresScanPushdownExpression(duckdb::ClientContext &context, const duckdb::LogicalGet &get,
                                     duckdb::Expression &expr);
 
-} // namespace pgddb
+} // namespace pgducklake

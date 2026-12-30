@@ -6,7 +6,7 @@ extern "C" {
 #include "nodes/subscripting.h"
 }
 
-namespace pgddb {
+namespace pgducklake {
 namespace pg {
 
 // Computes refrestype (type of `r['col']`), e.g. a polymorphic "unresolved" type.
@@ -19,4 +19,4 @@ extern const SubscriptRoutines duckdb_unresolved_type_subscript_routines;
 extern const SubscriptRoutines duckdb_struct_subscript_routines;
 
 } // namespace pg
-} // namespace pgddb
+} // namespace pgducklake

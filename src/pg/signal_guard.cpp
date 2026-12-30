@@ -8,7 +8,7 @@ extern "C" {
 #include "libpq/pqsignal.h"
 }
 
-namespace pgddb {
+namespace pgducklake {
 
 ThreadSignalBlockGuard::ThreadSignalBlockGuard() : _blocked(false), _saved_set() {
 	sigset_t new_set;
@@ -42,4 +42,4 @@ ThreadSignalBlockGuard::unblock() {
 	_blocked = false;
 }
 
-} // namespace pgddb
+} // namespace pgducklake

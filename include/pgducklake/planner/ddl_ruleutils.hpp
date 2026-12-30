@@ -9,17 +9,17 @@
 struct AlterTableStmt;
 struct RenameStmt;
 
-namespace pgddb {
+namespace pgducklake {
 
 // DuckDB DDL deparser: turns a Postgres relation / ALTER / RENAME parsetree into
 // the equivalent DuckDB CREATE TABLE / ALTER TABLE / RENAME statement.
 //
-// Unlike the deparser hooks in pgddb_ruleutils.h (called deep in vendored
+// Unlike the deparser hooks in pgducklake_ruleutils.h (called deep in vendored
 // ruleutils recursion, hence global registration points), these deparsers are
 // called directly, so this is a plain subclassable C++ class with no global
 // state.
 //
-//   class Ruleutils : public pgddb::DuckdbRuleutils {
+//   class Ruleutils : public pgducklake::DuckdbRuleutils {
 //   protected:
 //     char *column_type_name(Oid type_oid, int32_t typemod) override { ... }
 //   };
@@ -42,4 +42,4 @@ protected:
 	}
 };
 
-} // namespace pgddb
+} // namespace pgducklake

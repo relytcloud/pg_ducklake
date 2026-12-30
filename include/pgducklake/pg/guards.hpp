@@ -29,7 +29,7 @@ extern void restore_stack_base(pg_stack_base_t base);
 extern void ProcessInterrupts(void);
 }
 
-namespace pgddb {
+namespace pgducklake {
 
 /*
  * errfinish resets the interrupt holdoff counts before jumping to the handler, expecting an abort. The guards
@@ -90,7 +90,7 @@ private:
 template <typename Func, Func func, typename... FuncArgs>
 typename std::invoke_result<Func, FuncArgs...>::type
 __PostgresFunctionGuard__(const char *func_name, FuncArgs... args) {
-	std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
+	std::lock_guard<std::recursive_mutex> lock(pgducklake::GlobalProcessLock::GetLock());
 	MemoryContext ctx = CurrentMemoryContext;
 	PgInterruptHoldoffState holdoff_state;
 
@@ -120,10 +120,11 @@ __PostgresFunctionGuard__(const char *func_name, FuncArgs... args) {
 		}
 	} // PG_END_TRY
 
-	pgddb::pg::ThrowAsDuckdbException(func_name, edata);
+	pgducklake::pg::ThrowAsDuckdbException(func_name, edata);
 }
 
-#define PostgresFunctionGuard(FUNC, ...) pgddb::__PostgresFunctionGuard__<decltype(&FUNC), &FUNC>(#FUNC, ##__VA_ARGS__)
+#define PostgresFunctionGuard(FUNC, ...)                                                                               \
+	pgducklake::__PostgresFunctionGuard__<decltype(&FUNC), &FUNC>(#FUNC, ##__VA_ARGS__)
 
 // Interrupts the query of a result DuckDB still executes; returns whether it did. Clear the interrupt
 // (ClientContext::ClearInterrupt) once the result is destroyed: DuckDB only resets it when the next query starts.
@@ -143,4 +144,4 @@ InterruptIfOpen(duckdb::ClientContext &context, Result &result) {
  */
 [[noreturn]] void ThrowQueryInterrupt(const char *name);
 
-} // namespace pgddb
+} // namespace pgducklake

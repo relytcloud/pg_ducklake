@@ -13,7 +13,7 @@ extern "C" {
 #include "utils/pg_locale.h"
 }
 
-namespace pgddb::pg {
+namespace pgducklake::pg {
 
 bool
 IsCLocale(Oid collation_id) {
@@ -24,4 +24,4 @@ IsCLocale(Oid collation_id) {
 #endif
 }
 
-} // namespace pgddb::pg
+} // namespace pgducklake::pg

@@ -13,7 +13,7 @@ class ErrorData;
 enum class ExceptionType : uint8_t;
 } // namespace duckdb
 
-namespace pgddb::pg {
+namespace pgducklake::pg {
 // Fields of a Postgres error, besides its message, kept while it passes through DuckDB as an exception.
 struct ErrorFields {
 	// 0 if the error has no SQLSTATE of its own (it is reported as an internal error)
@@ -24,7 +24,7 @@ struct ErrorFields {
 };
 
 // Throws a Postgres error as a DuckDB exception that carries its SQLSTATE, detail and hint.
-[[noreturn]] void ThrowAsDuckdbException(const char *source_name, ErrorData *error_data);
+[[noreturn]] void ThrowAsDuckdbException(const char *source_name, ::ErrorData *error_data);
 
 // Throws a DuckDB exception that reaches the client with this SQLSTATE and hint. Callable from DuckDB threads.
 [[noreturn]] void ThrowWithSqlState(duckdb::ExceptionType type, const char *sqlstate, const std::string &message,
@@ -43,4 +43,4 @@ ErrorFields GetErrorFields(const std::exception &exception);
 
 // Adds the fields to the Postgres error being reported (between errstart and errfinish). Returns 0 for ereport.
 int AddErrorFields(const ErrorFields &fields);
-} // namespace pgddb::pg
+} // namespace pgducklake::pg

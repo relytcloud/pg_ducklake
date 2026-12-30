@@ -334,7 +334,7 @@ DescribeRemoteTable(const duckdb::string &db_alias, const char *schema_name, con
 	                               duckdb::KeywordHelper::WriteOptionallyQuoted(schema_name).c_str(),
 	                               duckdb::KeywordHelper::WriteOptionallyQuoted(table_name).c_str());
 	duckdb::string error;
-	pgddb::pg::ErrorFields error_fields = {0, nullptr, nullptr};
+	pgducklake::pg::ErrorFields error_fields = {0, nullptr, nullptr};
 	try {
 		auto result = pgducklake::QueryInWorker(select_query);
 		for (auto &name : result->GetNames()) {
@@ -344,10 +344,11 @@ DescribeRemoteTable(const duckdb::string &db_alias, const char *schema_name, con
 		return;
 	} catch (const std::exception &e) {
 		error = pgducklake::DuckDBErrorMessage(e);
-		error_fields = pgddb::pg::GetErrorFields(e);
+		error_fields = pgducklake::pg::GetErrorFields(e);
 	}
-	ereport(ERROR, (pgddb::pg::AddErrorFields(error_fields), errmsg("ducklake_fdw: cannot read table \"%s\".\"%s\": %s",
-	                                                                schema_name, table_name, error.c_str())));
+	ereport(ERROR,
+	        (pgducklake::pg::AddErrorFields(error_fields),
+	         errmsg("ducklake_fdw: cannot read table \"%s\".\"%s\": %s", schema_name, table_name, error.c_str())));
 }
 
 /* Reuses the runtime alias with IF NOT EXISTS to avoid file-handle conflicts
@@ -373,8 +374,8 @@ InferForeignTableColumns(CreateForeignTableStmt *stmt) {
 
 	List *columns = NIL;
 	for (size_t i = 0; i < names.size(); i++) {
-		Oid pg_type = pgddb::GetPostgresDuckDBType(types[i]);
-		int32_t typemod = pgddb::GetPostgresDuckDBTypemod(types[i]);
+		Oid pg_type = pgducklake::GetPostgresDuckDBType(types[i]);
+		int32_t typemod = pgducklake::GetPostgresDuckDBTypemod(types[i]);
 
 		ColumnDef *col = makeColumnDef(names[i].c_str(), pg_type, typemod, InvalidOid);
 		columns = lappend(columns, col);
@@ -398,7 +399,7 @@ DucklakeImportForeignSchema(ImportForeignSchemaStmt *stmt, Oid serverOid) {
 
 	duckdb::vector<duckdb::string> all_tables;
 	duckdb::string error;
-	pgddb::pg::ErrorFields error_fields = {0, nullptr, nullptr};
+	pgducklake::pg::ErrorFields error_fields = {0, nullptr, nullptr};
 	bool listed = false;
 	try {
 		auto list_result = pgducklake::QueryInWorker(list_query);
@@ -408,11 +409,11 @@ DucklakeImportForeignSchema(ImportForeignSchemaStmt *stmt, Oid serverOid) {
 		listed = true;
 	} catch (const std::exception &e) {
 		error = pgducklake::DuckDBErrorMessage(e);
-		error_fields = pgddb::pg::GetErrorFields(e);
+		error_fields = pgducklake::pg::GetErrorFields(e);
 	}
 	if (!listed)
 		ereport(ERROR,
-		        (pgddb::pg::AddErrorFields(error_fields),
+		        (pgducklake::pg::AddErrorFields(error_fields),
 		         errmsg("ducklake_fdw: cannot list tables in schema \"%s\": %s", stmt->remote_schema, error.c_str())));
 
 	List *commands = NIL;
@@ -438,8 +439,8 @@ DucklakeImportForeignSchema(ImportForeignSchemaStmt *stmt, Oid serverOid) {
 		StringInfoData col_buf;
 		initStringInfo(&col_buf);
 		for (size_t i = 0; i < names.size(); i++) {
-			Oid pg_type = pgddb::GetPostgresDuckDBType(types[i]);
-			int32_t typemod = pgddb::GetPostgresDuckDBTypemod(types[i]);
+			Oid pg_type = pgducklake::GetPostgresDuckDBType(types[i]);
+			int32_t typemod = pgducklake::GetPostgresDuckDBTypemod(types[i]);
 			char *type_name = format_type_with_typemod(pg_type, typemod);
 
 			if (i > 0)
@@ -622,9 +623,9 @@ namespace pgducklake {
 
 void
 InitFDW() {
-	// The pgddb deparser uses this hook for the DuckDB-qualified name of
+	// The deparser uses this hook for the DuckDB-qualified name of
 	// ducklake_fdw foreign tables (servers are ATTACHed as fdw_db_* aliases).
-	Register_pgddb_relation_name(GetDucklakeForeignTableName);
+	Register_pgducklake_relation_name(GetDucklakeForeignTableName);
 
 	prev_fdw_process_utility_hook = ProcessUtility_hook ? ProcessUtility_hook : standard_ProcessUtility;
 	ProcessUtility_hook = DucklakeFdwUtilityHook;

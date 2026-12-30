@@ -17,7 +17,7 @@ extern "C" {
 #include "utils/syscache.h"    // RELOID
 }
 
-namespace pgddb {
+namespace pgducklake {
 
 #undef RelationGetDescr
 
@@ -133,4 +133,4 @@ GetAttributeByName(TupleDesc tupdesc, const char *colname) {
 
 } // namespace pg
 
-} // namespace pgddb
+} // namespace pgducklake

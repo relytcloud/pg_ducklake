@@ -69,7 +69,7 @@ _PG_init(void) {
 	pgducklake::InitDirectInsertStatsShmem();
 	pgducklake::InitNativeWriterStatsShmem();
 	pgducklake::InitNativeWriterQueueShmem();
-	pgddb::InitNode("DuckLakeScan");
+	pgducklake::InitNode("DuckLakeScan");
 	pgducklake::RegisterDirectInsertNode();
 	pgducklake::InitTableAmHook();
 	pgducklake::InitHooks();

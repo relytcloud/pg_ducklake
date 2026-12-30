@@ -16,7 +16,7 @@ extern "C" {
 #include "pgducklake/vendor/pg_list.hpp"
 }
 
-namespace pgddb {
+namespace pgducklake {
 
 namespace pg {
 
@@ -257,4 +257,4 @@ const SubscriptRoutines duckdb_struct_subscript_routines = {
 
 } // namespace pg
 
-} // namespace pgddb
+} // namespace pgducklake

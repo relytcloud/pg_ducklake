@@ -42,7 +42,7 @@
 
 #include "pgducklake/pg/cpp_only_file.hpp" // Must be last include.
 
-namespace pgddb {
+namespace pgducklake {
 
 // Backend-side handle on a dispatched query. Destroying it releases the session.
 class RemoteResult {
@@ -204,4 +204,4 @@ constexpr uint32_t MAX_LENT_PAGES = 8;
 std::string WorkerSessionRequest(duckdb::ClientContext &context, const std::string &request, uint32_t want_pages = 0,
                                  SessionPages *pages = nullptr);
 
-} // namespace pgddb
+} // namespace pgducklake

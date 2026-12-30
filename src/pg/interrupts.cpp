@@ -7,7 +7,7 @@ extern "C" {
 #include "storage/proc.h"
 }
 
-namespace pgddb::pg {
+namespace pgducklake::pg {
 
 bool
 QueryInterruptPending(bool include_held_cancel) {
@@ -28,4 +28,4 @@ QueryInterruptPending(bool include_held_cancel) {
 	return false;
 }
 
-} // namespace pgddb::pg
+} // namespace pgducklake::pg

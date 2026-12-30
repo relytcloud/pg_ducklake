@@ -196,7 +196,7 @@ DECLARE_PG_FUNCTION(ducklake_set_sort) {
 		spec += text_to_cstring(DatumGetTextPP(elems[i]));
 	}
 
-	std::string query = std::string("ALTER TABLE ") + pgddb_relation_name(relid) + " SET SORTED BY (" + spec + ")";
+	std::string query = std::string("ALTER TABLE ") + pgducklake_relation_name(relid) + " SET SORTED BY (" + spec + ")";
 
 	pgducklake::sort_synced_from_pg = true;
 	try {
@@ -223,7 +223,7 @@ DECLARE_PG_FUNCTION(ducklake_reset_sort) {
 	Oid relid = PG_GETARG_OID(0);
 	EnsureDuckLakeTable(relid);
 
-	std::string query = std::string("ALTER TABLE ") + pgddb_relation_name(relid) + " RESET SORTED BY";
+	std::string query = std::string("ALTER TABLE ") + pgducklake_relation_name(relid) + " RESET SORTED BY";
 
 	pgducklake::sort_synced_from_pg = true;
 	try {
@@ -425,7 +425,7 @@ Ruleutils::get_create_sorted_index_def(IndexStmt *stmt) {
 			sort_spec += " NULLS LAST";
 	}
 
-	return std::string("ALTER TABLE ") + pgddb_relation_name(relid) + " SET SORTED BY (" + sort_spec + ")";
+	return std::string("ALTER TABLE ") + pgducklake_relation_name(relid) + " SET SORTED BY (" + sort_spec + ")";
 }
 
 void
@@ -548,7 +548,7 @@ HandleDropSortedIndex(const std::vector<SortedIndexDrop> &drops) {
 	PushActiveSnapshot(GetTransactionSnapshot());
 
 	for (auto &drop : drops) {
-		std::string query = std::string("ALTER TABLE ") + pgddb_relation_name(drop.table_oid) + " RESET SORTED BY";
+		std::string query = std::string("ALTER TABLE ") + pgducklake_relation_name(drop.table_oid) + " RESET SORTED BY";
 		elog(DEBUG1, "ducklake_sorted drop: %s", query.c_str());
 
 		try {

@@ -38,7 +38,7 @@ extern "C" {
 #include "pgducklake/pg/process_lock.hpp"
 #include "pgducklake/types/array_conversion.hpp"
 
-namespace pgddb {
+namespace pgducklake {
 
 // Type-extension hooks: each conversion handles built-in PG types first, then tries these in registration order.
 static std::vector<ConvertPostgresToBaseDuckColumnType_hook_t> g_pg_to_base_duck_hooks;
@@ -195,7 +195,7 @@ ConvertVarbitDatum(const duckdb::Value &value) {
 	const std::string value_str = value.ToString();
 
 	// Rely on PG conversion: BIT padding differs between duckdb and PG, so memcpy-ing the bits is non-trivial.
-	return pgddb::pg::StringToVarbit(value_str.c_str());
+	return pgducklake::pg::StringToVarbit(value_str.c_str());
 }
 
 static inline bool
@@ -450,7 +450,7 @@ ConvertNumericDatum(const duckdb::Value &value) {
 	if (value.type().id() == duckdb::LogicalTypeId::BIGNUM) {
 		// Round-trip via string for simplicity rather than parsing BIGNUM directly.
 		const std::string value_str = value.ToString();
-		Datum pg_numeric = pgddb::pg::StringToNumeric(value_str.c_str());
+		Datum pg_numeric = pgducklake::pg::StringToNumeric(value_str.c_str());
 		return pg_numeric;
 	}
 
@@ -537,7 +537,7 @@ static std::string
 DatumGetBitString(Datum value) {
 	// Rely on PG conversion: BIT padding differs between duckdb and PG. VarbitToString works for both BIT and VARBIT
 	// since PG stores BIT internally as VARBIT.
-	return std::string(pgddb::pg::VarbitToString(value));
+	return std::string(pgducklake::pg::VarbitToString(value));
 }
 
 template <>
@@ -1073,7 +1073,7 @@ numeric_typmod_scale(int32 typmod) {
 static duckdb::LogicalType
 ConvertPostgresToBaseDuckColumnType(Form_pg_attribute &attribute) {
 	int32 type_modifier = attribute->atttypmod;
-	Oid typoid = pgddb::pg::GetBaseTypeAndTypmod(attribute->atttypid, &type_modifier);
+	Oid typoid = pgducklake::pg::GetBaseTypeAndTypmod(attribute->atttypid, &type_modifier);
 	switch (typoid) {
 	case BOOLOID:
 	case BOOLARRAYOID:
@@ -1171,8 +1171,8 @@ ConvertPostgresToDuckColumnType(Form_pg_attribute &attribute) {
 		return base_type;
 	}
 
-	if (!pgddb::pg::IsArrayType(attribute->atttypid)) {
-		if (!pgddb::pg::IsArrayDomainType(attribute->atttypid)) {
+	if (!pgducklake::pg::IsArrayType(attribute->atttypid)) {
+		if (!pgducklake::pg::IsArrayDomainType(attribute->atttypid)) {
 			return base_type;
 		}
 	}
@@ -1869,4 +1869,4 @@ FromNumeric(Numeric num) {
 	dest.buf = NULL; /* digits array is not palloc'd */
 	return dest;
 }
-} // namespace pgddb
+} // namespace pgducklake

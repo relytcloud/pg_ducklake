@@ -207,7 +207,7 @@ RoleName(uint32_t access) {
 [[noreturn]] void
 ThrowDenied(uint32_t access) {
 	bool reads = access == FILE_ACCESS_READ;
-	pgddb::pg::ThrowPermissionDenied(duckdb::StringUtil::Format(
+	pgducklake::pg::ThrowPermissionDenied(duckdb::StringUtil::Format(
 	    "permission denied to %s a server file: only roles with privileges of the \"%s\" role may %s files outside "
 	    "the DuckLake data directories (see \"ducklake.allowed_directories\")",
 	    reads ? "read" : "write", RoleName(access), reads ? "read" : "write"));
@@ -348,7 +348,7 @@ private:
 			return;
 		}
 		if (!in_session) {
-			pgddb::pg::ThrowPermissionDenied(
+			pgducklake::pg::ThrowPermissionDenied(
 			    "permission denied: the DuckDB engine of the shared worker cannot use a server file outside its own "
 			    "directories and the DuckLake data directories");
 		}
@@ -383,7 +383,7 @@ IsRestrictedPath(const std::string &path) {
 	if (duckdb::FileSystem::IsRemoteFile(path)) {
 		return false;
 	}
-	if (!pgddb::InDuckdbWorker()) {
+	if (!pgducklake::InDuckdbWorker()) {
 		SyncAllowedDirectories();
 	}
 	return !WithinAllowedDirectories(Canonical(duckdb::FileSystem::ExpandPath(path, nullptr)));
@@ -526,7 +526,7 @@ RequireExclusiveDataPath(const std::string &data_path,
 		users.resize(3);
 		users.push_back(duckdb::StringUtil::Format("%llu more", (unsigned long long)more));
 	}
-	pgddb::pg::ThrowWithSqlState(
+	pgducklake::pg::ThrowWithSqlState(
 	    duckdb::ExceptionType::INVALID_INPUT, "55000",
 	    duckdb::StringUtil::Format("cannot delete orphaned files below \"%s\": %s %s may store files there too, and "
 	                               "files this catalog does not know cannot be told from theirs",

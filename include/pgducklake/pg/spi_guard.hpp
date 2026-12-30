@@ -7,7 +7,7 @@ extern "C" {
 #include "utils/guc.h"
 }
 
-namespace pgddb {
+namespace pgducklake {
 
 template <bool NewGUCNestLevel_>
 class SPIGuard {
@@ -32,4 +32,4 @@ private:
 	int save_nestlevel;
 };
 
-} // namespace pgddb
+} // namespace pgducklake

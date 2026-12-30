@@ -6,7 +6,7 @@
 
 #include "pgducklake/pg/cpp_only_file.hpp" // Must be last include.
 
-namespace pgddb {
+namespace pgducklake {
 
 // How DuckDB sees a PostgreSQL relation.
 class PostgresTable {
@@ -16,4 +16,4 @@ public:
 	static void SetTableInfo(duckdb::CreateTableInfo &info, Relation rel);
 };
 
-} // namespace pgddb
+} // namespace pgducklake

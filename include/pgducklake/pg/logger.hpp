@@ -14,7 +14,7 @@ bool message_level_is_interesting(int elevel);
 extern volatile uint32_t InterruptHoldoffCount;
 }
 
-namespace pgddb {
+namespace pgducklake {
 
 /* PG Error level codes */
 #define DEBUG5              10
@@ -50,7 +50,7 @@ namespace pgddb {
 		pd_prevent_errno_in_scope();                                                                                   \
 		static_assert(elevel >= DEBUG5 && elevel <= WARNING_CLIENT_ONLY, "Invalid error level");                       \
 		if (message_level_is_interesting(elevel)) {                                                                    \
-			std::lock_guard<std::recursive_mutex> __pd_log_lock(pgddb::GlobalProcessLock::GetLock());                  \
+			std::lock_guard<std::recursive_mutex> __pd_log_lock(pgducklake::GlobalProcessLock::GetLock());             \
 			InterruptHoldoffCount++;                                                                                   \
 			if (errstart(elevel, domain))                                                                              \
 				__VA_ARGS__, errfinish(__FILE__, __LINE__, __func__);                                                  \
@@ -64,4 +64,4 @@ namespace pgddb {
 
 #define pd_log(elevel, ...) pd_ereport(elevel, errmsg_internal(__VA_ARGS__))
 
-} // namespace pgddb
+} // namespace pgducklake

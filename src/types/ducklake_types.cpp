@@ -112,7 +112,7 @@ VariantOid() {
 	return LookupDucklakeType("variant", &cached);
 }
 
-// pgddb type hooks: each returns false to decline so pgddb falls through to the next hook.
+// Type hooks: each returns false to decline so the conversion falls through to the next hook.
 
 // ducklake.variant is a varlena text on the PG side. Mapping it to DuckDB's
 // VARIANT logical type makes DuckLake store it as variant in its catalog;
@@ -157,13 +157,13 @@ GetPostgresDuckDBTypeHook(const duckdb::LogicalType &type, Oid &out) {
 static bool
 ConvertDuckToPostgresValueHook(Oid pg_oid, duckdb::Value &value, TupleTableSlot *slot, uint64_t col) {
 	if (OidIsValid(pg_oid) && (pg_oid == DuckdbStructOid() || pg_oid == VariantOid())) {
-		slot->tts_values[col] = pgddb::ConvertToStringDatum(value);
+		slot->tts_values[col] = pgducklake::ConvertToStringDatum(value);
 		return true;
 	}
 	return false;
 }
 
-// pgddb_ruleutils.h deparse hooks: each declines for non-pg_ducklake nodes so pgddb falls through.
+// pgducklake_ruleutils.h deparse hooks: each declines for non-pg_ducklake nodes so pgducklake falls through.
 
 static bool
 IsFakeTypeHook(Oid type_oid) {
@@ -329,19 +329,19 @@ Ruleutils::get_calldef(CallStmt *call) {
 
 void
 InitTypeHooks() {
-	pgddb::Register_ConvertPostgresToBaseDuckColumnType(ConvertPostgresToBaseDuckColumnTypeHook);
-	pgddb::Register_GetPostgresDuckDBType(GetPostgresDuckDBTypeHook);
-	pgddb::Register_ConvertDuckToPostgresValue(ConvertDuckToPostgresValueHook);
+	pgducklake::Register_ConvertPostgresToBaseDuckColumnType(ConvertPostgresToBaseDuckColumnTypeHook);
+	pgducklake::Register_GetPostgresDuckDBType(GetPostgresDuckDBTypeHook);
+	pgducklake::Register_ConvertDuckToPostgresValue(ConvertDuckToPostgresValueHook);
 
-	Register_pgddb_is_fake_type(IsFakeTypeHook);
-	Register_pgddb_show_type(ShowTypeHook);
-	Register_pgddb_var_is_duckdb_row(VarIsRowHook);
-	Register_pgddb_func_returns_duckdb_row(FuncReturnsRowHook);
-	Register_pgddb_strip_first_subscript(StripFirstSubscriptHook);
+	Register_pgducklake_is_fake_type(IsFakeTypeHook);
+	Register_pgducklake_show_type(ShowTypeHook);
+	Register_pgducklake_var_is_duckdb_row(VarIsRowHook);
+	Register_pgducklake_func_returns_duckdb_row(FuncReturnsRowHook);
+	Register_pgducklake_strip_first_subscript(StripFirstSubscriptHook);
 
 	// Subscripting any ducklake container (row['col'], struct['f']) resolves to
 	// ducklake.unresolved_type, which carries the casts so r['col']::int parses.
-	pgddb::pg::subscript_refrestype_hook = [](Oid) {
+	pgducklake::pg::subscript_refrestype_hook = [](Oid) {
 		return UnresolvedTypeOid();
 	};
 }
@@ -359,7 +359,7 @@ DECLARE_PG_FUNCTION(ducklake_row_out) {
 }
 
 DECLARE_PG_FUNCTION(ducklake_row_subscript) {
-	PG_RETURN_POINTER(&pgddb::pg::duckdb_row_subscript_routines);
+	PG_RETURN_POINTER(&pgducklake::pg::duckdb_row_subscript_routines);
 }
 
 DECLARE_PG_FUNCTION(ducklake_unresolved_type_in) {
@@ -371,7 +371,7 @@ DECLARE_PG_FUNCTION(ducklake_unresolved_type_out) {
 }
 
 DECLARE_PG_FUNCTION(ducklake_unresolved_type_subscript) {
-	PG_RETURN_POINTER(&pgddb::pg::duckdb_unresolved_type_subscript_routines);
+	PG_RETURN_POINTER(&pgducklake::pg::duckdb_unresolved_type_subscript_routines);
 }
 
 DECLARE_PG_FUNCTION(ducklake_unresolved_type_operator) {
@@ -387,7 +387,7 @@ DECLARE_PG_FUNCTION(ducklake_struct_out) {
 }
 
 DECLARE_PG_FUNCTION(ducklake_struct_subscript) {
-	PG_RETURN_POINTER(&pgddb::pg::duckdb_struct_subscript_routines);
+	PG_RETURN_POINTER(&pgducklake::pg::duckdb_struct_subscript_routines);
 }
 
 DECLARE_PG_FUNCTION(ducklake_variant_in) {

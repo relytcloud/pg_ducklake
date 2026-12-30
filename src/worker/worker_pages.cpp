@@ -10,7 +10,7 @@
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/types/vector_buffer.hpp"
 
-namespace pgddb {
+namespace pgducklake {
 
 namespace {
 
@@ -375,4 +375,4 @@ PageReader::Read(const char *page, size_t capacity, const duckdb::vector<duckdb:
 	return chunk;
 }
 
-} // namespace pgddb
+} // namespace pgducklake

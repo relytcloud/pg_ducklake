@@ -6,7 +6,7 @@ extern "C" {
 #include "utils/rel.h"
 }
 
-namespace pgddb {
+namespace pgducklake {
 
 table_am_get_name_hook_t table_am_get_name_hook = nullptr;
 
@@ -26,4 +26,4 @@ TableAmGetName(Oid relid) {
 	return name;
 }
 
-} // namespace pgddb
+} // namespace pgducklake

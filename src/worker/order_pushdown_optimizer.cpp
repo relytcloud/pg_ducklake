@@ -25,7 +25,7 @@ extern "C" {
 #include "utils/rel.h"
 }
 
-namespace pgddb {
+namespace pgducklake {
 
 using duckdb::BoundColumnRefExpression;
 using duckdb::BoundOrderByNode;
@@ -356,4 +356,4 @@ PostgresOrderPushdownOptimizer::PostgresOrderPushdownOptimizer() {
 	optimize_function = OptimizePlan;
 }
 
-} // namespace pgddb
+} // namespace pgducklake

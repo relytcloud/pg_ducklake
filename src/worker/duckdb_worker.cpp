@@ -56,7 +56,7 @@ extern "C" {
 #endif
 }
 
-namespace pgddb {
+namespace pgducklake {
 
 // Lets the file-local worker and backend code reach the extension's virtuals.
 struct WorkerInternals {
@@ -2002,4 +2002,4 @@ WorkerSessionRequest(duckdb::ClientContext &context, const std::string &request,
 	return reply;
 }
 
-} // namespace pgddb
+} // namespace pgducklake

@@ -5,9 +5,9 @@ extern "C" {
 #include "nodes/extensible.h"
 }
 
-namespace pgddb {
+namespace pgducklake {
 
 extern CustomScanMethods scan_methods;
 void InitNode(const char *custom_scan_name);
 
-} // namespace pgddb
+} // namespace pgducklake

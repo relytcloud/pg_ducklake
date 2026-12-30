@@ -178,7 +178,7 @@ public:
 			}
 			auto session = session_.lock();
 			if (!session) {
-				pgddb::pg::ThrowProtocolError("the duckdb worker session of a backend cursor is gone");
+				pgducklake::pg::ThrowProtocolError("the duckdb worker session of a backend cursor is gone");
 			}
 			Request(*session, FetchRequest(), false);
 		}
@@ -206,24 +206,24 @@ private:
 		// Rows read while opening wait in the cursor for its first scan.
 		bool keeps_rows = opens;
 		for (;;) {
-			pgddb::SessionPages pages;
-			auto reply = pgddb::WorkerSessionRequest(session, request, lend_, &pages);
-			lend_ = duckdb::MinValue<uint32_t>(lend_ * 2, pgddb::MAX_LENT_PAGES);
+			pgducklake::SessionPages pages;
+			auto reply = pgducklake::WorkerSessionRequest(session, request, lend_, &pages);
+			lend_ = duckdb::MinValue<uint32_t>(lend_ * 2, pgducklake::MAX_LENT_PAGES);
 			if (reply.empty()) {
-				pgddb::pg::ThrowProtocolError("malformed duckdb worker cursor reply");
+				pgducklake::pg::ThrowProtocolError("malformed duckdb worker cursor reply");
 			}
 			if (reply[0] == ROWS_REPLY_ERROR) {
-				Fail(pgddb::DecodeErrorFrame(reply.data() + 1, reply.size() - 1));
+				Fail(pgducklake::DecodeErrorFrame(reply.data() + 1, reply.size() - 1));
 				return;
 			}
 			size_t header = 1 + sizeof(id_) + (opens ? 1 : 0);
 			if (reply.size() < header) {
-				pgddb::pg::ThrowProtocolError("malformed duckdb worker cursor reply");
+				pgducklake::pg::ThrowProtocolError("malformed duckdb worker cursor reply");
 			}
 			memcpy(&id_, reply.data() + 1, sizeof(id_));
 			if (opens) {
 				statement_type_ = (duckdb::StatementType)reply[1 + sizeof(id_)];
-				auto columns = pgddb::DecodeSchemaFrame(reply.data() + header, reply.size() - header);
+				auto columns = pgducklake::DecodeSchemaFrame(reply.data() + header, reply.size() - header);
 				types_ = std::move(columns.types);
 				for (auto &name : columns.names) {
 					names_.emplace_back(name);
@@ -232,7 +232,7 @@ private:
 			} else if (reply[0] == ROWS_REPLY_FAILED) {
 				// The rows read before the failure come first.
 				id_ = 0;
-				late_error_ = pgddb::DecodeErrorFrame(reply.data() + header, reply.size() - header);
+				late_error_ = pgducklake::DecodeErrorFrame(reply.data() + header, reply.size() - header);
 			}
 			for (auto &page : pages) {
 				bool in_place;
@@ -254,7 +254,7 @@ private:
 				return;
 			}
 			if (id_ == 0) {
-				pgddb::pg::ThrowProtocolError("the backend closed a cursor in the middle of a row");
+				pgducklake::pg::ThrowProtocolError("the backend closed a cursor in the middle of a row");
 			}
 			request = FetchRequest();
 		}
@@ -272,7 +272,7 @@ private:
 	duckdb::ErrorData error_;
 	// The backend's query failed after the rows that are still to be scanned.
 	duckdb::ErrorData late_error_;
-	pgddb::PageReader reader_;
+	pgducklake::PageReader reader_;
 	// Rows read and not handed to a scan yet.
 	std::deque<duckdb::unique_ptr<duckdb::DataChunk>> rows_;
 };
@@ -295,7 +295,7 @@ struct BackendQuery {
 		}
 		auto context = session.lock();
 		if (!context) {
-			pgddb::pg::ThrowProtocolError("the duckdb worker session of a backend query is gone");
+			pgducklake::pg::ThrowProtocolError("the duckdb worker session of a backend query is gone");
 		}
 		return duckdb::make_shared_ptr<BackendCursor>(*context, kind, sql);
 	}
@@ -355,9 +355,9 @@ BackendRowsScan(duckdb::ClientContext &, duckdb::TableFunctionInput &input, duck
  * scan's SELECT through a cursor, so the rows are those its user, snapshot and
  * transaction see.
  */
-struct BackendTableBindData : public pgddb::PostgresScanFunctionData {
+struct BackendTableBindData : public pgducklake::PostgresScanFunctionData {
 	BackendTableBindData(std::string schema_p, std::string table_p, uint64_t cardinality)
-	    : pgddb::PostgresScanFunctionData(cardinality), schema(std::move(schema_p)), table(std::move(table_p)) {
+	    : pgducklake::PostgresScanFunctionData(cardinality), schema(std::move(schema_p)), table(std::move(table_p)) {
 	}
 
 	duckdb::string
@@ -365,7 +365,7 @@ struct BackendTableBindData : public pgddb::PostgresScanFunctionData {
 		return table;
 	}
 	bool IndexSupportsOrder(duckdb::ClientContext &context, const duckdb::vector<AttrNumber> &order_attrs,
-	                        const duckdb::vector<pgddb::PostgresOrderBySpec> &orders) const override;
+	                        const duckdb::vector<pgducklake::PostgresOrderBySpec> &orders) const override;
 
 	std::string schema;
 	std::string table;
@@ -391,16 +391,16 @@ RelationRequest(const std::string &schema, const std::string &table) {
 
 bool
 BackendTableBindData::IndexSupportsOrder(duckdb::ClientContext &context, const duckdb::vector<AttrNumber> &order_attrs,
-                                         const duckdb::vector<pgddb::PostgresOrderBySpec> &orders) const {
+                                         const duckdb::vector<pgducklake::PostgresOrderBySpec> &orders) const {
 	std::string request = RelationRequest(schema, table);
 	for (duckdb::idx_t i = 0; i < orders.size(); i++) {
 		request += duckdb::StringUtil::Format("%d %d %d;", (int)order_attrs[i], (int)orders[i].order_type,
 		                                      (int)orders[i].null_order);
 	}
 	// "1", "0" or a QUERY_ERROR frame.
-	auto reply = pgddb::WorkerSessionRequest(context, WORKER_REQUEST_INDEX_ORDER + request);
+	auto reply = pgducklake::WorkerSessionRequest(context, WORKER_REQUEST_INDEX_ORDER + request);
 	if (reply != "1" && reply != "0") {
-		pgddb::DecodeErrorFrame(reply.data(), reply.size()).Throw();
+		pgducklake::DecodeErrorFrame(reply.data(), reply.size()).Throw();
 	}
 	return reply == "1";
 }
@@ -412,18 +412,18 @@ BackendTableBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput 
 	auto table = input.inputs[1].GetValue<std::string>();
 
 	// See DescribeTable for the reply's layout.
-	auto reply = pgddb::WorkerSessionRequest(context, WORKER_REQUEST_DESCRIBE + RelationRequest(schema, table));
+	auto reply = pgducklake::WorkerSessionRequest(context, WORKER_REQUEST_DESCRIBE + RelationRequest(schema, table));
 	uint64_t cardinality;
 	if (reply.size() < sizeof(cardinality)) {
-		pgddb::pg::ThrowProtocolError("malformed duckdb worker describe reply");
+		pgducklake::pg::ThrowProtocolError("malformed duckdb worker describe reply");
 	}
 	memcpy(&cardinality, reply.data(), sizeof(cardinality));
 	auto frame = reply.data() + sizeof(cardinality);
 	auto frame_size = reply.size() - sizeof(cardinality);
-	if (pgddb::DecodeFrameTag(frame, frame_size) == pgddb::FrameTag::QUERY_ERROR) {
-		pgddb::DecodeErrorFrame(frame, frame_size).Throw();
+	if (pgducklake::DecodeFrameTag(frame, frame_size) == pgducklake::FrameTag::QUERY_ERROR) {
+		pgducklake::DecodeErrorFrame(frame, frame_size).Throw();
 	}
-	auto columns = pgddb::DecodeSchemaFrame(frame, frame_size);
+	auto columns = pgducklake::DecodeSchemaFrame(frame, frame_size);
 	auto bind_data = duckdb::make_uniq<BackendTableBindData>(schema, table, cardinality);
 	return_types = columns.types;
 	for (auto &name : columns.names) {
@@ -438,11 +438,11 @@ BackendTableInit(duckdb::ClientContext &context, duckdb::TableFunctionInitInput 
 	auto &bind_data = input.bind_data->Cast<BackendTableBindData>();
 	duckdb::vector<duckdb::column_t> output_columns;
 	auto relation = QuotePostgresIdentifier(bind_data.schema) + "." + QuotePostgresIdentifier(bind_data.table);
-	auto query = pgddb::PostgresScanQuery(input, relation, bind_data.column_names, output_columns);
+	auto query = pgducklake::PostgresScanQuery(input, relation, bind_data.column_names, output_columns);
 
 	auto state = duckdb::make_uniq<BackendTableScanState>();
 	state->cursor = duckdb::make_uniq<BackendCursor>(context, WORKER_REQUEST_TABLE, query);
-	state->counts_only = pgddb::PostgresScanCountsOnly(input);
+	state->counts_only = pgducklake::PostgresScanCountsOnly(input);
 	if (state->counts_only) {
 		duckdb::DataChunk count;
 		count.Initialize(duckdb::Allocator::DefaultAllocator(), state->cursor->Types());
@@ -471,7 +471,7 @@ constexpr const char *kBackendTableFunction = "pgduckdb_postgres_scan";
 duckdb::unique_ptr<duckdb::TableRef>
 BackendTableReplacementScan(duckdb::ClientContext &context, duckdb::ReplacementScanInput &input,
                             duckdb::optional_ptr<duckdb::ReplacementScanData>) {
-	if (input.catalog_name != "pgduckdb" || !pgddb::HasWorkerSession(context)) {
+	if (input.catalog_name != "pgduckdb" || !pgducklake::HasWorkerSession(context)) {
 		return nullptr;
 	}
 	duckdb::vector<duckdb::unique_ptr<duckdb::ParsedExpression>> arguments;
@@ -515,16 +515,16 @@ RegisterBackendRowsFunction(duckdb::DatabaseInstance &db) {
 	table.projection_pushdown = true;
 	table.filter_pushdown = true;
 	table.filter_prune = true;
-	table.pushdown_expression = pgddb::PostgresScanPushdownExpression;
-	table.cardinality = pgddb::PostgresScanTableFunction::PostgresScanCardinality;
-	table.to_string = pgddb::PostgresScanTableFunction::ToString;
+	table.pushdown_expression = pgducklake::PostgresScanPushdownExpression;
+	table.cardinality = pgducklake::PostgresScanTableFunction::PostgresScanCardinality;
+	table.to_string = pgducklake::PostgresScanTableFunction::ToString;
 	duckdb::CreateTableFunctionInfo table_info(table);
 	catalog.CreateTableFunction(transaction, table_info);
 	auto &config = duckdb::DBConfig::GetConfig(db);
 	config.AddExtensionOption(duckdb::Identifier(CONNECTION_ID_SETTING), "Connection that runs the backend's queries",
 	                          duckdb::LogicalType::UBIGINT);
 	config.replacement_scans.emplace_back(BackendTableReplacementScan);
-	duckdb::OptimizerExtension::Register(config, pgddb::PostgresOrderPushdownOptimizer());
+	duckdb::OptimizerExtension::Register(config, pgducklake::PostgresOrderPushdownOptimizer());
 }
 
 /* Backend: the relation a request names (see RelationRequest), opened; `rest` receives what follows the name. */
@@ -535,16 +535,16 @@ struct RequestedRelation {
 		std::string schema = request.substr(0, schema_end);
 		std::string table = request.substr(schema_end + 1, table_end - schema_end - 1);
 		rest = request.substr(table_end + 1);
-		Oid relid = pgddb::GetRelidFromSchemaAndTable(schema.c_str(), table.c_str());
-		if (!pgddb::IsValidOid(relid)) {
-			pgddb::pg::ThrowWithSqlState(
+		Oid relid = pgducklake::GetRelidFromSchemaAndTable(schema.c_str(), table.c_str());
+		if (!pgducklake::IsValidOid(relid)) {
+			pgducklake::pg::ThrowWithSqlState(
 			    duckdb::ExceptionType::CATALOG, "42P01",
 			    duckdb::StringUtil::Format("relation \"%s.%s\" does not exist", schema, table));
 		}
-		rel = pgddb::PostgresTable::OpenRelation(relid);
+		rel = pgducklake::PostgresTable::OpenRelation(relid);
 	}
 	~RequestedRelation() {
-		pgddb::CloseRelation(rel);
+		pgducklake::CloseRelation(rel);
 	}
 	RequestedRelation(const RequestedRelation &) = delete;
 	RequestedRelation &operator=(const RequestedRelation &) = delete;
@@ -558,21 +558,21 @@ DescribeTable(const std::string &request) {
 	uint64_t cardinality = 0;
 	std::string frame;
 	try {
-		std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
+		std::lock_guard<std::recursive_mutex> lock(pgducklake::GlobalProcessLock::GetLock());
 		std::string rest;
 		RequestedRelation relation(request, rest);
 		duckdb::CreateTableInfo info;
-		pgddb::PostgresTable::SetTableInfo(info, relation.rel);
-		cardinality = (uint64_t)pgddb::EstimateRelSize(relation.rel);
+		pgducklake::PostgresTable::SetTableInfo(info, relation.rel);
+		cardinality = (uint64_t)pgducklake::EstimateRelSize(relation.rel);
 
-		pgddb::ResultSchema columns;
+		pgducklake::ResultSchema columns;
 		for (auto &column : info.columns.Logical()) {
 			columns.names.push_back(column.GetName().GetIdentifierName());
 			columns.types.push_back(column.GetType());
 		}
-		frame = pgddb::EncodeSchemaFrame(columns);
+		frame = pgducklake::EncodeSchemaFrame(columns);
 	} catch (const std::exception &ex) {
-		frame = pgddb::EncodeErrorFrame(duckdb::ErrorData(ex));
+		frame = pgducklake::EncodeErrorFrame(duckdb::ErrorData(ex));
 	}
 	return std::string((const char *)&cardinality, sizeof(cardinality)) + frame;
 }
@@ -581,25 +581,25 @@ DescribeTable(const std::string &request) {
 std::string
 IndexSupportsOrder(const std::string &request) {
 	try {
-		std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
+		std::lock_guard<std::recursive_mutex> lock(pgducklake::GlobalProcessLock::GetLock());
 		std::string keys;
 		RequestedRelation relation(request, keys);
 		duckdb::vector<AttrNumber> order_attrs;
-		duckdb::vector<pgddb::PostgresOrderBySpec> orders;
+		duckdb::vector<pgducklake::PostgresOrderBySpec> orders;
 		for (auto &key : duckdb::StringUtil::Split(keys, ';')) {
 			auto fields = duckdb::StringUtil::Split(key, ' ');
 			if (fields.size() != 3) {
-				pgddb::pg::ThrowProtocolError("malformed duckdb worker index order request");
+				pgducklake::pg::ThrowProtocolError("malformed duckdb worker index order request");
 			}
-			pgddb::PostgresOrderBySpec spec;
+			pgducklake::PostgresOrderBySpec spec;
 			spec.order_type = (duckdb::OrderType)std::stoi(fields[1]);
 			spec.null_order = (duckdb::OrderByNullType)std::stoi(fields[2]);
 			order_attrs.push_back((AttrNumber)std::stoi(fields[0]));
 			orders.push_back(spec);
 		}
-		return pgddb::PostgresIndexSupportsOrder(relation.rel, order_attrs, orders) ? "1" : "0";
+		return pgducklake::PostgresIndexSupportsOrder(relation.rel, order_attrs, orders) ? "1" : "0";
 	} catch (const std::exception &ex) {
-		return pgddb::EncodeErrorFrame(duckdb::ErrorData(ex));
+		return pgducklake::EncodeErrorFrame(duckdb::ErrorData(ex));
 	}
 }
 
@@ -681,7 +681,7 @@ DeleteOrphanedFilesBind(duckdb::ClientContext &context, duckdb::TableFunctionBin
 		auto &catalog = duckdb::DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 		auto session = WorkerSessionContext(context);
 		if (!session) {
-			pgddb::pg::ThrowProtocolError("orphaned files deleted outside a worker session");
+			pgducklake::pg::ThrowProtocolError("orphaned files deleted outside a worker session");
 		}
 		auto databases = BackendQueryResult(*session, R"(
 			SELECT oid::text, datname::text FROM pg_database
@@ -819,7 +819,7 @@ ParseBackendTag(const std::string &tag) {
 	auto pid_end = tag.find(':', catalog_end + 1);
 	auto generation_end = tag.find(':', pid_end + 1);
 	if (catalog_end == std::string::npos || pid_end == std::string::npos || generation_end == std::string::npos) {
-		pgddb::pg::ThrowProtocolError("malformed duckdb worker backend tag");
+		pgducklake::pg::ThrowProtocolError("malformed duckdb worker backend tag");
 	}
 	return {tag.substr(0, catalog_end), std::stoi(tag.substr(catalog_end + 1, pid_end - catalog_end - 1)),
 	        tag.substr(pid_end + 1, generation_end - pid_end - 1), tag.substr(generation_end + 1)};
@@ -891,7 +891,7 @@ DetachDeadBackendCatalogs() {
 
 duckdb::shared_ptr<duckdb::ClientContext>
 WorkerSessionContext(duckdb::ClientContext &context) {
-	if (pgddb::HasWorkerSession(context)) {
+	if (pgducklake::HasWorkerSession(context)) {
 		return context.shared_from_this();
 	}
 	uint64_t id = ConnectionId(context);
@@ -901,7 +901,7 @@ WorkerSessionContext(duckdb::ClientContext &context) {
 		return nullptr;
 	}
 	auto session = entry->second.context.lock();
-	return session && pgddb::HasWorkerSession(*session) ? session : nullptr;
+	return session && pgducklake::HasWorkerSession(*session) ? session : nullptr;
 }
 
 std::string
@@ -924,7 +924,7 @@ SessionFileAccess(duckdb::ClientContext &context) {
 }
 
 void
-DuckLakeWorker::ConfigureSession(duckdb::Connection &con, const pgddb::QueryFrame &frame) {
+DuckLakeWorker::ConfigureSession(duckdb::Connection &con, const pgducklake::QueryFrame &frame) {
 	auto tag = ParseBackendTag(frame.backend_tag);
 	RegisterSessionConnection(*con.context, tag.catalog, frame.privileges);
 	EnsureBackendCatalog(con, tag);
@@ -936,7 +936,7 @@ DuckLakeWorker::ConfigureSession(duckdb::Connection &con, const pgddb::QueryFram
 	if (!has_table_path) {
 		RunOrThrow(con, "RESET SESSION ducklake_default_table_path");
 	}
-	pgddb::DuckdbWorker::ConfigureSession(con, frame);
+	pgducklake::DuckdbWorker::ConfigureSession(con, frame);
 }
 
 namespace {
@@ -1068,7 +1068,7 @@ CheckWorkerDuckdbSettingName(const std::string &name) {
 void
 ApplyWorkerDuckdbSettings(duckdb::Connection &con) {
 	// New scheduler threads inherit this thread's signal mask.
-	pgddb::ThreadSignalBlockGuard guard;
+	pgducklake::ThreadSignalBlockGuard guard;
 	auto &config = duckdb::DBConfig::GetConfig(*con.context);
 	std::string lock;
 	std::string name;
@@ -1109,7 +1109,7 @@ ApplyWorkerDuckdbSettings(duckdb::Connection &con) {
 			}
 		}
 	} catch (std::exception &ex) {
-		pgddb::pg::ThrowWithSqlState(
+		pgducklake::pg::ThrowWithSqlState(
 		    duckdb::ExceptionType::INVALID_INPUT, "F0000",
 		    duckdb::StringUtil::Format("ducklake.worker_duckdb_settings: cannot set \"%s\": %s", name,
 		                               duckdb::ErrorData(ex).RawMessage()));
@@ -1139,7 +1139,8 @@ CheckWorkerDuckdbSettings(const char *value) {
  * that may read and write server files (see file_access.hpp).
  */
 void
-DuckLakeWorker::VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &frame, duckdb::SQLStatement &statement) {
+DuckLakeWorker::VetStatement(duckdb::Connection &con, const pgducklake::QueryFrame &frame,
+                             duckdb::SQLStatement &statement) {
 	if (statement.type == duckdb::StatementType::PREPARE_STATEMENT) {
 		VetStatement(con, frame, *statement.Cast<duckdb::PrepareStatement>().statement);
 		return;
@@ -1213,7 +1214,7 @@ DuckLakeWorker::VetStatement(duckdb::Connection &con, const pgddb::QueryFrame &f
 
 /* Messages name the DuckLake as backends do; both names have the same length, so error carets stay put. */
 void
-DuckLakeWorker::RewriteText(const pgddb::QueryFrame &frame, std::string &message) {
+DuckLakeWorker::RewriteText(const pgducklake::QueryFrame &frame, std::string &message) {
 	const std::string catalog = ParseBackendTag(frame.backend_tag).catalog;
 	const std::string name = PGDUCKLAKE_DUCKDB_CATALOG;
 	message = duckdb::StringUtil::Replace(message, catalog, name);
@@ -1268,9 +1269,9 @@ BackendRows::TableExpression() const {
 }
 
 DuckLakeWorker::DuckLakeWorker()
-    : pgddb::DuckdbWorker(Settings {"pg_ducklake duckdb worker", "pg_ducklake", "pgducklake_duckdb_worker_main",
-                                    &max_worker_sessions, &worker_page_size, &worker_arena_pages,
-                                    &worker_reserved_pages}) {
+    : pgducklake::DuckdbWorker(Settings {"pg_ducklake duckdb worker", "pg_ducklake", "pgducklake_duckdb_worker_main",
+                                         &max_worker_sessions, &worker_page_size, &worker_arena_pages,
+                                         &worker_reserved_pages}) {
 }
 
 /* The kernel lets a process raise its score, and lower it as far as a privileged process lowered it for an
@@ -1434,19 +1435,19 @@ DuckLakeWorker::DispatchEnded(uint64_t dispatch, bool in_statement) {
 static std::string
 EncodeRowsReply(const RowsReply &rows, bool opens) {
 	if (rows.error.HasError() && (rows.pages_used == 0 || opens)) {
-		return ROWS_REPLY_ERROR + pgddb::EncodeErrorFrame(rows.error);
+		return ROWS_REPLY_ERROR + pgducklake::EncodeErrorFrame(rows.error);
 	}
 	std::string reply(1, rows.error.HasError() ? ROWS_REPLY_FAILED : ROWS_REPLY_ROWS);
 	reply.append((const char *)&rows.cursor, sizeof(rows.cursor));
 	if (rows.error.HasError()) {
-		return reply + pgddb::EncodeErrorFrame(rows.error);
+		return reply + pgducklake::EncodeErrorFrame(rows.error);
 	}
 	if (opens) {
 		reply += (char)rows.statement_type;
-		pgddb::ResultSchema columns;
+		pgducklake::ResultSchema columns;
 		columns.types = rows.types;
 		columns.names = rows.names;
-		reply += pgddb::EncodeSchemaFrame(columns);
+		reply += pgducklake::EncodeSchemaFrame(columns);
 	}
 	return reply;
 }
@@ -1457,7 +1458,7 @@ std::string
 DuckLakeWorker::ServeRequest(uint64_t dispatch, const std::string &request, const std::vector<char *> &pages,
                              size_t page_size, uint32_t &pages_used) {
 	if (request.empty()) {
-		pgddb::pg::ThrowProtocolError("empty duckdb worker request");
+		pgducklake::pg::ThrowProtocolError("empty duckdb worker request");
 	}
 	CloseDroppedCursors();
 	duckdb::string sql = request.substr(1);
@@ -1473,7 +1474,7 @@ DuckLakeWorker::ServeRequest(uint64_t dispatch, const std::string &request, cons
 	rows.page_size = page_size;
 	auto require_page = [&] {
 		if (pages.empty()) {
-			pgddb::pg::ThrowProtocolError("duckdb worker request for rows without a page");
+			pgducklake::pg::ThrowProtocolError("duckdb worker request for rows without a page");
 		}
 	};
 	// An error reply tells the worker to ignore what the pages hold.
@@ -1500,7 +1501,7 @@ DuckLakeWorker::ServeRequest(uint64_t dispatch, const std::string &request, cons
 	case WORKER_REQUEST_FETCH: {
 		require_page();
 		if (sql.size() != sizeof(rows.cursor)) {
-			pgddb::pg::ThrowProtocolError("malformed duckdb worker fetch request");
+			pgducklake::pg::ThrowProtocolError("malformed duckdb worker fetch request");
 		}
 		memcpy(&rows.cursor, sql.data(), sizeof(rows.cursor));
 		FetchRowsLocally(rows, dispatch);
@@ -1515,15 +1516,15 @@ DuckLakeWorker::ServeRequest(uint64_t dispatch, const std::string &request, cons
 		try {
 			auto result = ExecuteMetadataCommitLocally(sql);
 			if (result->HasError()) {
-				reply = pgddb::EncodeErrorFrame(result->GetErrorObject());
+				reply = pgducklake::EncodeErrorFrame(result->GetErrorObject());
 			}
 		} catch (const std::exception &ex) {
-			reply = pgddb::EncodeErrorFrame(duckdb::ErrorData(ex));
+			reply = pgducklake::EncodeErrorFrame(duckdb::ErrorData(ex));
 		}
 		break;
 	}
 	default:
-		pgddb::pg::ThrowProtocolError(
+		pgducklake::pg::ThrowProtocolError(
 		    duckdb::StringUtil::Format("unknown duckdb worker request kind %d", (int)request[0]));
 	}
 	if (TransactionIdIsValid(GetTopTransactionIdIfAny())) {
@@ -1601,20 +1602,20 @@ static std::string backend_attach_options;
 static uint32_t transaction_file_access = 0;
 
 /* `ends_transaction`: a COMMIT or ROLLBACK, sent where the catalogs cannot be read. */
-static pgddb::QueryFrame
+static pgducklake::QueryFrame
 WorkerFrame(std::string sql, bool check_table_path = false, bool ends_transaction = false) {
 	if (worker_catalog_stale) {
 		worker_catalog_stale = false;
 		backend_catalog_generation++;
 	}
-	pgddb::QueryFrame frame;
+	pgducklake::QueryFrame frame;
 	frame.sql = std::move(sql);
 	frame.backend_tag = duckdb::StringUtil::Format(
 	    "%s:%d:%lld.%llu:%s", BackendCatalogName(), (int)MyProcPid, (long long)MyStartTimestamp,
 	    (unsigned long long)backend_catalog_generation, backend_attach_options);
 	frame.in_transaction = worker_transaction_open;
 	frame.connection_epoch = worker_connection_epoch;
-	frame.settings.emplace_back("TimeZone", duckdb::Value(pgddb::pg::GetConfigOption("TimeZone")));
+	frame.settings.emplace_back("TimeZone", duckdb::Value(pgducklake::pg::GetConfigOption("TimeZone")));
 	if (!ends_transaction) {
 		transaction_file_access = RoleFileAccess();
 		auto table_path = PermittedTablePath(check_table_path);
@@ -1635,7 +1636,7 @@ QueryInWorker(const std::string &sql, bool user_sql, bool force_transaction) {
 	}
 	bool begins = !worker_transaction_open && (force_transaction || IsInTransactionBlock(true));
 	worker_transaction_open |= begins;
-	pgddb::QueryFrame frame = WorkerFrame(std::move(text), user_sql);
+	pgducklake::QueryFrame frame = WorkerFrame(std::move(text), user_sql);
 	frame.begins_transaction = begins;
 	frame.user_sql = user_sql;
 
@@ -1732,7 +1733,7 @@ DeparseForWorker(const Query *query) {
 	SetDeparseCatalog(BackendCatalogName());
 	PG_TRY();
 	{
-		sql = pgddb::DeparseQuery(query);
+		sql = pgducklake::DeparseQuery(query);
 	}
 	PG_FINALLY();
 	{
@@ -1742,7 +1743,7 @@ DeparseForWorker(const Query *query) {
 	return sql;
 }
 
-duckdb::unique_ptr<pgddb::RemoteResult>
+duckdb::unique_ptr<pgducklake::RemoteResult>
 DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefix, bool describe_only) {
 	CheckDispatchable(query);
 	CheckWorkerTransactionFree();
@@ -1767,11 +1768,11 @@ DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefi
 	bool begins = !worker_transaction_open && (forces_transaction || (writes && IsInTransactionBlock(true)));
 	worker_transaction_open |= begins;
 
-	pgddb::QueryFrame frame = WorkerFrame(std::move(sql));
+	pgducklake::QueryFrame frame = WorkerFrame(std::move(sql));
 	frame.begins_transaction = begins;
 	frame.rewrite_output = explains;
 	frame.describe_only = describe_only;
-	frame.params = pgddb::DispatchParameters(params);
+	frame.params = pgducklake::DispatchParameters(params);
 	return DuckLakeWorker::Get().Dispatch(std::move(frame));
 }
 
@@ -1826,7 +1827,7 @@ DECLARE_PG_FUNCTION(ducklake_worker_stats) {
 	rsinfo->setDesc = BlessTupleDesc(tupdesc);
 	MemoryContextSwitchTo(old_context);
 
-	pgddb::DuckdbWorker::Stats stats = {};
+	pgducklake::DuckdbWorker::Stats stats = {};
 	bool registered = pgducklake::DuckLakeWorker::Get().GetStats(stats);
 	Datum values[7] = {Int32GetDatum(stats.pid),
 	                   Int32GetDatum(stats.active_sessions),

@@ -6091,7 +6091,7 @@ get_target_list(List *targetList, deparse_context *context,
 			* This makes sure we don't add Postgres its bad default alias to the
 			* duckdb.row type.
 			*/
-		bool duckdb_skip_as = pgddb_var_is_duckdb_row(var);
+		bool duckdb_skip_as = pgducklake_var_is_duckdb_row(var);
 
 		/* Show AS unless the column's name is correct as-is */
 		if (colname && !duckdb_skip_as)			/* resname could be NULL */
@@ -6693,7 +6693,7 @@ get_insert_query_def(Query *query, deparse_context *context,
 		 */
 		if (values_rte || select_rte)
 		{
-			if (!pgddb_is_not_default_expr((Node *) tle, NULL))
+			if (!pgducklake_is_not_default_expr((Node *) tle, NULL))
 				continue;
 		}
 
@@ -7458,8 +7458,8 @@ get_variable(Var *var, int levelsup, bool istoplevel, deparse_context *context)
 			elog(ERROR, "invalid attnum %d for relation \"%s\"",
 				 attnum, rte->eref->aliasname);
 
-		if (pgddb_var_is_duckdb_row(var)) {
-				return pgddb_write_row_refname(context->buf, refname, istoplevel);
+		if (pgducklake_var_is_duckdb_row(var)) {
+				return pgducklake_write_row_refname(context->buf, refname, istoplevel);
 		}
 
 		attname = colinfo->colnames[attnum - 1];
@@ -8757,7 +8757,7 @@ get_rule_expr(Node *node, deparse_context *context,
 				}
 				else
 				{
-					SubscriptingRef *new_sbsref = pgddb_strip_first_subscript(sbsref, context->buf);
+					SubscriptingRef *new_sbsref = pgducklake_strip_first_subscript(sbsref, context->buf);
 					/* Just an ordinary container fetch, so print subscripts */
 					printSubscripts(new_sbsref, context);
 				}
@@ -10650,7 +10650,7 @@ get_coercion_expr(Node *arg, deparse_context *context,
 			appendStringInfoChar(buf, ')');
 	}
 
-	if (pgddb_is_fake_type(resulttype)) {
+	if (pgducklake_is_fake_type(resulttype)) {
 		return;
 	}
 
@@ -10689,7 +10689,7 @@ get_const_expr(Const *constval, deparse_context *context, int showtype)
 	char	   *extval;
 	bool		needlabel = false;
 
-	showtype = pgddb_show_type(constval, showtype);
+	showtype = pgducklake_show_type(constval, showtype);
 
 	if (constval->constisnull)
 	{
@@ -10762,7 +10762,7 @@ get_const_expr(Const *constval, deparse_context *context, int showtype)
 			break;
 
 		default:
-			if (!pgddb_deparse_const_literal(constval, buf))
+			if (!pgducklake_deparse_const_literal(constval, buf))
 				simple_quote_literal(buf, extval);
 			break;
 	}
@@ -10805,7 +10805,7 @@ get_const_expr(Const *constval, deparse_context *context, int showtype)
 	}
 	if (needlabel || showtype > 0)
 		appendStringInfo(buf, "::%s",
-						 pgddb_const_type_name(constval, extval));
+						 pgducklake_const_type_name(constval, extval));
 	pfree(extval);
 
 	get_const_collation(constval, context);
@@ -11487,7 +11487,7 @@ get_from_clause_item(Node *jtnode, Query *query, deparse_context *context)
 		/* Print the relation alias, if needed */
 		get_rte_alias(rte, varno, false, context);
 
-		if (pgddb_func_returns_duckdb_row(rtfunc1)) {
+		if (pgducklake_func_returns_duckdb_row(rtfunc1)) {
 			/*
 			 * We never want to print column aliases for functions that return
 			 * a duckdb.row. The common pattern is for people to not provide an
@@ -11823,7 +11823,7 @@ get_tablesample_def(TableSampleClause *tablesample, deparse_context *context)
 		const char *tsm_name = generate_function_name(tablesample->tsmhandler, 1,
 											NIL, argtypes,
 											false, NULL, EXPR_KIND_NONE);
-		pgddb_add_tablesample_percent(tsm_name, buf, list_length(tablesample->args));
+		pgducklake_add_tablesample_percent(tsm_name, buf, list_length(tablesample->args));
 	}
 	appendStringInfoChar(buf, ')');
 
@@ -12161,7 +12161,7 @@ generate_function_name(Oid funcid, int nargs, List *argnames, Oid *argtypes,
 	Oid		   *p_true_typeids;
 	bool		force_qualify = false;
 
-	result = pgddb_function_name(funcid, use_variadic_p);
+	result = pgducklake_function_name(funcid, use_variadic_p);
 	if (result)
 		return result;
 

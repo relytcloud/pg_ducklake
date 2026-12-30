@@ -55,7 +55,7 @@ extern "C" {
 #include "utils/syscache.h"
 }
 
-// pgddb_process_lock.hpp transitively pulls postgres.h, so it follows the PG header block.
+// pgducklake_process_lock.hpp transitively pulls postgres.h, so it follows the PG header block.
 #include "pgducklake/pg/process_lock.hpp"
 
 namespace pgducklake {
@@ -232,7 +232,7 @@ CreateSPIResultBody(const duckdb::string *query_ptr) {
 
 		names.emplace_back(NameStr(attr->attname));
 
-		types.push_back(pgddb::ConvertPostgresToDuckColumnType(attr));
+		types.push_back(pgducklake::ConvertPostgresToDuckColumnType(attr));
 	}
 
 	duckdb::ClientProperties client_properties;
@@ -247,9 +247,10 @@ CreateSPIResultBody(const duckdb::string *query_ptr) {
 
 	auto values = (Datum *)palloc(num_columns * sizeof(Datum));
 	auto deform_nulls = (bool *)palloc(num_columns * sizeof(bool));
-	auto column_append = (pgddb::PostgresToDuckValueFn *)palloc(num_columns * sizeof(pgddb::PostgresToDuckValueFn));
+	auto column_append =
+	    (pgducklake::PostgresToDuckValueFn *)palloc(num_columns * sizeof(pgducklake::PostgresToDuckValueFn));
 	for (int i = 0; i < num_columns; i++) {
-		column_append[i] = pgddb::GetPostgresToDuckValueFn(TupleDescAttr(tupdesc, i)->atttypid, chunk.data[i]);
+		column_append[i] = pgducklake::GetPostgresToDuckValueFn(TupleDescAttr(tupdesc, i)->atttypid, chunk.data[i]);
 	}
 
 	for (idx_t row_idx = 0; row_idx < num_rows; row_idx += STANDARD_VECTOR_SIZE) {
@@ -280,8 +281,8 @@ static duckdb::unique_ptr<duckdb::QueryResult>
 CreateSPIResult(const duckdb::string &query) {
 	elog(DEBUG1, "Creating SPI result for query: %s", query.c_str());
 
-	std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
-	pgddb::PostgresScopedStackReset scoped_stack_reset;
+	std::lock_guard<std::recursive_mutex> lock(pgducklake::GlobalProcessLock::GetLock());
+	pgducklake::PostgresScopedStackReset scoped_stack_reset;
 
 	try {
 		SpiConnectionScope spi;
@@ -332,8 +333,8 @@ static duckdb::unique_ptr<duckdb::QueryResult>
 CreateSPIExecuteInSubtransaction(const duckdb::string &query) {
 	elog(DEBUG1, "CreateSPIExecuteInSubtransaction: %s", query.c_str());
 
-	std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
-	pgddb::PostgresScopedStackReset scoped_stack_reset;
+	std::lock_guard<std::recursive_mutex> lock(pgducklake::GlobalProcessLock::GetLock());
+	pgducklake::PostgresScopedStackReset scoped_stack_reset;
 
 	SpiConnectionScope spi;
 	// PRE_COMMIT of a pipelined implicit txn (extended protocol) has no active snapshot; SPI needs one pushed.
@@ -464,7 +465,7 @@ FillCursorRows(void *arg) {
 /* What a LocalCursor keeps outside its portal's memory: the rows converted and not written to a page yet. */
 struct CursorPages {
 	duckdb::DataChunk chunk;
-	pgddb::PageWriter writer;
+	pgducklake::PageWriter writer;
 };
 
 std::unordered_map<uint64_t, duckdb::unique_ptr<CursorPages>> cursor_pages;
@@ -474,7 +475,7 @@ struct QueryStream {
 	uint64_t owner;
 	duckdb::unique_ptr<duckdb::QueryResult> result;
 	duckdb::unique_ptr<duckdb::DataChunk> chunk; // the rows the next page starts in
-	pgddb::PageWriter writer;
+	pgducklake::PageWriter writer;
 };
 
 std::unordered_map<uint64_t, duckdb::unique_ptr<QueryStream>> query_streams;
@@ -513,9 +514,10 @@ ConvertCursorRows(LocalCursor *cursor, duckdb::DataChunk &chunk, uint64 budget) 
 	chunk.Reset();
 	auto values = (Datum *)palloc(num_columns * sizeof(Datum));
 	auto nulls = (bool *)palloc(num_columns * sizeof(bool));
-	auto column_append = (pgddb::PostgresToDuckValueFn *)palloc(num_columns * sizeof(pgddb::PostgresToDuckValueFn));
+	auto column_append =
+	    (pgducklake::PostgresToDuckValueFn *)palloc(num_columns * sizeof(pgducklake::PostgresToDuckValueFn));
 	for (int i = 0; i < num_columns; i++) {
-		column_append[i] = pgddb::GetPostgresToDuckValueFn(TupleDescAttr(tupdesc, i)->atttypid, chunk.data[i]);
+		column_append[i] = pgducklake::GetPostgresToDuckValueFn(TupleDescAttr(tupdesc, i)->atttypid, chunk.data[i]);
 	}
 	uint64 bytes = 0;
 	size_t first = cursor->pending_begin;
@@ -574,7 +576,7 @@ FetchCursorBody(CursorFetch *fetch) {
 		for (int i = 0; i < tupdesc->natts; i++) {
 			Form_pg_attribute attr = TupleDescAttr(tupdesc, i);
 			reply.names.emplace_back(NameStr(attr->attname));
-			reply.types.push_back(pgddb::ConvertPostgresToDuckColumnType(attr));
+			reply.types.push_back(pgducklake::ConvertPostgresToDuckColumnType(attr));
 		}
 		auto pages = duckdb::make_uniq<CursorPages>();
 		pages->chunk.Initialize(duckdb::Allocator::DefaultAllocator(), reply.types, STANDARD_VECTOR_SIZE);
@@ -619,7 +621,7 @@ FetchCursorBody(CursorFetch *fetch) {
 			return true;
 		}
 		// The cancel is raised once the pages written so far are on their way.
-		if (pgddb::pg::QueryInterruptPending(true)) {
+		if (pgducklake::pg::QueryInterruptPending(true)) {
 			break;
 		}
 	}
@@ -628,8 +630,8 @@ FetchCursorBody(CursorFetch *fetch) {
 
 void
 FetchCursor(RowsReply &reply, const duckdb::string &sql, bool table_read, uint64_t owner) {
-	std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
-	pgddb::PostgresScopedStackReset scoped_stack_reset;
+	std::lock_guard<std::recursive_mutex> lock(pgducklake::GlobalProcessLock::GetLock());
+	pgducklake::PostgresScopedStackReset scoped_stack_reset;
 
 	bool opens = reply.cursor == 0;
 	CursorFetch fetch = {&reply, &sql, table_read, owner};
@@ -736,7 +738,7 @@ HasCursorsLocally(uint64_t owner) {
 
 void
 CloseCursorsLocally(uint64_t owner) {
-	std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
+	std::lock_guard<std::recursive_mutex> lock(pgducklake::GlobalProcessLock::GetLock());
 	duckdb::vector<Portal> portals;
 	for (auto &entry : local_cursors) {
 		if (entry.second->owner == owner) {
@@ -758,8 +760,8 @@ ExecuteMetadataCommitLocally(const duckdb::string &sql) {
 /* SPI is reachable only from the worker's main thread while it primes the engine or refreshes secrets. */
 static void
 RequireWorkerSpiAccess() {
-	if (!(pgddb::OnWorkerMainThread() && IsTransactionState())) {
-		pgddb::pg::ThrowProtocolError("DuckLake metadata query issued outside a worker session");
+	if (!(pgducklake::OnWorkerMainThread() && IsTransactionState())) {
+		pgducklake::pg::ThrowProtocolError("DuckLake metadata query issued outside a worker session");
 	}
 }
 
@@ -886,7 +888,7 @@ duckdb::unique_ptr<duckdb::QueryResult>
 PgDuckLakeMetadataManager::QueryInlinedData(duckdb::DuckLakeSnapshot snapshot, duckdb::string query) {
 	auto context = WorkerSessionContext();
 	if (!context) {
-		pgddb::pg::ThrowProtocolError("DuckLake inlined data read outside a worker session");
+		pgducklake::pg::ThrowProtocolError("DuckLake inlined data read outside a worker session");
 	}
 	return QueryInlinedDataInWorker(*context, snapshot, query);
 }
@@ -923,11 +925,11 @@ PgDuckLakeMetadataManager::ExecuteCommit(duckdb::DuckLakeSnapshot snapshot, duck
 	}
 	if (auto context = WorkerSessionContext()) {
 		// Empty, or a QUERY_ERROR frame.
-		auto reply = pgddb::WorkerSessionRequest(*context, WorkerRequest(WORKER_REQUEST_COMMIT, query));
+		auto reply = pgducklake::WorkerSessionRequest(*context, WorkerRequest(WORKER_REQUEST_COMMIT, query));
 		if (!reply.empty()) {
 			// The type DuckLake's commit retry loop looks for.
 			throw duckdb::TransactionException(
-			    "%s", pgddb::DecodeErrorFrame(reply.data(), reply.size()).RawMessage().c_str());
+			    "%s", pgducklake::DecodeErrorFrame(reply.data(), reply.size()).RawMessage().c_str());
 		}
 		return CreateEmptyResult(duckdb::StatementType::EXECUTE_STATEMENT);
 	}
@@ -1021,8 +1023,8 @@ EnsureSnapshotTriggerBody() {
 /* Raw SPI: runs inside DuckDB's ATTACH path, where re-entering DuckDB would recurse infinitely. */
 void
 PgDuckLakeMetadataManager::EnsureSnapshotTrigger() {
-	std::lock_guard<std::recursive_mutex> lock(pgddb::GlobalProcessLock::GetLock());
-	pgddb::PostgresScopedStackReset scoped_stack_reset;
+	std::lock_guard<std::recursive_mutex> lock(pgducklake::GlobalProcessLock::GetLock());
+	pgducklake::PostgresScopedStackReset scoped_stack_reset;
 
 	SpiConnectionScope spi;
 	ActiveSnapshotScope snapshot;

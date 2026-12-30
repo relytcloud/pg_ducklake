@@ -6,7 +6,7 @@
 
 #include "pgducklake/pg/cpp_only_file.hpp" // Must be last include.
 
-namespace pgddb {
+namespace pgducklake {
 
 extern bool explain_analyze;
 extern duckdb::ProfilerPrintFormat explain_format;
@@ -19,4 +19,4 @@ bool IsPostgresInsert(const Query *query);
 // Caller must ensure `query` modifies a Postgres table.
 bool IsAllowedPostgresInsert(Query *query, bool throw_error = false);
 
-} // namespace pgddb
+} // namespace pgducklake

@@ -45,55 +45,55 @@ extern "C" {
 extern "C" {
 
 /* Deparser hooks, registered in _PG_init and tried in registration order. */
-static std::vector<pgddb_function_name_hook_t> g_function_name_hooks;
-static std::vector<pgddb_relation_name_hook_t> g_relation_name_hooks;
-static std::vector<pgddb_query_relation_hook_t> g_query_relation_hooks;
-static std::vector<pgddb_is_fake_type_hook_t> g_is_fake_type_hooks;
-static std::vector<pgddb_var_is_duckdb_row_hook_t> g_var_is_duckdb_row_hooks;
-static std::vector<pgddb_func_returns_duckdb_row_hook_t> g_func_returns_duckdb_row_hooks;
-static std::vector<pgddb_show_type_hook_t> g_show_type_hooks;
-static std::vector<pgddb_strip_first_subscript_hook_t> g_strip_first_subscript_hooks;
-static std::vector<pgddb_db_and_schema_hook_t> g_db_and_schema_hooks;
+static std::vector<pgducklake_function_name_hook_t> g_function_name_hooks;
+static std::vector<pgducklake_relation_name_hook_t> g_relation_name_hooks;
+static std::vector<pgducklake_query_relation_hook_t> g_query_relation_hooks;
+static std::vector<pgducklake_is_fake_type_hook_t> g_is_fake_type_hooks;
+static std::vector<pgducklake_var_is_duckdb_row_hook_t> g_var_is_duckdb_row_hooks;
+static std::vector<pgducklake_func_returns_duckdb_row_hook_t> g_func_returns_duckdb_row_hooks;
+static std::vector<pgducklake_show_type_hook_t> g_show_type_hooks;
+static std::vector<pgducklake_strip_first_subscript_hook_t> g_strip_first_subscript_hooks;
+static std::vector<pgducklake_db_and_schema_hook_t> g_db_and_schema_hooks;
 
 void
-Register_pgddb_function_name(pgddb_function_name_hook_t fn) {
+Register_pgducklake_function_name(pgducklake_function_name_hook_t fn) {
 	g_function_name_hooks.push_back(fn);
 }
 void
-Register_pgddb_relation_name(pgddb_relation_name_hook_t fn) {
+Register_pgducklake_relation_name(pgducklake_relation_name_hook_t fn) {
 	g_relation_name_hooks.push_back(fn);
 }
 void
-Register_pgddb_query_relation(pgddb_query_relation_hook_t fn) {
+Register_pgducklake_query_relation(pgducklake_query_relation_hook_t fn) {
 	g_query_relation_hooks.push_back(fn);
 }
 void
-Register_pgddb_is_fake_type(pgddb_is_fake_type_hook_t fn) {
+Register_pgducklake_is_fake_type(pgducklake_is_fake_type_hook_t fn) {
 	g_is_fake_type_hooks.push_back(fn);
 }
 void
-Register_pgddb_var_is_duckdb_row(pgddb_var_is_duckdb_row_hook_t fn) {
+Register_pgducklake_var_is_duckdb_row(pgducklake_var_is_duckdb_row_hook_t fn) {
 	g_var_is_duckdb_row_hooks.push_back(fn);
 }
 void
-Register_pgddb_func_returns_duckdb_row(pgddb_func_returns_duckdb_row_hook_t fn) {
+Register_pgducklake_func_returns_duckdb_row(pgducklake_func_returns_duckdb_row_hook_t fn) {
 	g_func_returns_duckdb_row_hooks.push_back(fn);
 }
 void
-Register_pgddb_show_type(pgddb_show_type_hook_t fn) {
+Register_pgducklake_show_type(pgducklake_show_type_hook_t fn) {
 	g_show_type_hooks.push_back(fn);
 }
 void
-Register_pgddb_strip_first_subscript(pgddb_strip_first_subscript_hook_t fn) {
+Register_pgducklake_strip_first_subscript(pgducklake_strip_first_subscript_hook_t fn) {
 	g_strip_first_subscript_hooks.push_back(fn);
 }
 void
-Register_pgddb_db_and_schema(pgddb_db_and_schema_hook_t fn) {
+Register_pgducklake_db_and_schema(pgducklake_db_and_schema_hook_t fn) {
 	g_db_and_schema_hooks.push_back(fn);
 }
 
 char *
-pgddb_function_name(Oid funcid, bool *use_variadic_p) {
+pgducklake_function_name(Oid funcid, bool *use_variadic_p) {
 	for (auto fn : g_function_name_hooks) {
 		char *result = fn(funcid, use_variadic_p);
 		if (result) {
@@ -104,7 +104,7 @@ pgddb_function_name(Oid funcid, bool *use_variadic_p) {
 }
 
 bool
-pgddb_is_fake_type(Oid type_oid) {
+pgducklake_is_fake_type(Oid type_oid) {
 	for (auto fn : g_is_fake_type_hooks) {
 		if (fn(type_oid)) {
 			return true;
@@ -114,7 +114,7 @@ pgddb_is_fake_type(Oid type_oid) {
 }
 
 bool
-pgddb_var_is_duckdb_row(Var *var) {
+pgducklake_var_is_duckdb_row(Var *var) {
 	for (auto fn : g_var_is_duckdb_row_hooks) {
 		if (fn(var)) {
 			return true;
@@ -124,7 +124,7 @@ pgddb_var_is_duckdb_row(Var *var) {
 }
 
 bool
-pgddb_func_returns_duckdb_row(RangeTblFunction *rtfunc) {
+pgducklake_func_returns_duckdb_row(RangeTblFunction *rtfunc) {
 	for (auto fn : g_func_returns_duckdb_row_hooks) {
 		if (fn(rtfunc)) {
 			return true;
@@ -134,7 +134,7 @@ pgddb_func_returns_duckdb_row(RangeTblFunction *rtfunc) {
 }
 
 int
-pgddb_show_type(Const *constval, int original_showtype) {
+pgducklake_show_type(Const *constval, int original_showtype) {
 	for (auto fn : g_show_type_hooks) {
 		int result = fn(constval, original_showtype);
 		if (result != original_showtype) {
@@ -177,7 +177,7 @@ NumericConstTypeName(const char *value) {
 }
 
 const char *
-pgddb_const_type_name(Const *constval, const char *extval) {
+pgducklake_const_type_name(Const *constval, const char *extval) {
 	// DuckDB reads plain "numeric" as DECIMAL(18,3), which rounds or overflows the constant.
 	if (constval->consttype == NUMERICOID && constval->consttypmod < 0) {
 		const char *type_name = NumericConstTypeName(extval);
@@ -191,7 +191,7 @@ pgddb_const_type_name(Const *constval, const char *extval) {
 }
 
 bool
-pgddb_deparse_const_literal(Const *constval, StringInfo buf) {
+pgducklake_deparse_const_literal(Const *constval, StringInfo buf) {
 	if (constval->consttype != BYTEAOID) {
 		return false;
 	}
@@ -210,7 +210,7 @@ pgddb_deparse_const_literal(Const *constval, StringInfo buf) {
 }
 
 SubscriptingRef *
-pgddb_strip_first_subscript(SubscriptingRef *sbsref, StringInfo buf) {
+pgducklake_strip_first_subscript(SubscriptingRef *sbsref, StringInfo buf) {
 	for (auto fn : g_strip_first_subscript_hooks) {
 		SubscriptingRef *result = fn(sbsref, buf);
 		if (result != sbsref) {
@@ -223,7 +223,7 @@ pgddb_strip_first_subscript(SubscriptingRef *sbsref, StringInfo buf) {
 // Emit `<ref>.*` at top level so DuckDB returns the underlying columns, else the
 // bare alias.
 char *
-pgddb_write_row_refname(StringInfo buf, char *refname, bool is_top_level) {
+pgducklake_write_row_refname(StringInfo buf, char *refname, bool is_top_level) {
 	appendStringInfoString(buf, quote_identifier(refname));
 	if (is_top_level) {
 		appendStringInfoString(buf, ".*");
@@ -254,7 +254,7 @@ get_relation_table_am_name(Oid relam) {
  * user-visible), which the worker resolves to a scan by the backend.
  */
 const char *
-pgddb_db_and_schema_string(const char *postgres_schema_name, const char *table_am_name) {
+pgducklake_db_and_schema_string(const char *postgres_schema_name, const char *table_am_name) {
 	const char *db_name = "pgduckdb";
 	const char *schema_name = postgres_schema_name;
 	for (auto fn : g_db_and_schema_hooks) {
@@ -270,7 +270,7 @@ pgddb_db_and_schema_string(const char *postgres_schema_name, const char *table_a
 
 /* Fully qualified DuckDB-side name "db.schema.table" for the PG relation. */
 char *
-pgddb_relation_name(Oid relation_oid) {
+pgducklake_relation_name(Oid relation_oid) {
 	for (auto fn : g_relation_name_hooks) {
 		char *overridden = fn(relation_oid);
 		if (overridden)
@@ -285,7 +285,7 @@ pgddb_relation_name(Oid relation_oid) {
 	const char *postgres_schema_name = get_namespace_name_or_temp(relation->relnamespace);
 	const char *table_am_name = get_relation_table_am_name(relation->relam);
 
-	const char *db_and_schema = pgddb_db_and_schema_string(postgres_schema_name, table_am_name);
+	const char *db_and_schema = pgducklake_db_and_schema_string(postgres_schema_name, table_am_name);
 
 	char *result = psprintf("%s.%s", db_and_schema, quote_identifier(relname));
 
@@ -295,17 +295,17 @@ pgddb_relation_name(Oid relation_oid) {
 }
 
 char *
-pgddb_query_relation_name(Oid relation_oid) {
+pgducklake_query_relation_name(Oid relation_oid) {
 	for (auto fn : g_query_relation_hooks) {
 		char *replaced = fn(relation_oid);
 		if (replaced)
 			return replaced;
 	}
-	return pgddb_relation_name(relation_oid);
+	return pgducklake_relation_name(relation_oid);
 }
 
 static bool
-pgddb_query_relation_is_replaced(Oid relation_oid) {
+pgducklake_query_relation_is_replaced(Oid relation_oid) {
 	for (auto fn : g_query_relation_hooks) {
 		if (fn(relation_oid))
 			return true;
@@ -324,7 +324,7 @@ AliasReplacedRelations(Node *node, void *context) {
 		foreach_node(RangeTblEntry, rte, query->rtable) {
 			if (rte->rtekind != RTE_RELATION || rte->alias != NULL)
 				continue;
-			if (pgddb_query_relation_is_replaced(rte->relid))
+			if (pgducklake_query_relation_is_replaced(rte->relid))
 				rte->alias = makeAlias(rte->eref->aliasname, NIL);
 		}
 #if PG_VERSION_NUM >= 160000
@@ -343,12 +343,12 @@ AliasReplacedRelations(Node *node, void *context) {
 
 /* Forces ISO date format, the only one DuckDB understands. */
 char *
-pgddb_get_querydef(Query *query) {
+pgducklake_get_querydef(Query *query) {
 	if (!g_query_relation_hooks.empty())
 		AliasReplacedRelations((Node *)query, NULL);
 	auto save_nestlevel = NewGUCNestLevel();
 	SetConfigOption("DateStyle", "ISO, YMD", PGC_USERSET, PGC_S_SESSION);
-	char *result = pgddb_pg_get_querydef_internal(query, false);
+	char *result = pgducklake_pg_get_querydef_internal(query, false);
 	AtEOXact_GUC(false, save_nestlevel);
 	return result;
 }
@@ -358,7 +358,7 @@ pgddb_get_querydef(Query *query) {
  * "default" markers Postgres uses internally.
  */
 bool
-pgddb_is_not_default_expr(Node *node, void *context) {
+pgducklake_is_not_default_expr(Node *node, void *context) {
 	if (node == NULL) {
 		return false;
 	}
@@ -374,9 +374,9 @@ pgddb_is_not_default_expr(Node *node, void *context) {
 	}
 
 #if PG_VERSION_NUM >= 160000
-	return expression_tree_walker(node, pgddb_is_not_default_expr, context);
+	return expression_tree_walker(node, pgducklake_is_not_default_expr, context);
 #else
-	return expression_tree_walker(node, (bool (*)())((void *)pgddb_is_not_default_expr), context);
+	return expression_tree_walker(node, (bool (*)())((void *)pgducklake_is_not_default_expr), context);
 #endif
 }
 
@@ -391,7 +391,7 @@ is_bernoulli_sampling(const char *tsm_name, int num_args) {
 }
 
 void
-pgddb_add_tablesample_percent(const char *tsm_name, StringInfo buf, int num_args) {
+pgducklake_add_tablesample_percent(const char *tsm_name, StringInfo buf, int num_args) {
 	if (!(is_system_sampling(tsm_name, num_args) || is_bernoulli_sampling(tsm_name, num_args))) {
 		return;
 	}
@@ -446,7 +446,7 @@ pg_duckdb_get_oper_expr_make_ctx(const char *op_name, Node **, Node **arg2) {
 		}
 
 		*arg2 = (Node *)linitial(arg2_func->args);
-		ctx->escape_pattern = pgddb_deparse_expression((Node *)lsecond(arg2_func->args), nullptr, false, false);
+		ctx->escape_pattern = pgducklake_deparse_expression((Node *)lsecond(arg2_func->args), nullptr, false, false);
 	}
 
 	return ctx;
@@ -493,7 +493,7 @@ cookConstraint(ParseState *pstate, Node *raw_constraint, char *relname) {
 
 } // extern "C"
 
-namespace pgddb {
+namespace pgducklake {
 
 /*
  * DuckDB CREATE TABLE for the relation. UNIQUE/PRIMARY KEY are excluded because
@@ -503,10 +503,10 @@ namespace pgddb {
 std::string
 DuckdbRuleutils::get_tabledef(Oid relation_oid) {
 	Relation relation = relation_open(relation_oid, AccessShareLock);
-	const char *relation_name = pgddb_relation_name(relation_oid);
+	const char *relation_name = pgducklake_relation_name(relation_oid);
 	const char *postgres_schema_name = get_namespace_name_or_temp(relation->rd_rel->relnamespace);
-	const char *duckdb_table_am_name = pgddb::TableAmGetName(relation->rd_tableam);
-	const char *db_and_schema = pgddb_db_and_schema_string(postgres_schema_name, duckdb_table_am_name);
+	const char *duckdb_table_am_name = pgducklake::TableAmGetName(relation->rd_tableam);
+	const char *db_and_schema = pgducklake_db_and_schema_string(postgres_schema_name, duckdb_table_am_name);
 
 	StringInfoData buffer;
 	initStringInfo(&buffer);
@@ -531,7 +531,7 @@ DuckdbRuleutils::get_tabledef(Oid relation_oid) {
 		elog(ERROR, "DuckDB tables do not support foreign keys");
 	}
 
-	List *relation_context = pgddb_deparse_context_for(relation_name, relation_oid);
+	List *relation_context = pgducklake_deparse_context_for(relation_name, relation_oid);
 
 	TupleDesc tuple_descriptor = RelationGetDescr(relation);
 	TupleConstr *tuple_constraints = tuple_descriptor->constr;
@@ -548,8 +548,8 @@ DuckdbRuleutils::get_tabledef(Oid relation_oid) {
 
 		const char *column_name = NameStr(column->attname);
 
-		auto duck_type = pgddb::ConvertPostgresToDuckColumnType(column);
-		pgddb::GetPostgresDuckDBType(duck_type, true);
+		auto duck_type = pgducklake::ConvertPostgresToDuckColumnType(column);
+		pgducklake::GetPostgresDuckDBType(duck_type, true);
 
 		const char *column_type_name = this->column_type_name(column->atttypid, column->atttypmod);
 		if (column_type_name == NULL)
@@ -582,7 +582,7 @@ DuckdbRuleutils::get_tabledef(Oid relation_oid) {
 			Assert(default_value_index <= tuple_constraints->num_defval);
 
 			Node *default_node = (Node *)stringToNode(default_value->adbin);
-			char *default_string = pgddb_deparse_expression(default_node, relation_context, false, false);
+			char *default_string = pgducklake_deparse_expression(default_node, relation_context, false, false);
 
 			if (!column->attgenerated) {
 				appendStringInfo(&buffer, " DEFAULT %s", default_string);
@@ -598,7 +598,7 @@ DuckdbRuleutils::get_tabledef(Oid relation_oid) {
 		}
 
 		Oid collation = column->attcollation;
-		if (collation != InvalidOid && collation != DEFAULT_COLLATION_OID && !pgddb::pg::IsCLocale(collation)) {
+		if (collation != InvalidOid && collation != DEFAULT_COLLATION_OID && !pgducklake::pg::IsCLocale(collation)) {
 			elog(ERROR, "DuckDB does not support column collations");
 		}
 	}
@@ -609,7 +609,7 @@ DuckdbRuleutils::get_tabledef(Oid relation_oid) {
 	for (AttrNumber i = 0; i < constraint_count; i++) {
 		ConstrCheck *check_constraint = &(check_constraint_list[i]);
 		Node *check_node = (Node *)stringToNode(check_constraint->ccbin);
-		char *check_string = pgddb_deparse_expression(check_node, relation_context, false, false);
+		char *check_string = pgducklake_deparse_expression(check_node, relation_context, false, false);
 
 		if (first_column_printed || i > 0) {
 			appendStringInfoString(&buffer, ", ");
@@ -623,7 +623,7 @@ DuckdbRuleutils::get_tabledef(Oid relation_oid) {
 
 	appendStringInfoString(&buffer, ")");
 
-	if (pgddb::TableAmGetName(relation->rd_tableam) == nullptr) {
+	if (pgducklake::TableAmGetName(relation->rd_tableam) == nullptr) {
 		elog(ERROR, "Relation %u uses a table AM not registered with pgddb", relation_oid);
 	}
 
@@ -646,8 +646,8 @@ DuckdbRuleutils::get_rename_relationdef(Oid relation_oid, RenameStmt *rename_stm
 	Relation relation = relation_open(relation_oid, AccessShareLock);
 
 	const char *postgres_schema_name = get_namespace_name_or_temp(relation->rd_rel->relnamespace);
-	const char *duckdb_table_am_name = pgddb::TableAmGetName(relation->rd_tableam);
-	const char *db_and_schema = pgddb_db_and_schema_string(postgres_schema_name, duckdb_table_am_name);
+	const char *duckdb_table_am_name = pgducklake::TableAmGetName(relation->rd_tableam);
+	const char *db_and_schema = pgducklake_db_and_schema_string(postgres_schema_name, duckdb_table_am_name);
 	const char *old_table_name = psprintf("%s.%s", db_and_schema, quote_identifier(rename_stmt->relation->relname));
 
 	const char *relation_type = "TABLE";
@@ -679,7 +679,7 @@ DuckdbRuleutils::get_rename_relationdef(Oid relation_oid, RenameStmt *rename_stm
 std::string
 DuckdbRuleutils::get_alter_tabledef(Oid relation_oid, AlterTableStmt *alter_stmt) {
 	Relation relation = relation_open(relation_oid, AccessShareLock);
-	const char *relation_name = pgddb_relation_name(relation_oid);
+	const char *relation_name = pgducklake_relation_name(relation_oid);
 
 	StringInfoData buffer;
 	initStringInfo(&buffer);
@@ -692,7 +692,7 @@ DuckdbRuleutils::get_alter_tabledef(Oid relation_oid, AlterTableStmt *alter_stmt
 		elog(ERROR, "DuckDB tables do not support foreign keys");
 	}
 
-	List *relation_context = pgddb_deparse_context_for(relation_name, relation_oid);
+	List *relation_context = pgducklake_deparse_context_for(relation_name, relation_oid);
 	ParseState *pstate = make_parsestate(NULL);
 	ParseNamespaceItem *nsitem = addRangeTableEntryForRelation(pstate, relation, AccessShareLock, NULL, false, true);
 	addNSItemToQuery(pstate, nsitem, true, true, true);
@@ -722,7 +722,7 @@ DuckdbRuleutils::get_alter_tabledef(Oid relation_oid, AlterTableStmt *alter_stmt
 					if (constraint->raw_expr) {
 						auto expr = cookDefault(pstate, constraint->raw_expr, attribute->atttypid, attribute->atttypmod,
 						                        col->colname, attribute->attgenerated);
-						char *default_string = pgddb_deparse_expression(expr, relation_context, false, false);
+						char *default_string = pgducklake_deparse_expression(expr, relation_context, false, false);
 						appendStringInfo(&buffer, " DEFAULT %s", default_string);
 					}
 					break;
@@ -730,7 +730,7 @@ DuckdbRuleutils::get_alter_tabledef(Oid relation_oid, AlterTableStmt *alter_stmt
 				case CONSTR_CHECK: {
 					appendStringInfo(&buffer, "CHECK ");
 					auto expr = cookConstraint(pstate, constraint->raw_expr, RelationGetRelationName(relation));
-					char *check_string = pgddb_deparse_expression(expr, relation_context, false, false);
+					char *check_string = pgducklake_deparse_expression(expr, relation_context, false, false);
 					appendStringInfo(&buffer, "(%s); ", check_string);
 					break;
 				}
@@ -782,7 +782,7 @@ DuckdbRuleutils::get_alter_tabledef(Oid relation_oid, AlterTableStmt *alter_stmt
 		case AT_ColumnDefault: {
 			const char *column_name = cmd->name;
 			TupleDesc tupdesc = RelationGetDescr(relation);
-			Form_pg_attribute attribute = pgddb::pg::GetAttributeByName(tupdesc, column_name);
+			Form_pg_attribute attribute = pgducklake::pg::GetAttributeByName(tupdesc, column_name);
 			if (!attribute) {
 				elog(ERROR, "Column \"%s\" not found in relation \"%s\"", column_name,
 				     RelationGetRelationName(relation));
@@ -791,7 +791,7 @@ DuckdbRuleutils::get_alter_tabledef(Oid relation_oid, AlterTableStmt *alter_stmt
 			if (cmd->def) {
 				auto expr = cookDefault(pstate, cmd->def, attribute->atttypid, attribute->atttypmod, column_name,
 				                        attribute->attgenerated);
-				char *default_string = pgddb_deparse_expression(expr, relation_context, false, false);
+				char *default_string = pgducklake_deparse_expression(expr, relation_context, false, false);
 				appendStringInfo(&buffer, "ALTER COLUMN %s SET DEFAULT %s; ", quote_identifier(column_name),
 				                 default_string);
 			} else {
@@ -821,7 +821,7 @@ DuckdbRuleutils::get_alter_tabledef(Oid relation_oid, AlterTableStmt *alter_stmt
 				                 quote_identifier(constraint->conname ? constraint->conname : ""));
 
 				auto expr = cookConstraint(pstate, constraint->raw_expr, RelationGetRelationName(relation));
-				char *check_string = pgddb_deparse_expression(expr, relation_context, false, false);
+				char *check_string = pgducklake_deparse_expression(expr, relation_context, false, false);
 
 				appendStringInfo(&buffer, "(%s); ", check_string);
 				break;
@@ -931,4 +931,4 @@ DuckdbRuleutils::get_alter_tabledef(Oid relation_oid, AlterTableStmt *alter_stmt
 
 	return std::string(buffer.data);
 }
-} // namespace pgddb
+} // namespace pgducklake

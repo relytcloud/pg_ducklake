@@ -8,7 +8,7 @@
 namespace pgducklake {
 
 /* The engine of the shared duckdb worker. Backends have none: they dispatch to the worker. */
-class DuckDBManager : public ::pgddb::DuckDBManager {
+class DuckDBManager : public DuckDBInstance {
 public:
 	// Worker only.
 	static DuckDBManager &Get();

@@ -2,7 +2,7 @@
 
 #include <signal.h>
 
-namespace pgddb {
+namespace pgducklake {
 
 class ThreadSignalBlockGuard {
 public:
@@ -20,4 +20,4 @@ private:
 	sigset_t _saved_set;
 };
 
-} // namespace pgddb
+} // namespace pgducklake

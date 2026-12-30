@@ -8,7 +8,7 @@ extern "C" {
 #include "postgres.h"
 }
 
-namespace pgddb {
+namespace pgducklake {
 
 template <typename Func, Func func, typename... FuncArgs>
 typename std::invoke_result<Func, FuncArgs &...>::type
@@ -43,10 +43,10 @@ __CPPFunctionGuard__(const char *func_name, const char *file_name, int line, Fun
 	pg_unreachable();
 }
 
-} // namespace pgddb
+} // namespace pgducklake
 
 #define InvokeCPPFunc(FUNC, ...)                                                                                       \
-	pgddb::__CPPFunctionGuard__<decltype(&FUNC), &FUNC>(#FUNC, __FILE__, __LINE__, ##__VA_ARGS__)
+	pgducklake::__CPPFunctionGuard__<decltype(&FUNC), &FUNC>(#FUNC, __FILE__, __LINE__, ##__VA_ARGS__)
 
 #define DECLARE_PG_FUNCTION(func_name)                                                                                 \
 	PG_FUNCTION_INFO_V1(func_name);                                                                                    \

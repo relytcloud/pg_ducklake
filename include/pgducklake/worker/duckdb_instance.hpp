@@ -2,15 +2,15 @@
 
 #include "duckdb.hpp"
 
-namespace pgddb {
+namespace pgducklake {
 
-class DuckDBManager {
+class DuckDBInstance {
 public:
-	DuckDBManager()
+	DuckDBInstance()
 	    : database(nullptr), connection(nullptr), duckdb_temp_directory(strdup("")), duckdb_maximum_memory(0),
 	      duckdb_threads(1) {
 	}
-	virtual ~DuckDBManager() = default;
+	virtual ~DuckDBInstance() = default;
 
 	inline duckdb::DuckDB &
 	GetDatabase() {
@@ -20,8 +20,8 @@ public:
 	duckdb::Connection *GetConnection();
 
 private:
-	DuckDBManager(const DuckDBManager &) = delete;
-	DuckDBManager &operator=(const DuckDBManager &) = delete;
+	DuckDBInstance(const DuckDBInstance &) = delete;
+	DuckDBInstance &operator=(const DuckDBInstance &) = delete;
 	void InitializeDatabase();
 
 protected:
@@ -52,4 +52,4 @@ public:
 	                                                            const std::string &query);
 };
 
-} // namespace pgddb
+} // namespace pgducklake

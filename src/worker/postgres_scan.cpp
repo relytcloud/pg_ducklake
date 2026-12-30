@@ -19,7 +19,7 @@
 #include <numeric>
 #include <optional>
 
-namespace pgddb {
+namespace pgducklake {
 
 namespace {
 
@@ -451,4 +451,4 @@ PostgresScanTableFunction::PostgresScanCardinality(duckdb::ClientContext &, cons
 	return duckdb::make_uniq<duckdb::NodeStatistics>(bind_data.cardinality, bind_data.cardinality);
 }
 
-} // namespace pgddb
+} // namespace pgducklake

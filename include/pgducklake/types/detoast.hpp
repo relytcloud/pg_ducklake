@@ -10,7 +10,7 @@ extern "C" {
 #endif
 }
 
-namespace pgddb {
+namespace pgducklake {
 
 Datum DetoastPostgresDatum(struct varlena *value, bool *should_free);
 
@@ -47,4 +47,4 @@ DetoastPostgresDatumInline(Datum value, uint8_t (&stack_buf)[BUF_SIZE], bool *sh
 	return PointerGetDatum(stack_buf);
 }
 
-} // namespace pgddb
+} // namespace pgducklake

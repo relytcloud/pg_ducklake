@@ -9,7 +9,7 @@ extern "C" {
 #include "utils/builtins.h"
 }
 
-namespace pgddb::pg {
+namespace pgducklake::pg {
 
 std::string
 GetArgString(PG_FUNCTION_ARGS, int argno) {
@@ -36,4 +36,4 @@ DatumToString(Datum datum) {
 	return std::string(PostgresFunctionGuard(DatumToCstring, datum));
 }
 
-} // namespace pgddb::pg
+} // namespace pgducklake::pg

@@ -132,7 +132,7 @@ DuckDBManager::AttachDuckLake() {
 	auto external_threads = duckdb::Settings::Get<duckdb::ExternalThreadsSetting>(config);
 	auto set_threads = [&](duckdb::idx_t threads) {
 		// New scheduler threads inherit this thread's signal mask.
-		pgddb::ThreadSignalBlockGuard guard;
+		pgducklake::ThreadSignalBlockGuard guard;
 		scheduler.SetThreads(threads, external_threads);
 		scheduler.RelaunchThreads();
 	};
@@ -232,7 +232,7 @@ duckdb::unique_ptr<DuckDBManager> DuckDBManager::instance_;
 static void
 SetWorkerThreads(duckdb::ClientContext &context) {
 	// New scheduler threads inherit this thread's signal mask.
-	pgddb::ThreadSignalBlockGuard guard;
+	pgducklake::ThreadSignalBlockGuard guard;
 	if (worker_threads > 0) {
 		DuckDBQueryOrThrow(context, "SET threads = " + std::to_string(worker_threads));
 	} else {
@@ -267,7 +267,7 @@ DefaultTempDirectory() {
 
 DuckDBManager &
 DuckDBManager::Get() {
-	Assert(pgddb::InDuckdbWorker());
+	Assert(pgducklake::InDuckdbWorker());
 	if (!instance_) {
 		instance_ = duckdb::make_uniq<DuckDBManager>();
 	}
@@ -293,8 +293,8 @@ DuckDBManager::Get() {
 namespace pgducklake {
 
 /*
- * pgddb_db_and_schema_hook impl. Claims only relations on the ducklake table AM,
- * routing them to the DuckLake catalog; returns nullptr otherwise so pgddb
+ * pgducklake_db_and_schema_hook impl. Claims only relations on the ducklake table AM,
+ * routing them to the DuckLake catalog; returns nullptr otherwise so the deparser
  * falls back to its "pgduckdb" catalog name for heap/foreign tables and views.
  */
 static const char *deparse_catalog = PGDUCKLAKE_DUCKDB_CATALOG;
@@ -312,7 +312,7 @@ DbAndSchemaForDucklake(const char *postgres_schema_name, const char *table_am_na
 }
 
 /*
- * pgddb_function_name_hook impl: rewrites a ducklake-only function to
+ * pgducklake_function_name_hook impl: rewrites a ducklake-only function to
  * "system.main.<func_name>" so DuckDB resolves the wrapper macro registered
  * under DEFAULT_SCHEMA; returns NULL otherwise for standard name resolution.
  */
@@ -332,9 +332,9 @@ DucklakeFunctionName(Oid function_oid, bool *use_variadic_p) {
 
 void
 InitRuleutilsHooks() {
-	Register_pgddb_db_and_schema(DbAndSchemaForDucklake); // object-scoped: ducklake table AM
-	// Heap/view/foreign relations fall back to pgddb's "pgduckdb" catalog name.
-	Register_pgddb_function_name(DucklakeFunctionName);
+	Register_pgducklake_db_and_schema(DbAndSchemaForDucklake); // object-scoped: ducklake table AM
+	// Heap/view/foreign relations fall back to the "pgduckdb" catalog name.
+	Register_pgducklake_function_name(DucklakeFunctionName);
 	// column_type_name (variant -> VARIANT) is a Ruleutils override in ducklake_types.cpp.
 }
 
@@ -377,8 +377,8 @@ DuckLakeSubXactCallback(SubXactEvent event, SubTransactionId /*my_subid*/, SubTr
 
 void
 RegisterXactCallback() {
-	::pgddb::pg::RegisterXactCallback(DuckLakeXactCallback, nullptr);
-	::pgddb::pg::RegisterSubXactCallback(DuckLakeSubXactCallback, nullptr);
+	::pgducklake::pg::RegisterXactCallback(DuckLakeXactCallback, nullptr);
+	::pgducklake::pg::RegisterSubXactCallback(DuckLakeSubXactCallback, nullptr);
 }
 
 duckdb::unique_ptr<duckdb::QueryResult>
@@ -403,7 +403,7 @@ DuckDBErrorMessage(const std::exception &e) {
 
 int
 DuckDBErrorFields(const std::exception &e) {
-	return pgddb::pg::AddErrorFields(pgddb::pg::GetErrorFields(e));
+	return pgducklake::pg::AddErrorFields(pgducklake::pg::GetErrorFields(e));
 }
 
 } // namespace pgducklake
@@ -419,7 +419,7 @@ PG_FUNCTION_INFO_V1(ducklake_recycle_ddb);
 Datum
 ducklake_recycle_ddb(PG_FUNCTION_ARGS) {
 	// The worker connection may hold a DuckDB transaction tied to the current PG transaction.
-	::pgddb::pg::PreventInTransactionBlock(true, "ducklake.recycle_ddb()");
+	::pgducklake::pg::PreventInTransactionBlock(true, "ducklake.recycle_ddb()");
 	pgducklake::ResetWorkerSession();
 	pgducklake::ResetDirectInsertCaches();
 	PG_RETURN_VOID();

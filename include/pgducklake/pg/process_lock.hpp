@@ -2,7 +2,7 @@
 
 #include <mutex>
 
-namespace pgddb {
+namespace pgducklake {
 
 // Serializes PostgreSQL calls across the threads of a process; PostgresFunctionGuard and pd_log take it.
 struct GlobalProcessLock {
@@ -14,4 +14,4 @@ public:
 	}
 };
 
-} // namespace pgddb
+} // namespace pgducklake

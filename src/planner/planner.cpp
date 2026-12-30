@@ -42,7 +42,7 @@ extern "C" {
 #include "pgducklake/vendor/pg_list.hpp"
 #include "pgducklake/pg/cpp_wrapper.hpp"
 
-namespace pgddb {
+namespace pgducklake {
 
 static bool
 ContainsValuesRTE(Query *query) {
@@ -75,7 +75,7 @@ bool
 IsPostgresTable(Oid relid) {
 	char relkind = get_rel_relkind(relid);
 	return (relkind == RELKIND_RELATION || relkind == RELKIND_PARTITIONED_TABLE) &&
-	       pgddb::TableAmGetName(relid) == nullptr;
+	       pgducklake::TableAmGetName(relid) == nullptr;
 }
 
 /* An INSERT into a Postgres table: only its SELECT source runs in DuckDB. */
@@ -140,7 +140,7 @@ IsAllowedPostgresInsert(Query *query, bool throw_error) {
 		if (attr->attisdropped) {
 			continue;
 		}
-		if (pgddb::ConvertPostgresToDuckColumnType(attr).id() == duckdb::LogicalTypeId::INVALID) {
+		if (pgducklake::ConvertPostgresToDuckColumnType(attr).id() == duckdb::LogicalTypeId::INVALID) {
 			elog(elevel, "DuckDB does not support INSERTs into tables with column `%s` of unsupported type (OID %u)",
 			     NameStr(attr->attname), attr->atttypid);
 			RelationClose(rel);
@@ -172,7 +172,7 @@ DeparseQuery(const Query *query) {
 		}
 		copied_query = select_query;
 	}
-	return pgddb_get_querydef(copied_query);
+	return pgducklake_get_querydef(copied_query);
 }
 
 /* Has the worker prepare the query; false with `error` set if the query itself failed. */
@@ -373,9 +373,9 @@ CreatePlan(Query *query, bool throw_error) {
 		const char *error_message = error.Message().c_str();
 		if (throw_error) {
 			// Keeps the SQLSTATE, detail and hint of an error that Postgres raised.
-			auto error_fields = pgddb::pg::GetErrorFields(error);
+			auto error_fields = pgducklake::pg::GetErrorFields(error);
 			ereport(ERROR,
-			        (pgddb::pg::AddErrorFields(error_fields),
+			        (pgducklake::pg::AddErrorFields(error_fields),
 			         errmsg_internal("(PGDuckDB/CreatePlan) Prepared query returned an error: %s", error_message)));
 		}
 		elog(elevel, "(PGDuckDB/CreatePlan) Prepared query returned an error: %s", error_message);
@@ -387,7 +387,7 @@ CreatePlan(Query *query, bool throw_error) {
 	auto &prepared_result_types = schema.types;
 
 	for (size_t i = 0; i < prepared_result_types.size(); i++) {
-		Oid postgresColumnOid = pgddb::GetPostgresDuckDBType(prepared_result_types[i], throw_error);
+		Oid postgresColumnOid = pgducklake::GetPostgresDuckDBType(prepared_result_types[i], throw_error);
 
 		if (!OidIsValid(postgresColumnOid)) {
 			return nullptr;
@@ -403,7 +403,7 @@ CreatePlan(Query *query, bool throw_error) {
 		}
 
 		typtup = (Form_pg_type)GETSTRUCT(tp);
-		typtup->typtypmod = pgddb::GetPostgresDuckDBTypemod(prepared_result_types[i]);
+		typtup->typtypmod = pgducklake::GetPostgresDuckDBTypemod(prepared_result_types[i]);
 
 		/* varno is filled in by SetCustomScanVarno once the final rtable is known. */
 		Var *var = makeVar(0, i + 1, postgresColumnOid, typtup->typtypmod, typtup->typcollation, 0);
@@ -577,4 +577,4 @@ PlanNode(Query *parse, int cursor_options, bool throw_error) {
 	return result;
 }
 
-} // namespace pgddb
+} // namespace pgducklake

@@ -12,7 +12,7 @@ extern "C" {
 #endif
 }
 
-namespace pgddb::pg {
+namespace pgducklake::pg {
 void
 ExplainPropertyText(const char *qlabel, const char *value, ExplainState *es) {
 	PostgresFunctionGuard(::ExplainPropertyText, qlabel, value, es);
@@ -30,4 +30,4 @@ bool
 IsExplainAnalyze(ExplainState *es) {
 	return es->analyze;
 }
-} // namespace pgddb::pg
+} // namespace pgducklake::pg

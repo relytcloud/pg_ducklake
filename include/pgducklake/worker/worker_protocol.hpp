@@ -13,7 +13,7 @@
 
 #include "pgducklake/pg/cpp_only_file.hpp" // Must be last include.
 
-namespace pgddb {
+namespace pgducklake {
 
 enum class FrameTag : uint8_t {
 	// backend -> worker
@@ -148,4 +148,4 @@ private:
 	std::string bytes_;
 };
 
-} // namespace pgddb
+} // namespace pgducklake

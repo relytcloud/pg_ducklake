@@ -2,7 +2,7 @@
 
 #include "pgducklake/pg/declarations.hpp"
 
-namespace pgddb {
+namespace pgducklake {
 
 TupleDesc RelationGetDescr(Relation relation);
 
@@ -30,4 +30,4 @@ namespace pg {
 Form_pg_attribute GetAttributeByName(TupleDesc tupdesc, const char *colname);
 }
 
-} // namespace pgddb
+} // namespace pgducklake

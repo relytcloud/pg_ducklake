@@ -12,7 +12,7 @@ Oid UnresolvedTypeOid();
 Oid DuckdbStructOid();
 Oid VariantOid();
 
-class Ruleutils : public pgddb::DuckdbRuleutils {
+class Ruleutils : public pgducklake::DuckdbRuleutils {
 public:
 	// Deparse a CALL of a ducklake-only procedure into the DuckDB statement.
 	static std::string get_calldef(CallStmt *call);

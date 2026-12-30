@@ -268,7 +268,7 @@ duckdb_finish_bulk_insert(Relation /*relation*/, int /*options*/) {
 /* Truncates via a DuckDB TRUNCATE, tied to the current transaction. */
 static void
 TruncateDuckLakeTable_Cpp(Oid relid) {
-	std::string truncate_ddl = std::string("TRUNCATE ") + pgddb_relation_name(relid);
+	std::string truncate_ddl = std::string("TRUNCATE ") + pgducklake_relation_name(relid);
 	elog(DEBUG1, "Truncating DuckLake table: %s", truncate_ddl.c_str());
 	pgducklake::QueryInWorker(truncate_ddl);
 	pgducklake::TruncateVolatileBuffer(relid);
@@ -544,7 +544,7 @@ DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
 	EventTriggerData *trigger_data = (EventTriggerData *)fcinfo->context;
 	Node *parsetree = trigger_data->parsetree;
 
-	pgddb::SPIGuard<true> spi_guard;
+	pgducklake::SPIGuard<true> spi_guard;
 	SetConfigOption("search_path", "pg_catalog, pg_temp", PGC_USERSET, PGC_S_SESSION);
 	SetConfigOption("duckdb.force_execution", "false", PGC_USERSET, PGC_S_SESSION);
 
@@ -638,8 +638,9 @@ DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
 		Query *ctas_query = pgducklake::TakePendingCtasQuery();
 		if (!ctas_query)
 			elog(ERROR, "missing preserved Query for DuckLake CTAS");
-		const char *ctas_query_string = pgddb_get_querydef(ctas_query);
-		std::string insert_string = std::string("INSERT INTO ") + pgddb_relation_name(relid) + " " + ctas_query_string;
+		const char *ctas_query_string = pgducklake_get_querydef(ctas_query);
+		std::string insert_string =
+		    std::string("INSERT INTO ") + pgducklake_relation_name(relid) + " " + ctas_query_string;
 
 		elog(DEBUG1, "CTAS data population: %s", insert_string.c_str());
 
@@ -680,7 +681,7 @@ DECLARE_PG_FUNCTION(ducklake_drop_table_trigger) {
 	if (!CALLED_AS_EVENT_TRIGGER(fcinfo))
 		elog(ERROR, "not fired by event trigger manager");
 
-	pgddb::SPIGuard<true> spi_guard;
+	pgducklake::SPIGuard<true> spi_guard;
 	SetConfigOption("search_path", "pg_catalog, pg_temp", PGC_USERSET, PGC_S_SESSION);
 	pgducklake::ForgetDroppedVolatileBuffers();
 
@@ -801,7 +802,7 @@ DECLARE_PG_FUNCTION(ducklake_alter_table_trigger) {
 	EventTriggerData *trigger_data = (EventTriggerData *)fcinfo->context;
 	Node *parsetree = trigger_data->parsetree;
 
-	pgddb::SPIGuard<true> spi_guard;
+	pgducklake::SPIGuard<true> spi_guard;
 	SetConfigOption("search_path", "pg_catalog, pg_temp", PGC_USERSET, PGC_S_SESSION);
 	SetConfigOption("duckdb.force_execution", "false", PGC_USERSET, PGC_S_SESSION);
 
@@ -894,7 +895,7 @@ DECLARE_PG_FUNCTION(ducklake_comment_trigger) {
 	if (comment_stmt->objtype != OBJECT_TABLE && comment_stmt->objtype != OBJECT_COLUMN)
 		PG_RETURN_NULL();
 
-	pgddb::SPIGuard<true> spi_guard;
+	pgducklake::SPIGuard<true> spi_guard;
 	SetConfigOption("search_path", "pg_catalog, pg_temp", PGC_USERSET, PGC_S_SESSION);
 	SetConfigOption("duckdb.force_execution", "false", PGC_USERSET, PGC_S_SESSION);
 
@@ -929,7 +930,7 @@ DECLARE_PG_FUNCTION(ducklake_comment_trigger) {
 	int32 objsubid = isnull ? 0 : DatumGetInt32(subid_datum);
 
 	std::string comment_ddl;
-	std::string rel_name(pgddb_relation_name(relid));
+	std::string rel_name(pgducklake_relation_name(relid));
 
 	if (objsubid > 0) {
 		char *col_name = get_attname(relid, (AttrNumber)objsubid, false);
@@ -1238,7 +1239,7 @@ DucklakeTableAmHook(const TableAmRoutine *am) {
 
 void
 InitTableAmHook() {
-	pgddb::table_am_get_name_hook = DucklakeTableAmHook;
+	pgducklake::table_am_get_name_hook = DucklakeTableAmHook;
 }
 
 } // namespace pgducklake

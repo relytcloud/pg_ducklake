@@ -1,6 +1,6 @@
 #pragma once
 
-namespace pgddb::pg {
+namespace pgducklake::pg {
 
 /*
  * Whether an interrupt is pending that Postgres turns into an error: backend termination, a query cancel (also
@@ -10,4 +10,4 @@ namespace pgddb::pg {
  */
 bool QueryInterruptPending(bool include_held_cancel = false);
 
-} // namespace pgddb::pg
+} // namespace pgducklake::pg

@@ -331,7 +331,7 @@ QueryReferencesRegisteredTableAm(Node *node, void *context) {
 		foreach_node(RangeTblEntry, rte, q->rtable) {
 			if (rte->relid == InvalidOid)
 				continue;
-			if (pgddb::TableAmGetName(rte->relid) != nullptr)
+			if (pgducklake::TableAmGetName(rte->relid) != nullptr)
 				return true;
 		}
 #if PG_VERSION_NUM >= 160000
@@ -431,7 +431,7 @@ PlanDuckDBQuery(Query *parse, int cursor_options) {
 			Var *var = IsA(tle->expr, Var) ? castNode(Var, tle->expr) : NULL;
 			RangeTblEntry *rte = var ? rt_fetch(var->varno, parse->rtable) : NULL;
 			if (var && var->varattno < 0 && tle->ressortgroupref == 0 && rte->rtekind == RTE_RELATION &&
-			    pgddb::TableAmGetName(rte->relid) != nullptr) {
+			    pgducklake::TableAmGetName(rte->relid) != nullptr) {
 				if (var->varattno == TableOidAttributeNumber)
 					pg_output = (Expr *)makeConst(OIDOID, -1, InvalidOid, sizeof(Oid), ObjectIdGetDatum(rte->relid),
 					                              false, true);
@@ -446,7 +446,7 @@ PlanDuckDBQuery(Query *parse, int cursor_options) {
 
 	RejectSystemColumns(parse);
 
-	PlannedStmt *stmt = pgddb::PlanNode(parse, cursor_options, /*throw_error=*/true);
+	PlannedStmt *stmt = pgducklake::PlanNode(parse, cursor_options, /*throw_error=*/true);
 	if (!has_pg_outputs)
 		return stmt;
 
@@ -512,13 +512,13 @@ DucklakePlannerHook(Query *parse, const char *query_string, int cursor_options, 
 	pgducklake::RegisterForeignTablesInQuery(parse);
 
 	/* Any ducklake-AM table or ducklake-only function routes the whole
-	 * query to DuckDB via the pgddb CustomScan. */
+	 * query to DuckDB via the CustomScan. */
 	bool refs_ducklake_only_func = QueryReferencesDucklakeOnlyFunc((Node *)parse, NULL);
 	if (QueryReferencesRegisteredTableAm((Node *)parse, NULL) || refs_ducklake_only_func ||
 	    pgducklake::QueryReferencesDucklakeForeignTable(parse)) {
 		if (parse->commandType != CMD_SELECT &&
-		    pgddb::IsPostgresTable(rt_fetch(parse->resultRelation, parse->rtable)->relid))
-			pgddb::IsAllowedPostgresInsert(parse, /*throw_error=*/true);
+		    pgducklake::IsPostgresTable(rt_fetch(parse->resultRelation, parse->rtable)->relid))
+			pgducklake::IsAllowedPostgresInsert(parse, /*throw_error=*/true);
 		if (parse->commandType != CMD_SELECT) {
 			RejectSystemColumns(parse);
 			PlannedStmt *volatile_plan = pgducklake::PlanVolatileDml(parse, query_string, cursor_options, bound_params,
@@ -550,7 +550,7 @@ FindDucklakeInsertQuery(Plan *plan, bool *is_native) {
 				return castNode(Query, query);
 			}
 		}
-		if (scan->methods == &pgddb::scan_methods && scan->custom_private != NIL) {
+		if (scan->methods == &pgducklake::scan_methods && scan->custom_private != NIL) {
 			Node *query = (Node *)linitial(scan->custom_private);
 			if (query && IsA(query, Query) && castNode(Query, query)->commandType == CMD_INSERT) {
 				*is_native = false;
@@ -582,7 +582,7 @@ DucklakeExecutorStartHook(QueryDesc *query_desc, int eflags) {
 
 		if (is_native && (!pgducklake::enable_direct_insert || IsTransactionBlock() || IsolationUsesXactSnapshot())) {
 			pgducklake::RejectParameterizedUnnestFallback(query);
-			PlannedStmt *fallback = pgddb::PlanNode((Query *)copyObjectImpl(query), CURSOR_OPT_PARALLEL_OK, true);
+			PlannedStmt *fallback = pgducklake::PlanNode((Query *)copyObjectImpl(query), CURSOR_OPT_PARALLEL_OK, true);
 			if (!fallback)
 				ereport(ERROR,
 				        (errcode(ERRCODE_INTERNAL_ERROR), errmsg("could not create DuckDB INSERT fallback plan")));
@@ -658,8 +658,8 @@ RewriteDuckdbRowViewStmt(ViewStmt *stmt, PlannedStmt *pstmt, const char *query_s
 	Plan *plan = nullptr;
 	PG_TRY();
 	{
-		plan =
-		    pgddb::PlanNode((Query *)copyObjectImpl(viewParse), CURSOR_OPT_PARALLEL_OK, /*throw_error=*/true)->planTree;
+		plan = pgducklake::PlanNode((Query *)copyObjectImpl(viewParse), CURSOR_OPT_PARALLEL_OK, /*throw_error=*/true)
+		           ->planTree;
 	}
 	PG_CATCH();
 	{
@@ -675,7 +675,7 @@ RewriteDuckdbRowViewStmt(ViewStmt *stmt, PlannedStmt *pstmt, const char *query_s
 	if (list_length(custom_scan->custom_scan_tlist) == 0)
 		return;
 
-	char *duckdb_query_string = pgddb_get_querydef((Query *)copyObjectImpl(viewParse));
+	char *duckdb_query_string = pgducklake_get_querydef((Query *)copyObjectImpl(viewParse));
 
 	StringInfo buf = makeStringInfo();
 	appendStringInfoString(buf, "SELECT ");

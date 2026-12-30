@@ -8,7 +8,7 @@ extern "C" {
 #include "postgres.h"
 }
 
-namespace pgddb::pg {
+namespace pgducklake::pg {
 
 // DuckDB keeps exception extra info when it passes an error on, e.g. from a DuckDB thread to the query result.
 static const char *const SQLSTATE_INFO_KEY = "pg_sqlstate";
@@ -178,4 +178,4 @@ AddErrorFields(const ErrorFields &fields) {
 	return 0;
 }
 
-} // namespace pgddb::pg
+} // namespace pgducklake::pg

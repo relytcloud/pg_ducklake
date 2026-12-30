@@ -83,10 +83,10 @@ DetachFrozenDB() {
 
 static void
 FreezeFail(const char *step, const std::exception &e) {
-	auto error_fields = pgddb::pg::GetErrorFields(e);
+	auto error_fields = pgducklake::pg::GetErrorFields(e);
 	auto message = DuckDBErrorMessage(e);
 	DetachFrozenDB();
-	ereport(ERROR, (pgddb::pg::AddErrorFields(error_fields),
+	ereport(ERROR, (pgducklake::pg::AddErrorFields(error_fields),
 	                errmsg("failed to freeze DuckLake at %s: %s", step, message.c_str())));
 }
 

@@ -10,7 +10,7 @@ extern "C" {
 #include "executor/tuptable.h"
 }
 
-namespace pgddb::pg {
+namespace pgducklake::pg {
 
 bool
 IsArrayType(Oid type_oid) {
@@ -90,4 +90,4 @@ VarbitToString(Datum pg_bitstring) {
 	return PostgresFunctionGuard(VarbitToString_C, pg_bitstring);
 }
 
-} // namespace pgddb::pg
+} // namespace pgducklake::pg
