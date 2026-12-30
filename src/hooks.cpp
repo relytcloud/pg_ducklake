@@ -48,6 +48,7 @@ extern "C" {
 #include "pgducklake/planner/ruleutils.h"
 }
 
+#include "pgducklake/pg/cpp_wrapper.hpp"
 #include "pgducklake/planner/custom_scan.hpp"
 
 namespace {
@@ -515,8 +516,10 @@ DucklakePlannerHook(Query *parse, const char *query_string, int cursor_options, 
 	if (QueryReferencesDucklakeTable((Node *)parse, NULL) || refs_ducklake_only_func ||
 	    pgducklake::QueryReferencesDucklakeForeignTable(parse)) {
 		if (parse->commandType != CMD_SELECT &&
-		    pgducklake::IsPostgresTable(rt_fetch(parse->resultRelation, parse->rtable)->relid))
-			pgducklake::IsAllowedPostgresInsert(parse, /*throw_error=*/true);
+		    pgducklake::IsPostgresTable(rt_fetch(parse->resultRelation, parse->rtable)->relid)) {
+			bool throw_error = true;
+			InvokeCPPFunc(pgducklake::IsAllowedPostgresInsert, parse, throw_error);
+		}
 		if (parse->commandType != CMD_SELECT) {
 			RejectSystemColumns(parse);
 			PlannedStmt *volatile_plan = pgducklake::PlanVolatileDml(parse, query_string, cursor_options, bound_params,

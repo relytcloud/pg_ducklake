@@ -1387,9 +1387,9 @@ SessionThreadMain(WorkerSession *s) {
 
 void
 StartSessionThread(WorkerSession &s) {
-	s.started = true;
 	ThreadSignalBlockGuard guard;
 	s.thread = std::thread(SessionThreadMain, &s);
+	s.started = true;
 }
 
 // The backend went away: interrupt the query, fail its RPC, drop its frames.
