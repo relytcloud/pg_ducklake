@@ -7,7 +7,6 @@
 #include "pgducklake/pg/guards.hpp"
 #include "pgducklake/pg/wrappers.hpp"
 #include "pgducklake/types/conversion.hpp"
-#include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/worker/worker_protocol.hpp"
 
@@ -25,7 +24,6 @@
 #include <duckdb/common/types/data_chunk.hpp>
 #include <duckdb/common/types/value.hpp>
 #include <duckdb/main/client_context.hpp>
-#include <duckdb/parser/keyword_helper.hpp>
 #include <storage/ducklake_catalog.hpp>
 #include <storage/ducklake_table_entry.hpp>
 

@@ -1,5 +1,4 @@
 #include "duckdb.hpp"
-#include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/types/bit.hpp"
 #include "duckdb/common/types/blob.hpp"
@@ -16,10 +15,7 @@ extern "C" {
 
 #include "postgres.h"
 #include "fmgr.h"
-#include "miscadmin.h"
-#include "access/tupdesc_details.h"
 #include "catalog/pg_type.h"
-#include "common/int.h"
 #include "executor/tuptable.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
@@ -27,10 +23,8 @@ extern "C" {
 #include "utils/jsonb.h"
 #include "utils/lsyscache.h"
 #include "utils/numeric.h"
-#include "utils/syscache.h"
 #include "utils/timestamp.h"
 #include "utils/uuid.h"
-#include "utils/varbit.h"
 }
 
 #include "pgducklake/types/detoast.hpp"

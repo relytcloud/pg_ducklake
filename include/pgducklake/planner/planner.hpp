@@ -1,6 +1,6 @@
 #pragma once
 
-#include "duckdb.hpp"
+#include <string>
 
 #include "pgducklake/pg/declarations.hpp"
 

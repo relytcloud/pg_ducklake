@@ -7,7 +7,6 @@
 #include <common/ducklake_snapshot.hpp>
 #include <duckdb/common/enums/statement_type.hpp>
 #include <duckdb/common/error_data.hpp>
-#include <duckdb/common/shared_ptr.hpp>
 #include <duckdb/common/unique_ptr.hpp>
 #include <metadata_manager/ducklake_metadata_manager_v1_1.hpp>
 #include <metadata_manager/postgres_native_metadata_manager.hpp>

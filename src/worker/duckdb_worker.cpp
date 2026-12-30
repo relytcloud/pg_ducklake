@@ -4,7 +4,6 @@
 #include "pgducklake/pg/guards.hpp"
 #include "pgducklake/pg/wrappers.hpp"
 #include "pgducklake/types/conversion.hpp"
-#include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/worker_protocol.hpp"
 
 #include <algorithm>

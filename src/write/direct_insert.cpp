@@ -4,14 +4,11 @@
 #include "pgducklake/write/direct_insert.hpp"
 #include "pgducklake/catalog/ducklake_table.hpp"
 #include "pgducklake/guc.hpp"
-#include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/metadata_manager.hpp"
 #include "pgducklake/write/inline_col_stats.hpp"
 #include "pgducklake/write/native_inline_writer.hpp"
 
 #include <unordered_map>
-
-#include <duckdb.hpp>
 
 extern "C" {
 #include "postgres.h"
@@ -23,8 +20,6 @@ extern "C" {
 #include "access/tableam.h"
 #include "access/xact.h"
 #include "catalog/namespace.h"
-#include "catalog/pg_am.h"
-#include "catalog/pg_namespace.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
@@ -46,8 +41,6 @@ extern "C" {
 #include "optimizer/optimizer.h"
 #include "optimizer/planner.h"
 #include "parser/parse_func.h"
-#include "storage/ipc.h"
-#include "storage/lwlock.h"
 #include "storage/shmem.h"
 #include "storage/spin.h"
 #include "utils/array.h"

@@ -6,9 +6,6 @@
 #include "pgducklake/catalog/create_options.hpp"
 
 #include <cstring>
-#include <string>
-
-#include <duckdb/parser/keyword_helper.hpp>
 
 extern "C" {
 #include "postgres.h"

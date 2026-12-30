@@ -18,7 +18,6 @@
 #include "pgducklake/guc.hpp"
 #include "pgducklake/pg/guards.hpp"
 #include "pgducklake/pg/relations.hpp"
-#include "pgducklake/pg/wrappers.hpp"
 #include "pgducklake/planner/planner.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
@@ -55,7 +54,6 @@
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/database_manager.hpp>
 #include <duckdb/main/extension/extension_loader.hpp>
-#include <duckdb/main/extension_entries.hpp>
 #include <duckdb/main/extension_helper.hpp>
 #include <duckdb/main/settings.hpp>
 #include <duckdb/parser/parser.hpp>
@@ -67,7 +65,6 @@
 #include <duckdb/main/query_result.hpp>
 #include <duckdb/parser/statement/attach_statement.hpp>
 #include <duckdb/parser/statement/detach_statement.hpp>
-#include <duckdb/parser/statement/load_statement.hpp>
 #include <duckdb/parser/statement/pragma_statement.hpp>
 #include <duckdb/parser/statement/prepare_statement.hpp>
 #include <duckdb/parser/statement/set_statement.hpp>
@@ -85,9 +82,6 @@ extern "C" {
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/parsenodes.h"
-#include "commands/extension.h"
-#include "postmaster/bgworker.h"
-#include "postmaster/interrupt.h"
 #include "storage/procarray.h"
 #include "tcop/tcopprot.h"
 #include "utils/builtins.h"

@@ -9,7 +9,6 @@
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_catalog_entry.hpp>
 #include <duckdb/catalog/catalog_transaction.hpp>
-#include <duckdb/main/database.hpp>
 #include <duckdb/parser/qualified_name.hpp>
 #include <duckdb/planner/tableref/bound_at_clause.hpp>
 #include <functions/ducklake_table_functions.hpp>

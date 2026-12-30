@@ -36,7 +36,6 @@ using duckdb::LogicalOperatorType;
 using duckdb::LogicalOrder;
 using duckdb::LogicalProjection;
 using duckdb::LogicalTopN;
-using duckdb::OptimizerExtension;
 using duckdb::OptimizerExtensionInput;
 using duckdb::optional_idx;
 using duckdb::unique_ptr;

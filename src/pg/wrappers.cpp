@@ -13,12 +13,10 @@ extern "C" {
 #endif
 
 extern "C" {
-#include "access/xlog.h" // XactLastRecEnd
 #include "fmgr.h"
 #include "miscadmin.h"
 #include "storage/proc.h"
 #include "utils/builtins.h"
-#include "utils/guc.h"
 #include "utils/pg_locale.h"
 
 #if PG_VERSION_NUM >= 180000

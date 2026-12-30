@@ -1,7 +1,6 @@
 #include "duckdb.hpp"
 
 #include "pgducklake/pg/guards.hpp"
-#include "pgducklake/types/conversion.hpp"
 
 extern "C" {
 #include "postgres.h"

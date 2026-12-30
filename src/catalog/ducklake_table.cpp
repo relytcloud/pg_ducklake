@@ -11,7 +11,6 @@
 #include "pgducklake/planner/ddl_ruleutils.hpp"
 #include "pgducklake/planner/planner.hpp"
 #include "pgducklake/types/ducklake_types.hpp"
-#include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/worker/file_access.hpp"
 #include "pgducklake/write/volatile_buffer.hpp"
@@ -21,12 +20,8 @@
 
 #include <common/ducklake_types.hpp>
 #include <duckdb/catalog/catalog.hpp>
-#include <duckdb/catalog/catalog_entry.hpp>
-#include <duckdb/catalog/catalog_entry/schema_catalog_entry.hpp>
-#include <duckdb/catalog/entry_lookup_info.hpp>
 #include <duckdb/common/sql_identifier.hpp>
 #include <duckdb/common/string_util.hpp>
-#include <duckdb/planner/logical_operator.hpp>
 
 #include "pgducklake/pg/cpp_wrapper.hpp"
 
@@ -38,7 +33,6 @@ extern "C" {
 #include "access/tableam.h"
 #include "catalog/index.h"
 #include "catalog/namespace.h"
-#include "catalog/pg_am.h"
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
 #include "commands/extension.h"
@@ -46,7 +40,6 @@ extern "C" {
 #include "executor/spi.h"
 #include "executor/tuptable.h"
 #include "fmgr.h"
-#include "nodes/value.h"
 #include "tcop/deparse_utility.h"
 #include "utils/builtins.h"
 #include "utils/elog.h"

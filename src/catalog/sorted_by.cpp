@@ -7,10 +7,10 @@
  */
 
 #include "pgducklake/catalog/sorted_by.hpp"
+#include "pgducklake/catalog/catalog_sync.hpp"
 #include "pgducklake/catalog/ducklake_table.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/planner/ddl_ruleutils.hpp"
-#include "pgducklake/types/ducklake_types.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
 
@@ -28,7 +28,6 @@ extern "C" {
 #include "access/reloptions.h"
 #include "catalog/index.h"
 #include "catalog/namespace.h"
-#include "catalog/pg_am.h"
 #include "catalog/pg_class.h"
 #include "commands/defrem.h"
 #include "executor/spi.h"

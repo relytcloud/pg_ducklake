@@ -1,8 +1,6 @@
 #include "duckdb.hpp"
 #include "duckdb/common/types/decimal.hpp"
 
-#include <vector>
-
 #include "pgducklake/catalog/ducklake_fdw.hpp"
 #include "pgducklake/catalog/ducklake_table.hpp"
 #include "pgducklake/catalog/functions.hpp"

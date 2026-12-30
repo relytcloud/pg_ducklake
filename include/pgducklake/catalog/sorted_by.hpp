@@ -1,7 +1,5 @@
 #pragma once
 
-#include "pgducklake/catalog/catalog_sync.hpp"
-
 #include <string>
 #include <vector>
 

@@ -5,16 +5,11 @@
 
 extern "C" {
 #include "postgres.h"
-#include "access/htup_details.h" // GETSTRUCT
-#include "access/relation.h"     // relation_open and relation_close
-#include "optimizer/plancat.h"   // estimate_rel_size
-#include "utils/builtins.h"
-#include "utils/lsyscache.h"
+#include "access/relation.h"   // relation_open and relation_close
+#include "optimizer/plancat.h" // estimate_rel_size
 #include "utils/rel.h"
-#include "utils/rls.h"
 #include "utils/resowner.h"    // CurrentResourceOwner and TopTransactionResourceOwner
 #include "executor/tuptable.h" // TupIsNull
-#include "utils/syscache.h"    // RELOID
 }
 
 namespace pgducklake {

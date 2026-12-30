@@ -4,7 +4,6 @@
 #include "pgducklake/guc.hpp"
 #include "pgducklake/planner/planner.hpp"
 #include "pgducklake/types/ducklake_types.hpp"
-#include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
 
 #include <initializer_list>

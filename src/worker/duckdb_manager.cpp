@@ -9,11 +9,9 @@
 #include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/worker/file_access.hpp"
 #include "pgducklake/worker/metadata_manager.hpp"
-#include "pgducklake/write/direct_insert.hpp"
 
 #include <algorithm>
 #include <climits>
-#include <cstring>
 #include <filesystem>
 
 #include <duckdb/common/local_file_system.hpp>
@@ -35,23 +33,13 @@
 extern "C" {
 #include "postgres.h"
 
-#include "access/xact.h"
-#include "catalog/namespace.h"
-#include "catalog/pg_type.h"
-#include "commands/extension.h"
 #include "common/file_utils.h"
-#include "fmgr.h"
 #include "miscadmin.h"
 #include "nodes/pg_list.h"
 #include "storage/bufmgr.h"
 #include "storage/fd.h"
-#include "utils/builtins.h"
 #include "utils/elog.h"
 #include "utils/guc.h"
-#include "utils/lsyscache.h"
-#include "utils/syscache.h"
-
-#include "pgducklake/planner/ruleutils.h"
 }
 
 #include "pgducklake/pg/cpp_wrapper.hpp"

@@ -7,7 +7,6 @@
 
 #include "pgducklake/catalog/ducklake_fdw.hpp"
 #include "pgducklake/catalog/ducklake_secret.hpp"
-#include "pgducklake/guc.hpp"
 #include "pgducklake/types/conversion.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
@@ -17,7 +16,6 @@
 #include <duckdb/common/string_util.hpp>
 #include <duckdb/common/types.hpp>
 #include <duckdb/main/connection.hpp>
-#include <duckdb/main/database.hpp>
 #include <duckdb/main/prepared_statement.hpp>
 
 #include "pgducklake/pg/cpp_wrapper.hpp"
@@ -27,7 +25,6 @@ extern "C" {
 
 #include "access/htup_details.h"
 #include "access/reloptions.h"
-#include "access/xact.h"
 #include "catalog/pg_foreign_data_wrapper.h"
 #include "catalog/pg_foreign_server.h"
 #include "catalog/pg_foreign_table.h"

@@ -10,7 +10,6 @@
 #include <duckdb/planner/table_filter_set.hpp>
 
 #include "pgducklake/worker/postgres_scan.hpp"
-#include "pgducklake/worker/order_pushdown_optimizer.hpp"
 
 #include <numeric>
 #include <optional>
