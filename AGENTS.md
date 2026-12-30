@@ -4,20 +4,21 @@ Guidance for AI coding assistants working in this repository.
 
 ## Project Overview
 
-This project contains the **libpgduckdb kernel** plus the PostgreSQL extensions built on it:
+This project contains the **pg_ducklake** PostgreSQL extension:
 
-- `libpgduckdb/` -- the kernel (`namespace pgddb`): reusable "DuckDB inside
-  a PG extension" infrastructure (DuckDB instance lifecycle, planner-offload
-  primitives, PG heap scan for DuckDB, DuckdbCustomScan execution, PG-side
-  wrappers). Not itself a PG extension.
-- `pg_ducklake/` -- the primary extension: DuckLake lakehouse tables in
-  PostgreSQL (`namespace pgducklake`). Headers in `include/`, implementation
+- `pg_ducklake/` -- the extension: DuckLake lakehouse tables in PostgreSQL
+  (`namespace pgducklake`). Headers in `include/pgducklake/`, implementation
   in `src/`, tests in `test/`.
-- `pg_duckdb/` -- the original "DuckDB inside PostgreSQL" extension. We keep
-  keep this extension here to ensure kernel don't break pg_duckdb, and also
-  make sure different extensions with libpgduckdb can coexist.
-- `examples/pg_vortex/` -- minimal example extension demonstrating kernel reuse.
-- `duckdb/` -- DuckDB submodule shared by all extensions.
+- `pg_ducklake/src/pgddb/`, `pg_ducklake/include/pgddb/` -- an internal layer
+  of the extension (`namespace pgddb`) with the DuckDB plumbing that is not
+  DuckLake specific: the shared DuckDB worker and its protocol, planning and
+  the CustomScan node, the SQL deparser, type conversion, PG-side wrappers.
+- `duckdb/` -- DuckDB submodule.
+
+No DuckDB engine runs in a PostgreSQL backend: one background worker per
+database hosts it and every DuckDB statement is dispatched there (see
+`pg_ducklake/docs/shared_worker.md`). The library must be in
+`shared_preload_libraries`.
 
 ## Build and test
 
@@ -29,8 +30,8 @@ PostgreSQL is installed under the workdir (e.g.
 `PG_CONFIG=$(pwd)/pg-18/bin/pg_config`) to avoid conflicts with other
 worktrees. If neither a local nor a global pg is found, stop and ask the user.
 
-The root `Makefile` defaults to pg_ducklake; other components are reached with
-`make <dir>/<target>` delegation or `make -C`.
+The root `Makefile` delegates to `pg_ducklake/` (`make <target>`,
+`make pg_ducklake/<target>`, or `make -C pg_ducklake <target>`).
 
 ```bash
 # macOS: prefix builds with LIBRARY_PATH="$(brew --prefix)/lib"
@@ -44,11 +45,6 @@ PG_CONFIG=<pg_config> make check-isolation TEST=concurrent_writes
 PG_CONFIG=<pg_config> make check-e2e        # needs uv; optional dockerized RustFS
 PG_CONFIG=<pg_config> make format           # clang-format pg_ducklake src/ include/
 PG_CONFIG=<pg_config> make check-format
-
-# Other extensions, via delegation:
-PG_CONFIG=<pg_config> make pg_duckdb/all -j"$NCPU"
-PG_CONFIG=<pg_config> make pg_duckdb/installcheck
-PG_CONFIG=<pg_config> make examples/pg_vortex/installcheck
 ```
 
 pg_ducklake tests live in `pg_ducklake/test/regression/` (SQL regression),
@@ -91,7 +87,7 @@ must precede `postgres.h`.
 
 - `#pragma once` on the first line; a brief header comment only if needed.
 - No `postgres.h` in headers -- get PG structs from
-  `libpgduckdb/include/pgddb/pg/declarations.hpp` (add forward decls there).
+  `pg_ducklake/include/pgddb/pg/declarations.hpp` (add forward decls there).
   Exception: a PG type that can't be forward-declared (e.g. plain enums).
 - Don't declare what `PG_FUNCTION_INFO_V1` already declares.
 
@@ -99,9 +95,9 @@ must precede `postgres.h`.
 
 Ordered groups, blank line between, alphabetical within each:
 
-1. own/sibling module headers (`"pgducklake/..."`, or `"pgddb/..."` in the kernel)
+1. own/sibling module headers (`"pgducklake/..."`, or `"pgddb/..."` in `src/pgddb`)
 2. C/C++ std `<...>`
-3. postgres-free `"pgddb/..."` (extensions; these pull DuckDB)
+3. postgres-free `"pgddb/..."` (outside `src/pgddb`; these pull DuckDB)
 4. DuckDB/DuckLake `<...>`
 5. `extern "C"` { `postgres.h` first, then PG headers, then postgres-dependent
    pgddb C headers like `pgddb_ruleutils.h` }
@@ -128,6 +124,7 @@ README.md
       +-- sql/pg_ducklake--*.sql       all SQL objects, documented inline
       +-- docs/README.md               index of all human docs
             +-- docs/settings.md       GUCs and DuckLake options
+            +-- docs/shared_worker.md  the DuckDB worker and what it changes for users
             +-- docs/access_control.md
             +-- docs/compilation.md
 ```
@@ -152,5 +149,5 @@ following synchronized with code:
   intentionally left dirty/patched, the gitlink stays pinned). To see what we
   changed vs. community, read those patch files. Change behavior by
   adding/editing patch files, never by committing into the submodule tree.
-- **duckdb submodule**: pinned upstream source shared by all extensions; bump
+- **duckdb submodule**: pinned upstream source; bump
   the gitlink only, never commit edits into its tree.

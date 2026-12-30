@@ -1,11 +1,13 @@
 /*
  * Autovacuum-style launcher/worker: the launcher scans pg_database and spawns a
- * short-lived worker per database, which runs in-process maintenance (flush,
- * expire) then compaction (rewrite, merge, cleanup).
+ * short-lived worker per database, which runs maintenance (flush, expire) then
+ * compaction (rewrite, merge, cleanup). Like a regular backend it has no DuckDB
+ * engine: its statements run in the database's shared duckdb worker.
  */
 
 #include "pgducklake/constants.hpp"
 #include "pgducklake/duckdb_manager.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/maintenance_worker.hpp"
 #include "pgducklake/volatile_buffer.hpp"
@@ -134,7 +136,7 @@ Q(const std::string &s) {
 }
 
 /*
- * Phase 1: in-process maintenance (needs PG backend).
+ * Phase 1: maintenance that moves rows out of PostgreSQL tables.
  *
  * Every helper returns false on failure and the caller must then ABORT the
  * PG transaction: DuckLake maintenance functions issue metadata writes via
@@ -145,14 +147,14 @@ Q(const std::string &s) {
 
 /* Flush inlined data from PG metadata tables to parquet files. */
 bool
-MaintainTableInProcess(const char *schema_name, const char *table_name) {
+MaintainTable(const char *schema_name, const char *table_name) {
 	if (!pgducklake::maintenance_flush_inlined_data)
 		return true;
 
 	std::string query = "SELECT * FROM ducklake_flush_inlined_data(" + Q(PGDUCKLAKE_DUCKDB_CATALOG) +
 	                    ", schema_name=" + Q(schema_name) + ", table_name=" + Q(table_name) + ")";
 	try {
-		pgducklake::DuckDBQueryOrThrow(query);
+		pgducklake::QueryInWorker(query);
 	} catch (const std::exception &e) {
 		elog(WARNING, "ducklake maintenance: flush_inlined_data failed for \"%s\".\"%s\": %s", schema_name, table_name,
 		     pgducklake::DuckDBErrorMessage(e).c_str());
@@ -207,13 +209,13 @@ FlushVolatileBuffer(const char *schema_name, const char *table_name) {
 
 /* Expire old snapshots (pure metadata update, no file I/O). */
 bool
-MaintainCatalogInProcess() {
+MaintainCatalog() {
 	if (!pgducklake::maintenance_expire_snapshots)
 		return true;
 
 	std::string query = "SELECT * FROM ducklake_expire_snapshots(" + Q(PGDUCKLAKE_DUCKDB_CATALOG) + ")";
 	try {
-		pgducklake::DuckDBQueryOrThrow(query);
+		pgducklake::QueryInWorker(query);
 	} catch (const std::exception &e) {
 		elog(WARNING, "ducklake maintenance: expire_snapshots failed: %s", pgducklake::DuckDBErrorMessage(e).c_str());
 		return false;
@@ -221,11 +223,7 @@ MaintainCatalogInProcess() {
 	return true;
 }
 
-/*
- * Phase 2: compaction (manipulates immutable parquet files).
- * TODO: offload to an external DuckDB process -- these only need the catalog
- * connection string and file access, not a PG backend.
- */
+/* Phase 2: compaction (manipulates immutable parquet files). */
 
 /* Rewrite data files (remove deleted rows) + merge small files. */
 bool
@@ -239,7 +237,7 @@ CompactTable(const char *schema_name, const char *table_name) {
 		                    ", schema=" + Q(schema) + ", delete_threshold => " +
 		                    std::to_string(pgducklake::vacuum_delete_threshold) + ")";
 		try {
-			pgducklake::DuckDBQueryOrThrow(query);
+			pgducklake::QueryInWorker(query);
 		} catch (const std::exception &e) {
 			elog(WARNING, "ducklake maintenance: rewrite_data_files failed for \"%s\".\"%s\": %s", schema_name,
 			     table_name, pgducklake::DuckDBErrorMessage(e).c_str());
@@ -251,7 +249,7 @@ CompactTable(const char *schema_name, const char *table_name) {
 		std::string query =
 		    "SELECT * FROM ducklake_merge_adjacent_files(" + Q(db) + ", " + Q(table) + ", schema=" + Q(schema) + ")";
 		try {
-			pgducklake::DuckDBQueryOrThrow(query);
+			pgducklake::QueryInWorker(query);
 		} catch (const std::exception &e) {
 			elog(WARNING, "ducklake maintenance: merge_adjacent_files failed for \"%s\".\"%s\": %s", schema_name,
 			     table_name, pgducklake::DuckDBErrorMessage(e).c_str());
@@ -269,7 +267,7 @@ CompactCatalog() {
 
 	std::string query = "SELECT * FROM ducklake_cleanup_old_files(" + Q(PGDUCKLAKE_DUCKDB_CATALOG) + ")";
 	try {
-		pgducklake::DuckDBQueryOrThrow(query);
+		pgducklake::QueryInWorker(query);
 	} catch (const std::exception &e) {
 		elog(WARNING, "ducklake maintenance: cleanup_old_files failed: %s", pgducklake::DuckDBErrorMessage(e).c_str());
 		return false;
@@ -289,8 +287,6 @@ ducklake_maintenance_worker_main(Datum main_arg) {
 	BackgroundWorkerUnblockSignals();
 
 	BackgroundWorkerInitializeConnectionByOid(database_oid, InvalidOid, 0);
-
-	pgducklake::ForceSingleThreadedDuckDB();
 
 	elog(LOG, "ducklake maintenance worker started for database %u", database_oid);
 
@@ -363,7 +359,7 @@ ducklake_maintenance_worker_main(Datum main_arg) {
 		CommitTransactionCommand();
 	}
 
-	/* Phase 1: in-process maintenance (must run inside the PG backend).
+	/* Phase 1: flush and expire.
 	 * On failure ABORT the transaction: the failed operation may have issued
 	 * SPI writes that must not outlive it (see the phase-1 helper comment). */
 	for (int i = 0; i < ntables; i++) {
@@ -377,7 +373,7 @@ ducklake_maintenance_worker_main(Datum main_arg) {
 		volatile bool ok = false;
 		PG_TRY();
 		{
-			ok = MaintainTableInProcess(schemas[i], tables[i]);
+			ok = MaintainTable(schemas[i], tables[i]);
 		}
 		PG_CATCH();
 		{
@@ -385,7 +381,7 @@ ducklake_maintenance_worker_main(Datum main_arg) {
 			ErrorData *edata = CopyErrorData();
 			FlushErrorState();
 			MemoryContextSwitchTo(saved);
-			elog(WARNING, "ducklake maintenance: in-process error on \"%s\".\"%s\": %s", schemas[i], tables[i],
+			elog(WARNING, "ducklake maintenance: flush error on \"%s\".\"%s\": %s", schemas[i], tables[i],
 			     edata->message ? edata->message : "unknown");
 			FreeErrorData(edata);
 			AbortCurrentTransaction();
@@ -409,7 +405,7 @@ ducklake_maintenance_worker_main(Datum main_arg) {
 		volatile bool ok = false;
 		PG_TRY();
 		{
-			ok = MaintainCatalogInProcess();
+			ok = MaintainCatalog();
 		}
 		PG_CATCH();
 		{
@@ -433,7 +429,7 @@ ducklake_maintenance_worker_main(Datum main_arg) {
 			AbortCurrentTransaction();
 	}
 
-	/* Phase 2: compaction. TODO: offload to an external DuckDB process. */
+	/* Phase 2: compaction. */
 	for (int i = 0; i < ntables; i++) {
 		CHECK_FOR_INTERRUPTS();
 

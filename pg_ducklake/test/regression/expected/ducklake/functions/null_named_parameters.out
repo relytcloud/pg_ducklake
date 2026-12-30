@@ -4,7 +4,7 @@
 CREATE TABLE upstream_null_named_params (i integer) USING ducklake;
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_merge_adjacent_files('pgducklake', 'upstream_null_named_params', schema => NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                        error                                                        
@@ -14,7 +14,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_merge_adjacent_files('pgducklake', NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                            error                                            
@@ -24,7 +24,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_rewrite_data_files('pgducklake', 'upstream_null_named_params', schema => NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                        error                                                        
@@ -34,7 +34,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_rewrite_data_files('pgducklake', 'upstream_null_named_params', schema => 'public', delete_threshold => NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                             error                                                             
@@ -44,7 +44,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_list_files('pgducklake', 'upstream_null_named_params', schema => NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                        error                                                        
@@ -54,7 +54,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_list_files('pgducklake', 'upstream_null_named_params', schema => 'public', snapshot_version => NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                              error                                                             
@@ -64,7 +64,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_list_files('pgducklake', 'upstream_null_named_params', schema => 'public', snapshot_time => NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                             error                                                             
@@ -74,7 +74,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_list_files('pgducklake', NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                            error                                            
@@ -84,7 +84,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_flush_inlined_data('pgducklake', schema_name => NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                           error                                                          
@@ -94,7 +94,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_flush_inlined_data('pgducklake', table_name => NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                          error                                                          
@@ -104,7 +104,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_add_data_files('pgducklake', 'upstream_null_named_params', 'upstream_missing.parquet', schema => NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                        error                                                        
@@ -114,7 +114,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_add_data_files('pgducklake', 'upstream_null_named_params', 'upstream_missing.parquet', schema => 'public', allow_missing => NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                            error                                                            
@@ -124,7 +124,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_add_data_files('pgducklake', 'upstream_null_named_params', 'upstream_missing.parquet', schema => 'public', ignore_extra_columns => NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                                error                                                               
@@ -134,7 +134,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_add_data_files('pgducklake', 'upstream_null_named_params', 'upstream_missing.parquet', schema => 'public', hive_partitioning => NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                              error                                                              
@@ -144,7 +144,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_cleanup_old_files('pgducklake', dry_run => NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                         error                                                         
@@ -154,7 +154,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_cleanup_old_files('pgducklake', cleanup_all => NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                           error                                                           
@@ -164,7 +164,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_cleanup_old_files('pgducklake', older_than => NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                            error                                                           
@@ -174,7 +174,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_delete_orphaned_files('pgducklake', dry_run => NULL)$$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                         error                                                         
@@ -185,7 +185,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 -- the ducklake.* wrappers reject the NULL arguments they forward
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.list_files('public', NULL);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                            error                                            
@@ -195,7 +195,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.list_files(NULL, 'upstream_null_named_params');
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                        error                                                        
@@ -205,7 +205,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 CALL ducklake.set_option(NULL, 'zstd');
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                   error                   

@@ -1,26 +1,17 @@
 -- Upstream: test/sql/stats/timestamptz_retype_topn_time_zone.test
 -- Skip: PostgreSQL has no TIMESTAMPTZ_NS type, so only the timestamptz daylight-saving case is kept.
+-- Adapted: threads, async_threads and disabled_optimizers are engine-wide, so they are set for the database and the worker is restarted.
 -- Top-N pruning does not skip files with stats written before a timestamp to timestamptz retype.
 SET TimeZone = 'America/New_York';
-CALL ducklake.recycle_ddb();
-SELECT ducklake.raw_query('SET threads = 1');
- raw_query 
------------
- 
-(1 row)
-
-SELECT ducklake.raw_query('SET async_threads = 1');
- raw_query 
------------
- 
-(1 row)
-
-SELECT ducklake.raw_query($$SET disabled_optimizers = 'late_materialization'$$);
- raw_query 
------------
- 
-(1 row)
-
+CREATE PROCEDURE upstream_tstz_topn_restart_worker() LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_terminate_backend(worker_pid) FROM ducklake.worker_stats();
+  WHILE EXISTS (SELECT 1 FROM ducklake.worker_stats() WHERE worker_pid IS NOT NULL) LOOP
+    PERFORM pg_sleep(0.01);
+  END LOOP;
+END $$;
+ALTER DATABASE :"DBNAME" SET ducklake.worker_duckdb_settings = $$threads = 1; async_threads = 1; disabled_optimizers = 'late_materialization'$$;
+CALL upstream_tstz_topn_restart_worker();
 CALL ducklake.set_option('data_inlining_row_limit', 0);
 CREATE TABLE upstream_tstz_topn_t (v timestamp) USING ducklake;
 INSERT INTO upstream_tstz_topn_t
@@ -93,3 +84,6 @@ DROP TABLE upstream_tstz_topn_t;
 DROP TABLE upstream_tstz_topn_u;
 DROP TABLE upstream_tstz_topn_dst;
 RESET TimeZone;
+ALTER DATABASE :"DBNAME" RESET ducklake.worker_duckdb_settings;
+CALL upstream_tstz_topn_restart_worker();
+DROP PROCEDURE upstream_tstz_topn_restart_worker;

@@ -226,7 +226,7 @@ SELECT id, name FROM main.items ORDER BY id;
 CREATE SERVER no_schema FOREIGN DATA WRAPPER ducklake_fdw
     OPTIONS (connection_string 'dbname=metadata_schema_adopt_test');
 CREATE FOREIGN TABLE f () SERVER no_schema OPTIONS (schema_name 'main', table_name 'items');
-ERROR:  ducklake_fdw: column inference ATTACH failed: Invalid Input Error: Attempting to create a new ducklake instance but data_path is not set - set the DATA_PATH parameter to the desired location of the data files
+ERROR:  ducklake_fdw: ATTACH failed: Invalid Input Error: Attempting to create a new ducklake instance but data_path is not set - set the DATA_PATH parameter to the desired location of the data files
 CREATE SERVER with_schema FOREIGN DATA WRAPPER ducklake_fdw
     OPTIONS (connection_string 'dbname=metadata_schema_adopt_test', metadata_schema 'lake');
 CREATE FOREIGN TABLE f () SERVER with_schema OPTIONS (schema_name 'main', table_name 'items');
@@ -239,5 +239,5 @@ SELECT id, name FROM f ORDER BY id;
 (3 rows)
 
 \c :main_db
-DROP DATABASE metadata_schema_adopt_test;
+DROP DATABASE metadata_schema_adopt_test WITH (FORCE);
 \! rm -rf /tmp/test_metadata_schema_adopt

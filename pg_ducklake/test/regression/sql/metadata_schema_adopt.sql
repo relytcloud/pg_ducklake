@@ -92,5 +92,5 @@ CREATE FOREIGN TABLE f () SERVER with_schema OPTIONS (schema_name 'main', table_
 SELECT id, name FROM f ORDER BY id;
 
 \c :main_db
-DROP DATABASE metadata_schema_adopt_test;
+DROP DATABASE metadata_schema_adopt_test WITH (FORCE);
 \! rm -rf /tmp/test_metadata_schema_adopt

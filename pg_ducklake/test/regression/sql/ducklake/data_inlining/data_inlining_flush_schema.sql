@@ -18,7 +18,12 @@ SELECT * FROM upstream_inline_flush_main;
 SELECT * FROM upstream_inline_s1.t;
 SELECT * FROM upstream_inline_s1.t2;
 SELECT * FROM upstream_inline_s2.t;
-SELECT * FROM ducklake.flush_inlined_data('missing_schema', 'missing_table');
+-- Only the first line of the error: the candidates DuckDB suggests depend on what else is attached.
+DO $$ BEGIN
+  PERFORM * FROM ducklake.flush_inlined_data('missing_schema', 'missing_table');
+EXCEPTION WHEN OTHERS THEN
+  RAISE EXCEPTION '%', split_part(SQLERRM, E'\n', 1);
+END $$;
 DROP TABLE upstream_inline_flush_main, upstream_inline_s1.t, upstream_inline_s1.t2, upstream_inline_s2.t;
 DROP SCHEMA upstream_inline_s1, upstream_inline_s2;
 CALL ducklake.set_option('data_inlining_row_limit', 0);

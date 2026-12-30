@@ -120,4 +120,4 @@ SELECT * FROM t2;
 DROP TABLE t2;
 
 \c :main_db
-DROP DATABASE metadata_schema_test;
+DROP DATABASE metadata_schema_test WITH (FORCE);

@@ -1,12 +1,16 @@
 -- Upstream: test/sql/issues/issue_1608_lock_configuration.test
--- A DuckLake keeps working after SET lock_configuration.
+-- Adapted: lock_configuration is engine-wide, so the lock is set for the database and the worker is restarted.
+-- A DuckLake keeps working under lock_configuration.
+CREATE PROCEDURE upstream_issue_1608_restart_worker() LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_terminate_backend(worker_pid) FROM ducklake.worker_stats();
+  WHILE EXISTS (SELECT 1 FROM ducklake.worker_stats() WHERE worker_pid IS NOT NULL) LOOP
+    PERFORM pg_sleep(0.01);
+  END LOOP;
+END $$;
 CREATE TABLE upstream_issue_1608 USING ducklake AS SELECT g AS i FROM generate_series(0, 9) AS g;
-SELECT ducklake.raw_query($$ SET lock_configuration = true $$);
- raw_query 
------------
- 
-(1 row)
-
+ALTER DATABASE :"DBNAME" SET ducklake.worker_duckdb_settings = 'lock_configuration = true';
+CALL upstream_issue_1608_restart_worker();
 SELECT count(*) FROM upstream_issue_1608;
  count 
 -------
@@ -44,14 +48,22 @@ SELECT * FROM ducklake.query($$ SELECT current_setting('current_transaction_inva
  STANDARD_POLICY
 (1 row)
 
-SELECT ducklake.raw_query($$ SET threads = 2 $$);
-ERROR:  Invalid Input Error: Cannot change configuration option "threads" - the configuration has been locked
--- A fresh DuckDB instance drops the lock.
-CALL ducklake.recycle_ddb();
+SELECT ducklake.raw_query($$ SET preserve_insertion_order = false $$);
+ERROR:  Invalid Input Error: Cannot change configuration option "preserve_insertion_order" - the configuration has been locked
+-- A worker started without the setting is not locked.
+ALTER DATABASE :"DBNAME" RESET ducklake.worker_duckdb_settings;
+CALL upstream_issue_1608_restart_worker();
+SELECT * FROM ducklake.query($$ SELECT current_setting('lock_configuration') AS locked $$);
+ locked 
+--------
+ f
+(1 row)
+
 SELECT count(*) FROM upstream_issue_1608;
  count 
 -------
     11
 (1 row)
 
+DROP PROCEDURE upstream_issue_1608_restart_worker;
 DROP TABLE upstream_issue_1608;

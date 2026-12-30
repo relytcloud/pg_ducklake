@@ -1,8 +1,7 @@
 -- Test COPY FROM STDIN for ducklake tables with inlined data.
 --
--- COPY FROM file (Parquet/CSV) is handled by pg_duckdb and tested
--- separately. This file covers the COPY FROM STDIN path that
--- bypasses DuckDB and inserts directly into the inlined data table.
+-- Covers the COPY FROM STDIN path that bypasses DuckDB and inserts
+-- directly into the inlined data table.
 
 -- =============================================================
 -- COPY FROM STDIN: inlined ducklake table
@@ -135,6 +134,23 @@ WHERE t.table_name = 'copy_nested' AND t.end_snapshot IS NULL
 ORDER BY it.schema_version DESC LIMIT 1 \gset
 SELECT id, values FROM ducklake.:nested_inl WHERE id = 1000;
 DROP TABLE copy_nested;
+
+-- NOT NULL is enforced per row; a violation aborts the whole COPY.
+CREATE TABLE copy_not_null (id bigint NOT NULL, name text) USING ducklake;
+SELECT count(*) FROM ducklake.ensure_inlined_data_table('copy_not_null'::regclass);
+COPY copy_not_null FROM STDIN WITH (FORMAT csv);
+1,alice
+2,
+\.
+COPY copy_not_null FROM STDIN WITH (FORMAT csv);
+3,carol
+,dave
+\.
+COPY copy_not_null (name) FROM STDIN WITH (FORMAT csv);
+erin
+\.
+SELECT * FROM copy_not_null ORDER BY id;
+DROP TABLE copy_not_null;
 
 CALL ducklake.set_option('data_inlining_row_limit', 0);
 

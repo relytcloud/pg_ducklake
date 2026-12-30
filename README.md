@@ -12,10 +12,16 @@ Native data lakehouse in PostgreSQL, powered by [DuckLake](https://ducklake.sele
 ## Key Features
 
 - **Managed DuckLake tables**: create, write, and query DuckLake tables in PostgreSQL via SQL (e.g. psql/JDBC), with full lakehouse features -- time travel, transactions, partitioning, and sort keys.
-- **Fast Analytics**: DuckLake tables are stored columnar and analyzed by DuckDB. Hybrid queries that join them with heap tables are also supported.
+- **Fast Analytics**: DuckLake tables are stored columnar and analyzed by DuckDB, which runs in one background worker per database shared by all its sessions. Hybrid queries that join them with heap tables are also supported.
 - **Realtime Ingestion**: with data inlining, small writes are buffered in the catalog (fast, avoids the small files problem) and are immediately visible to all readers.
 - **CDC Support**: incremental heap-to-DuckLake conversion with [pg_duckpipe](https://github.com/relytcloud/pg_duckpipe).
 - **DuckDB compatibility**: tables created by `pg_ducklake` are directly queryable from DuckDB clients.
+
+## Architecture
+
+![pg_ducklake architecture](pg_ducklake/docs/architecture.svg)
+
+PostgreSQL backends plan each statement and keep the DuckLake catalog, inlined data and heap tables. Statements on DuckLake tables run in a DuckDB worker, one per database, that every session shares. Each backend talks to it through its own shared memory segment with a request ring and a response ring. The rings are the control plane: they carry the query, schemas, errors, requests and page numbers, never rows. Rows travel in a page arena, the data plane, in both directions: the worker writes result rows into pages that the backend reads in place, and the backend writes the catalog and heap rows the worker asks for into pages that the worker reads in place. The worker reads and writes the Parquet files. See [shared_worker.md](pg_ducklake/docs/shared_worker.md).
 
 ## See it in action
 
@@ -72,12 +78,23 @@ Requirements:
 - **Operating Systems**: Ubuntu 22.04-24.04, macOS
 
 ```bash
-git clone https://github.com/relytcloud/pg_ducklake
+git clone --recurse-submodules https://github.com/relytcloud/pg_ducklake
 cd pg_ducklake
 make install
 ```
 
-_See [documentation](pg_ducklake/docs/README.md) for detailed instructions._
+pg_ducklake runs DuckDB in a background worker, so it must be preloaded. Add
+it to `postgresql.conf`, restart PostgreSQL, then create the extension:
+
+```
+shared_preload_libraries = 'pg_ducklake'
+```
+
+```sql
+CREATE EXTENSION pg_ducklake;
+```
+
+_See [Building from Source](pg_ducklake/docs/compilation.md) for dependencies and detailed instructions._
 
 ## Usecases
 
@@ -193,10 +210,14 @@ SELECT ducklake.create_s3_secret(
 SET ducklake.default_table_path = 's3://my-bucket/prefix/';
 ```
 
-Credentials are stored in the PostgreSQL catalog (a `FOREIGN SERVER` + per-user
-`USER MAPPING` on the `ducklake_secret` foreign data wrapper) and applied to
-DuckDB automatically. The `ducklake.create_s3_secret` / `ducklake.create_azure_secret`
-helpers wrap the raw `CREATE SERVER` / `CREATE USER MAPPING` form; see the upstream
+Credentials are stored in the PostgreSQL catalog (a `FOREIGN SERVER` + `USER
+MAPPING` on the `ducklake_secret` foreign data wrapper) and applied to DuckDB
+automatically. A secret serves every user of the database: DuckDB reads the
+mapping of the bootstrap superuser (usually `postgres`) or the `PUBLIC`
+mapping, never the mappings of other roles. The `ducklake.create_s3_secret` /
+`ducklake.create_azure_secret` helpers wrap the raw `CREATE SERVER` /
+`CREATE USER MAPPING FOR CURRENT_USER` form, so call them as the bootstrap
+superuser; see the upstream
 [DuckLake connection and secrets guide](https://ducklake.select/docs/stable/duckdb/usage/connecting)
 for the full set of options.
 

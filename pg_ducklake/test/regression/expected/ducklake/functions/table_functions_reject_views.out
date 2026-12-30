@@ -16,7 +16,7 @@ SELECT * FROM ducklake.flush_inlined_data('upstream_reject_views.v'::regclass);
 ERROR:  table "v" is not a DuckLake table
 \set VERBOSITY sqlstate
 CALL ducklake.set_option('parquet_compression', 'zstd', 'upstream_reject_views.v'::regclass);
-ERROR:  XX000
+ERROR:  42P01
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                       error                       
@@ -26,7 +26,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.merge_adjacent_files('upstream_reject_views', 'v');
-ERROR:  XX000
+ERROR:  42P01
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                   error                                                   
@@ -36,7 +36,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.rewrite_data_files('upstream_reject_views', 'v');
-ERROR:  XX000
+ERROR:  42P01
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                   error                                                   
@@ -46,7 +46,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.list_files('upstream_reject_views', 'v');
-ERROR:  XX000
+ERROR:  42P01
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                   error                                                   
@@ -56,7 +56,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.flush_inlined_data('upstream_reject_views', 'v');
-ERROR:  XX000
+ERROR:  42P01
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                   error                                                   
@@ -66,7 +66,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.merge_adjacent_files('upstream_reject_views', '');
-ERROR:  XX000
+ERROR:  42P01
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                   error                                                  
@@ -76,7 +76,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.rewrite_data_files('upstream_reject_views', '');
-ERROR:  XX000
+ERROR:  42P01
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                   error                                                  
@@ -86,7 +86,7 @@ SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$SELECT * FROM ducklake_add_data_files('pgducklake', 'v', 'upstream_missing.parquet', schema => 'upstream_reject_views')$$);
-ERROR:  XX000
+ERROR:  42P01
 \set VERBOSITY default
 SELECT split_part(:'LAST_ERROR_MESSAGE', E'\n', 1) AS error;
                                                   error                                                   

@@ -6,8 +6,11 @@
  */
 
 #include "pgducklake/duckdb_manager.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/ducklake_fdw.hpp"
 #include "pgducklake/ducklake_secret.hpp"
+#include "pgducklake/file_access.hpp"
+#include "pgducklake/guc.hpp"
 
 #include "pgddb/pgddb_types.hpp"
 
@@ -16,6 +19,7 @@
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/database.hpp>
 #include <duckdb/main/prepared_statement.hpp>
+#include <duckdb/parser/keyword_helper.hpp>
 
 #include "pgddb/utility/cpp_wrapper.hpp"
 
@@ -122,8 +126,8 @@ IsUpdatable(ForeignTable *ft, ForeignServer *server) {
 	return !IsFrozenServer(server);
 }
 
-static bool
-IsDucklakeForeignTable(Oid relid) {
+bool
+pgducklake::IsDucklakeForeignTable(Oid relid) {
 	if (get_rel_relkind(relid) != RELKIND_FOREIGN_TABLE)
 		return false;
 	ForeignTable *ft = GetForeignTable(relid);
@@ -150,7 +154,8 @@ BuildAttachQuery(ForeignServer *server, const char *db_alias, bool if_not_exists
 
 	if (IsFrozenServer(server)) {
 		const char *url = GetOptionValue(server->options, "frozen_url");
-		return duckdb::StringUtil::Format("ATTACH%s 'ducklake:%s' AS \"%s\"", exists_clause, url, db_alias);
+		return duckdb::StringUtil::Format("ATTACH%s %s AS \"%s\"", exists_clause,
+		                                  duckdb::KeywordHelper::WriteQuoted(std::string("ducklake:") + url), db_alias);
 	}
 
 	const char *schema = GetOptionValue(server->options, "metadata_schema");
@@ -198,6 +203,7 @@ GetDucklakeForeignTableName(Oid relid) {
 	                quote_identifier(table_name));
 }
 
+/* In the shared worker the attach is visible to every backend of the database. */
 static void
 AttachDucklakeDatabase(ForeignServer *server) {
 	duckdb::string db_alias = GetDatabaseAlias(server);
@@ -206,9 +212,16 @@ AttachDucklakeDatabase(ForeignServer *server) {
 	elog(DEBUG1, "ducklake_fdw: %s", query.c_str());
 
 	try {
-		pgducklake::DuckDBQueryOrThrow(query);
+		if (IsFrozenServer(server)) {
+			// Whoever set frozen_url was allowed to read the file.
+			pgducklake::TrustedFileAccess trusted;
+			pgducklake::QueryInWorker(query);
+			return;
+		}
+		pgducklake::QueryInWorker(query);
 	} catch (const std::exception &e) {
-		elog(ERROR, "ducklake_fdw: ATTACH failed: %s", pgducklake::DuckDBErrorMessage(e).c_str());
+		ereport(ERROR, (pgducklake::DuckDBErrorFields(e),
+		                errmsg("ducklake_fdw: ATTACH failed: %s", pgducklake::DuckDBErrorMessage(e).c_str())));
 	}
 }
 
@@ -283,10 +296,10 @@ pgducklake::RegisterForeignTablesInQuery(Query *query) {
 			pgducklake::RegisterForeignTablesInQuery(castNode(Query, cte->ctequery));
 	}
 
-	/* Block DML on non-updatable FDW tables; writable ones go through pg_duckdb's planner. */
+	/* Block DML on non-updatable FDW tables; writable ones go through the DuckDB planner path. */
 	if (query->commandType != CMD_SELECT && query->resultRelation > 0) {
 		RangeTblEntry *result_rte = list_nth_node(RangeTblEntry, query->rtable, query->resultRelation - 1);
-		if (result_rte->relid != InvalidOid && IsDucklakeForeignTable(result_rte->relid)) {
+		if (result_rte->relid != InvalidOid && pgducklake::IsDucklakeForeignTable(result_rte->relid)) {
 			ForeignTable *ft = GetForeignTable(result_rte->relid);
 			ForeignServer *server = GetForeignServer(ft->serverid);
 			if (!IsUpdatable(ft, server)) {
@@ -312,18 +325,35 @@ pgducklake::RegisterForeignTablesInQuery(Query *query) {
 	}
 }
 
+/* The columns of a remote table as (name, type) pairs; the server must be attached. */
+static void
+DescribeRemoteTable(const duckdb::string &db_alias, const char *schema_name, const char *table_name,
+                    duckdb::vector<duckdb::string> &names, duckdb::vector<duckdb::LogicalType> &types) {
+	duckdb::string select_query =
+	    duckdb::StringUtil::Format("SELECT * FROM \"%s\".%s.%s LIMIT 0", db_alias.c_str(),
+	                               duckdb::KeywordHelper::WriteOptionallyQuoted(schema_name).c_str(),
+	                               duckdb::KeywordHelper::WriteOptionallyQuoted(table_name).c_str());
+	duckdb::string error;
+	pgddb::pg::ErrorFields error_fields = {0, nullptr, nullptr};
+	try {
+		auto result = pgducklake::QueryInWorker(select_query);
+		for (auto &name : result->GetNames()) {
+			names.push_back(name.GetIdentifierName());
+		}
+		types = result->GetTypes();
+		return;
+	} catch (const std::exception &e) {
+		error = pgducklake::DuckDBErrorMessage(e);
+		error_fields = pgddb::pg::GetErrorFields(e);
+	}
+	ereport(ERROR, (pgddb::pg::AddErrorFields(error_fields), errmsg("ducklake_fdw: cannot read table \"%s\".\"%s\": %s",
+	                                                                schema_name, table_name, error.c_str())));
+}
+
 /* Reuses the runtime alias with IF NOT EXISTS to avoid file-handle conflicts
  * when the catalog is already ATTACHed (frozen .ducklake files). */
 static List *
 InferForeignTableColumns(CreateForeignTableStmt *stmt) {
-	if (!pgducklake::DuckDBManager::IsInitialized()) {
-		try {
-			pgducklake::DuckDBQueryOrThrow("SELECT 1");
-		} catch (const std::exception &) {
-			// Best-effort init; a real failure surfaces on the ATTACH below.
-		}
-	}
-
 	const char *server_name = stmt->servername;
 	ForeignServer *server = GetForeignServerByName(server_name, false);
 
@@ -335,35 +365,13 @@ InferForeignTableColumns(CreateForeignTableStmt *stmt) {
 	if (!table_name)
 		table_name = stmt->base.relation->relname;
 
-	auto conn = pgducklake::DuckDBManager::Get().GetConnection();
+	AttachDucklakeDatabase(server);
 
-	duckdb::string db_alias = GetDatabaseAlias(server);
-	duckdb::string attach_query = BuildAttachQuery(server, db_alias.c_str(), true);
-
-	auto attach_result = conn->Query(attach_query);
-	if (attach_result->HasError()) {
-		auto error = attach_result->GetError();
-		attach_result.reset();
-		elog(ERROR, "ducklake_fdw: column inference ATTACH failed: %s", error.c_str());
-	}
-
-	duckdb::string select_query =
-	    duckdb::StringUtil::Format("SELECT * FROM \"%s\".%s.%s LIMIT 0", db_alias.c_str(),
-	                               duckdb::KeywordHelper::WriteOptionallyQuoted(schema_name).c_str(),
-	                               duckdb::KeywordHelper::WriteOptionallyQuoted(table_name).c_str());
-
-	auto prepared = conn->Prepare(select_query);
-	if (prepared->HasError()) {
-		auto error = prepared->GetErrorObject().Message();
-		prepared.reset();
-		attach_result.reset();
-		elog(ERROR, "ducklake_fdw: cannot read table \"%s\".\"%s\": %s", schema_name, table_name, error.c_str());
-	}
+	duckdb::vector<duckdb::string> names;
+	duckdb::vector<duckdb::LogicalType> types;
+	DescribeRemoteTable(GetDatabaseAlias(server), schema_name, table_name, names, types);
 
 	List *columns = NIL;
-	auto &names = prepared->GetNames();
-	auto &types = prepared->GetTypes();
-
 	for (size_t i = 0; i < names.size(); i++) {
 		Oid pg_type = pgddb::GetPostgresDuckDBType(types[i]);
 		int32_t typemod = pgddb::GetPostgresDuckDBTypemod(types[i]);
@@ -377,109 +385,77 @@ InferForeignTableColumns(CreateForeignTableStmt *stmt) {
 
 static List *
 DucklakeImportForeignSchema(ImportForeignSchemaStmt *stmt, Oid serverOid) {
-	if (!pgducklake::DuckDBManager::IsInitialized()) {
-		try {
-			pgducklake::DuckDBQueryOrThrow("SELECT 1");
-		} catch (const std::exception &) {
-			// Best-effort init; a real failure surfaces on the ATTACH below.
-		}
-	}
-
 	ForeignServer *server = GetForeignServer(serverOid);
-
-	auto conn = pgducklake::DuckDBManager::Get().GetConnection();
 	duckdb::string db_alias = GetDatabaseAlias(server);
-	duckdb::string attach_query = BuildAttachQuery(server, db_alias.c_str(), true);
+	AttachDucklakeDatabase(server);
 
-	auto attach_result = conn->Query(attach_query);
-	if (attach_result->HasError())
-		elog(ERROR, "ducklake_fdw: IMPORT FOREIGN SCHEMA ATTACH failed: %s", attach_result->GetError().c_str());
+	/* duckdb_tables(): information_schema is unavailable on ATTACHed DuckLake databases. */
+	duckdb::string list_query = duckdb::StringUtil::Format(
+	    "SELECT table_name FROM duckdb_tables() "
+	    "WHERE database_name = '%s' AND schema_name = '%s' "
+	    "ORDER BY table_name",
+	    db_alias.c_str(), duckdb::KeywordHelper::WriteOptionallyQuoted(stmt->remote_schema).c_str());
+
+	duckdb::vector<duckdb::string> all_tables;
+	duckdb::string error;
+	pgddb::pg::ErrorFields error_fields = {0, nullptr, nullptr};
+	bool listed = false;
+	try {
+		auto list_result = pgducklake::QueryInWorker(list_query);
+		for (auto &list_row : *list_result) {
+			all_tables.push_back(list_row.GetValue<duckdb::string>(0));
+		}
+		listed = true;
+	} catch (const std::exception &e) {
+		error = pgducklake::DuckDBErrorMessage(e);
+		error_fields = pgddb::pg::GetErrorFields(e);
+	}
+	if (!listed)
+		ereport(ERROR,
+		        (pgddb::pg::AddErrorFields(error_fields),
+		         errmsg("ducklake_fdw: cannot list tables in schema \"%s\": %s", stmt->remote_schema, error.c_str())));
 
 	List *commands = NIL;
-
-	{
-		/* duckdb_tables(): information_schema is unavailable on ATTACHed DuckLake databases. */
-		duckdb::string list_query = duckdb::StringUtil::Format(
-		    "SELECT table_name FROM duckdb_tables() "
-		    "WHERE database_name = '%s' AND schema_name = '%s' "
-		    "ORDER BY table_name",
-		    db_alias.c_str(), duckdb::KeywordHelper::WriteOptionallyQuoted(stmt->remote_schema).c_str());
-
-		auto list_result = conn->Query(list_query);
-		if (list_result->HasError())
-			elog(ERROR, "ducklake_fdw: cannot list tables in schema \"%s\": %s", stmt->remote_schema,
-			     list_result->GetError().c_str());
-
-		duckdb::vector<duckdb::string> table_names;
-		for (auto &list_row : *list_result) {
-			duckdb::string tname = list_row.GetValue<duckdb::string>(0);
-
-			if (stmt->list_type == FDW_IMPORT_SCHEMA_LIMIT_TO) {
-				bool found = false;
-				ListCell *lc;
-				foreach (lc, stmt->table_list) {
-					RangeVar *rv = (RangeVar *)lfirst(lc);
-					if (strcmp(rv->relname, tname.c_str()) == 0) {
-						found = true;
-						break;
-					}
+	for (auto &tname : all_tables) {
+		if (stmt->list_type == FDW_IMPORT_SCHEMA_LIMIT_TO || stmt->list_type == FDW_IMPORT_SCHEMA_EXCEPT) {
+			bool listed_table = false;
+			ListCell *lc;
+			foreach (lc, stmt->table_list) {
+				RangeVar *rv = (RangeVar *)lfirst(lc);
+				if (strcmp(rv->relname, tname.c_str()) == 0) {
+					listed_table = true;
+					break;
 				}
-				if (!found)
-					continue;
-			} else if (stmt->list_type == FDW_IMPORT_SCHEMA_EXCEPT) {
-				bool excluded = false;
-				ListCell *lc;
-				foreach (lc, stmt->table_list) {
-					RangeVar *rv = (RangeVar *)lfirst(lc);
-					if (strcmp(rv->relname, tname.c_str()) == 0) {
-						excluded = true;
-						break;
-					}
-				}
-				if (excluded)
-					continue;
 			}
-
-			table_names.push_back(tname);
+			if (listed_table != (stmt->list_type == FDW_IMPORT_SCHEMA_LIMIT_TO))
+				continue;
 		}
 
-		for (auto &tname : table_names) {
-			duckdb::string select_query =
-			    duckdb::StringUtil::Format("SELECT * FROM \"%s\".%s.%s LIMIT 0", db_alias.c_str(),
-			                               duckdb::KeywordHelper::WriteOptionallyQuoted(stmt->remote_schema).c_str(),
-			                               duckdb::KeywordHelper::WriteOptionallyQuoted(tname).c_str());
+		duckdb::vector<duckdb::string> names;
+		duckdb::vector<duckdb::LogicalType> types;
+		DescribeRemoteTable(db_alias, stmt->remote_schema, tname.c_str(), names, types);
 
-			auto prepared = conn->Prepare(select_query);
-			if (prepared->HasError())
-				elog(ERROR, "ducklake_fdw: cannot read table \"%s\".\"%s\": %s", stmt->remote_schema, tname.c_str(),
-				     prepared->GetErrorObject().Message().c_str());
+		StringInfoData col_buf;
+		initStringInfo(&col_buf);
+		for (size_t i = 0; i < names.size(); i++) {
+			Oid pg_type = pgddb::GetPostgresDuckDBType(types[i]);
+			int32_t typemod = pgddb::GetPostgresDuckDBTypemod(types[i]);
+			char *type_name = format_type_with_typemod(pg_type, typemod);
 
-			auto &names = prepared->GetNames();
-			auto &types = prepared->GetTypes();
-
-			StringInfoData col_buf;
-			initStringInfo(&col_buf);
-			for (size_t i = 0; i < names.size(); i++) {
-				Oid pg_type = pgddb::GetPostgresDuckDBType(types[i]);
-				int32_t typemod = pgddb::GetPostgresDuckDBTypemod(types[i]);
-				char *type_name = format_type_with_typemod(pg_type, typemod);
-
-				if (i > 0)
-					appendStringInfoString(&col_buf, ", ");
-				appendStringInfo(&col_buf, "%s %s", quote_identifier(names[i].c_str()), type_name);
-			}
-
-			StringInfoData sql;
-			initStringInfo(&sql);
-			appendStringInfo(&sql,
-			                 "CREATE FOREIGN TABLE %s.%s (%s) SERVER %s OPTIONS (schema_name '%s', table_name '%s')",
-			                 quote_identifier(stmt->local_schema), quote_identifier(tname.c_str()), col_buf.data,
-			                 quote_identifier(server->servername), stmt->remote_schema, tname.c_str());
-
-			commands = lappend(commands, pstrdup(sql.data));
-			pfree(col_buf.data);
-			pfree(sql.data);
+			if (i > 0)
+				appendStringInfoString(&col_buf, ", ");
+			appendStringInfo(&col_buf, "%s %s", quote_identifier(names[i].c_str()), type_name);
 		}
+
+		StringInfoData sql;
+		initStringInfo(&sql);
+		appendStringInfo(&sql, "CREATE FOREIGN TABLE %s.%s (%s) SERVER %s OPTIONS (schema_name '%s', table_name '%s')",
+		                 quote_identifier(stmt->local_schema), quote_identifier(tname.c_str()), col_buf.data,
+		                 quote_identifier(server->servername), stmt->remote_schema, tname.c_str());
+
+		commands = lappend(commands, pstrdup(sql.data));
+		pfree(col_buf.data);
+		pfree(sql.data);
 	}
 
 	return commands;
@@ -625,6 +601,9 @@ DECLARE_PG_FUNCTION(ducklake_fdw_validator) {
 		if (has_frozen && updatable_val && pg_strcasecmp(updatable_val, "true") == 0)
 			ereport(ERROR, (errcode(ERRCODE_FDW_INVALID_OPTION_NAME),
 			                errmsg("\"frozen_url\" and \"updatable 'true'\" are mutually exclusive")));
+		if (has_frozen)
+			pgducklake::CheckPathAccess(GetOptionValue(options, "frozen_url"), pgducklake::FILE_ACCESS_READ,
+			                            "use a server file as frozen_url");
 	}
 
 	if (catalog == ForeignTableRelationId) {
@@ -643,7 +622,7 @@ namespace pgducklake {
 
 void
 InitFDW() {
-	// libpgddb's deparser uses this hook for the DuckDB-qualified name of
+	// The pgddb deparser uses this hook for the DuckDB-qualified name of
 	// ducklake_fdw foreign tables (servers are ATTACHed as fdw_db_* aliases).
 	Register_pgddb_relation_name(GetDucklakeForeignTableName);
 

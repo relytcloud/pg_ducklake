@@ -29,9 +29,9 @@ SELECT count(*) FROM ducklake.time_travel('upstream_time_travel'::regclass, now(
 
 \set VERBOSITY sqlstate
 SELECT count(*) FROM ducklake.time_travel('upstream_time_travel'::regclass, :vbase);
-ERROR:  XX000
+ERROR:  42P01
 SELECT * FROM ducklake.time_travel('upstream_time_travel'::regclass, :vinsert + 1000000);
-ERROR:  XX000
+ERROR:  22023
 \set VERBOSITY default
 SELECT r['snapshot_time']::text AS insert_time
 FROM ducklake.snapshots() AS r

@@ -11,8 +11,7 @@
 -- the DuckDB writer baked into the data files.
 --
 -- Caveat: the timestamptz transforms depend on the session TimeZone in both
--- engines; DuckDB's TimeZone is synced from PostgreSQL once, when the embedded
--- instance is created (a later SET timezone only affects the PG side).
+-- engines; each DuckDB statement runs with the backend's TimeZone.
 CALL ducklake.set_option('data_inlining_row_limit', 100);
 -- ------------------------------------------------------------------
 -- 1. month() transform on TIMESTAMPTZ (the exact issue case),

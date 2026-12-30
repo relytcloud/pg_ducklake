@@ -2,6 +2,7 @@
 
 #include "pgducklake/constants.hpp"
 #include "pgducklake/duckdb_manager.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/ducklake_types.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/metadata_schema.hpp"
@@ -11,10 +12,8 @@
 
 #include "pgddb/pgddb_planner.hpp"
 
-#include <duckdb/catalog/catalog.hpp>
 #include <duckdb/common/string_util.hpp>
 #include <duckdb/parser/keyword_helper.hpp>
-#include <storage/ducklake_transaction.hpp>
 
 extern "C" {
 #include "postgres.h"
@@ -141,6 +140,17 @@ ActiveSlot(Oid relid) {
 	return ReadBufferState(relid).generation % 2;
 }
 
+/* The DuckLake snapshot this transaction reads, once the worker holds a transaction for it. */
+bool
+PinnedSnapshot(int64 *snapshot_id) {
+	if (WorkerTransactionOpen()) {
+		auto result = QueryInWorker("SELECT id FROM ducklake_current_snapshot('" PGDUCKLAKE_DUCKDB_CATALOG "')");
+		*snapshot_id = result->Fetch()->GetValue(0, 0).GetValue<int64_t>();
+		return true;
+	}
+	return false;
+}
+
 /*
  * A flush moves rows from the buffer into DuckLake, so a reader must pair the
  * buffer with a DuckLake snapshot at least as new as the last flush. Inside a
@@ -149,17 +159,12 @@ ActiveSlot(Oid relid) {
  */
 void
 CheckSnapshotCoversFlush_Cpp(Oid relid) {
-	if (!DuckDBManager::IsInitialized())
-		return;
-	auto *connection = DuckDBManager::Get().GetConnectionUnsafe();
-	if (!connection || !connection->context->transaction.HasActiveTransaction())
+	int64 snapshot_id;
+	if (!PinnedSnapshot(&snapshot_id))
 		return;
 
 	int64 flushed = ReadBufferState(relid).flushed_snapshot;
-	auto &context = *connection->context;
-	auto &catalog = duckdb::Catalog::GetCatalog(context, PGDUCKLAKE_DUCKDB_CATALOG);
-	auto snapshot = duckdb::DuckLakeTransaction::Get(context, catalog).GetSnapshot();
-	if ((int64)snapshot.snapshot_id < flushed)
+	if (snapshot_id < flushed)
 		ereport(ERROR, (errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 		                errmsg("could not serialize access to \"%s\": its volatile buffer was flushed after this "
 		                       "transaction took its DuckLake snapshot",
@@ -1112,15 +1117,18 @@ RotateVolatileBuffer_Cpp(Oid relid) {
 
 void
 CommitDuckDB() {
-	auto *connection = DuckDBManager::Get().GetConnection();
-	if (connection->context->transaction.HasActiveTransaction())
-		DuckDBQueryOrThrow(*connection, "COMMIT");
+	if (WorkerTransactionOpen())
+		CommitWorkerTransaction();
+}
+
+void
+RunInOpenTransaction(const std::string &query) {
+	QueryInWorker(query, /*user_sql=*/false, /*force_transaction=*/true);
 }
 
 /* Stage the given tombstones and rows in a new DuckDB transaction; data files are written here. */
 void
 WriteBuffer(Oid relid, const std::vector<Oid> &data_relids, const std::vector<Oid> &delete_relids) {
-	auto *connection = DuckDBManager::Get().GetConnection(/*force_transaction=*/true);
 	std::string lake_table = pgddb_relation_name(relid);
 
 	if (!delete_relids.empty()) {
@@ -1128,7 +1136,7 @@ WriteBuffer(Oid relid, const std::vector<Oid> &data_relids, const std::vector<Oi
 		for (Oid delete_relid : delete_relids)
 			tombstones += std::string(tombstones.empty() ? "" : " UNION ALL ") + "SELECT row_id FROM " +
 			              pgddb_relation_name(delete_relid);
-		DuckDBQueryOrThrow(*connection, "DELETE FROM " + lake_table + " WHERE rowid IN (" + tombstones + ")");
+		RunInOpenTransaction("DELETE FROM " + lake_table + " WHERE rowid IN (" + tombstones + ")");
 	}
 	if (data_relids.empty())
 		return;
@@ -1148,7 +1156,7 @@ WriteBuffer(Oid relid, const std::vector<Oid> &data_relids, const std::vector<Oi
 	for (Oid data_relid : data_relids)
 		rows += std::string(rows.empty() ? "" : " UNION ALL ") + "SELECT " + columns + " FROM " +
 		        pgddb_relation_name(data_relid);
-	DuckDBQueryOrThrow(*connection, "INSERT INTO " + lake_table + " (" + columns + ") " + rows);
+	RunInOpenTransaction("INSERT INTO " + lake_table + " (" + columns + ") " + rows);
 }
 
 void
@@ -1279,7 +1287,7 @@ DrainVolatileBuffer_Cpp(Oid relid) {
 	int64 final_deletes = CountRows(frozen_delete);
 	if (final_rows != rows || final_deletes != deletes) {
 		/* The frozen generation changed while it was written, e.g. a DELETE removed a frozen row. */
-		DuckDBQueryOrThrow("ROLLBACK");
+		RollbackWorkerTransaction();
 		WriteBuffer(relid, final_rows > 0 ? std::vector<Oid> {frozen_data} : std::vector<Oid> {},
 		            final_deletes > 0 ? std::vector<Oid> {frozen_delete} : std::vector<Oid> {});
 	}

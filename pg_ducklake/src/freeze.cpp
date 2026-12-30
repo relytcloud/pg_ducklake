@@ -12,6 +12,8 @@
 #include "pgducklake/constants.hpp"
 #include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/metadata_schema.hpp"
+#include "pgducklake/duckdb_worker.hpp"
+#include "pgducklake/file_access.hpp"
 
 #include <duckdb/common/string_util.hpp>
 #include <duckdb/parser/keyword_helper.hpp>
@@ -23,6 +25,7 @@ extern "C" {
 
 #include "catalog/namespace.h"
 #include "fmgr.h"
+#include "miscadmin.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
 }
@@ -63,23 +66,29 @@ static const char *metadata_tables[] = {
     "ducklake_view_column_tag",
 };
 
-static constexpr const char *FROZEN_DB = "__pgducklake_frozen__";
+/* Per backend: in the shared worker every backend sees the attach. */
+static std::string
+FrozenDB() {
+	return duckdb::StringUtil::Format("__pgducklake_frozen_%d__", (int)MyProcPid);
+}
 
 static void
 DetachFrozenDB() {
-	auto detach = duckdb::StringUtil::Format("DETACH %s", FROZEN_DB);
+	auto detach = "DETACH " + FrozenDB();
 	try {
-		DuckDBQueryOrThrow(detach);
+		QueryInWorker(detach);
 	} catch (const std::exception &) {
 		// Best-effort: the DB may not be attached.
 	}
 }
 
 static void
-FreezeFail(const char *step, const char *error_msg) {
+FreezeFail(const char *step, const std::exception &e) {
+	auto error_fields = pgddb::pg::GetErrorFields(e);
+	auto message = DuckDBErrorMessage(e);
 	DetachFrozenDB();
-	ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-	                errmsg("failed to freeze DuckLake at %s: %s", step, error_msg ? error_msg : "unknown error")));
+	ereport(ERROR, (pgddb::pg::AddErrorFields(error_fields),
+	                errmsg("failed to freeze DuckLake at %s: %s", step, message.c_str())));
 }
 
 } // namespace pgducklake
@@ -91,12 +100,14 @@ DECLARE_PG_FUNCTION(ducklake_freeze) {
 		elog(ERROR, "output_path cannot be NULL");
 
 	char *output_path = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	pgducklake::CheckPathAccess(output_path, pgducklake::FILE_ACCESS_WRITE, "freeze to a server file");
 
 	// Caller must flush inlined data (ducklake.flush_inlined_data()) in a separate
-	// top-level statement first, so pg_duckdb's catalog cache refreshes before this copy.
+	// top-level statement first, so the catalog cache refreshes before this copy.
 	std::string batch;
+	auto frozen_db = pgducklake::FrozenDB();
 	batch += duckdb::StringUtil::Format("ATTACH %s AS %s;\n", duckdb::KeywordHelper::WriteQuoted(output_path).c_str(),
-	                                    pgducklake::FROZEN_DB);
+	                                    frozen_db);
 
 	Oid metadata_schema = pgducklake::MetadataSchemaOid();
 	for (auto &table : pgducklake::metadata_tables) {
@@ -106,16 +117,17 @@ DECLARE_PG_FUNCTION(ducklake_freeze) {
 		}
 		bool empty = (strcmp(table, "ducklake_files_scheduled_for_deletion") == 0 ||
 		              strcmp(table, "ducklake_inlined_data_tables") == 0);
-		batch += duckdb::StringUtil::Format("CREATE TABLE %s.main.%s AS SELECT * FROM pgduckdb.%s.%s%s;\n",
-		                                    pgducklake::FROZEN_DB, table,
-		                                    duckdb::SQLQuotedIdentifier::ToString(pgducklake::MetadataSchemaName()),
-		                                    table, empty ? " WHERE false" : "");
+		// The worker has no catalog of PostgreSQL tables; its backend reads them for it.
+		batch +=
+		    duckdb::StringUtil::Format("CREATE TABLE %s.main.%s AS SELECT * FROM pgducklake_metadata_table('%s')%s;\n",
+		                               frozen_db, table, table, empty ? " WHERE false" : "");
 	}
 
 	try {
-		pgducklake::DuckDBQueryOrThrow(batch);
+		pgducklake::TrustedFileAccess trusted;
+		pgducklake::QueryInWorker(batch);
 	} catch (const std::exception &e) {
-		pgducklake::FreezeFail("copy metadata", pgducklake::DuckDBErrorMessage(e).c_str());
+		pgducklake::FreezeFail("copy metadata", e);
 	}
 
 	pgducklake::DetachFrozenDB();

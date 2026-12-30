@@ -46,8 +46,8 @@ def skip_or_fail(reason):
 
 
 # ---------------------------------------------------------------------------
-# Port allocation (same scheme as pg_duckdb/test/pycheck): a filelock plus a
-# bind probe, in a range above most OS ephemeral-port starts.
+# Port allocation: a filelock plus a bind probe, in a range above most OS
+# ephemeral-port starts.
 
 PORT_LOWER_BOUND = 10200
 PORT_UPPER_BOUND = 32768
@@ -492,7 +492,7 @@ class Lake:
 
         user:     role to connect as (the throwaway cluster trusts local logins).
         inlining: when not None, enable DuckLake data inlining at this row limit
-                  and recycle the DuckDB instance, so tables CREATED afterwards
+                  and recycle the worker connection, so tables CREATED afterwards
                   read inlined rows back (the recycle-before-create ordering is
                   load-bearing). Toggle per-statement later with set_inlining().
         """
@@ -509,14 +509,12 @@ class Lake:
         if inlining is not None:
             await set_inlining(conn, inlining)
             await conn.execute("CALL ducklake.recycle_ddb()")
-            if configure and self.s3:
-                await self.configure_s3(conn)  # recycle dropped the secret
         return conn
 
     async def configure_s3(self, conn):
-        """Configure this backend's DuckDB for the S3 bucket. Secrets are
-        per-DuckDB-instance and non-persistent: rerun on every new PG
-        connection and again after ducklake.recycle_ddb()."""
+        """Configure the database's DuckDB worker for the S3 bucket and this
+        connection's default table path. Secrets are non-persistent and
+        shared by the backends of the database."""
         # httpfs is not bundled into pg_ducklake; INSTALL downloads it on
         # first use (cached in the duckdb extension dir afterwards).
         try:

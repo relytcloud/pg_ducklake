@@ -26,7 +26,7 @@ $$);
 
 \set VERBOSITY sqlstate
 SELECT * FROM ducklake.query($$ SELECT * FROM pgducklake.upstream_nos_a.upstream_nos_b.t $$);
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%does not exist%' AS expected_error;
  expected_error 
@@ -68,7 +68,7 @@ WHERE schema_name = 'upstream_nos_a' AND end_snapshot IS NULL;
 CALL ducklake.recycle_ddb();
 \set VERBOSITY sqlstate
 SELECT k FROM upstream_nos_keep;
-ERROR:  XX000
+ERROR:  22023
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%cyclic parent schema chain%' AS expected_error;
  expected_error 
@@ -84,7 +84,7 @@ WHERE schema_name = 'upstream_nos_b' AND end_snapshot IS NULL;
 CALL ducklake.recycle_ddb();
 \set VERBOSITY sqlstate
 SELECT k FROM upstream_nos_keep;
-ERROR:  XX000
+ERROR:  22023
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%cyclic parent schema chain%' AS expected_error;
  expected_error 

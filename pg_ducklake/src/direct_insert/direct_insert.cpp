@@ -62,7 +62,7 @@ extern "C" {
 namespace pgducklake {
 
 /* Session-level metadata caches, stable across EXECUTE calls; cleared on
- * DuckDB instance recycle via ResetDirectInsertCaches(). */
+ * ducklake.recycle_ddb() and worker transaction commit via ResetDirectInsertCaches(). */
 struct InliningInfoCache {
 	uint64_t table_id;
 	uint64_t schema_version;

@@ -5,7 +5,7 @@ CREATE TABLE upstream_min_max_str_trunc (s text) USING ducklake;
 INSERT INTO upstream_min_max_str_trunc VALUES ('B' || repeat(chr(129414), 300)), ('A');
 SELECT min(s) = 'A' AS min_ok, max(s) = 'B' || repeat(chr(129414), 300) AS max_ok
 FROM upstream_min_max_str_trunc;
--- Same result when the stats are served from the catalog by a fresh DuckDB instance.
+-- Same result when the stats are served from the catalog by a fresh DuckLake attach.
 CALL ducklake.recycle_ddb();
 SELECT min(s) = 'A' AS min_ok, max(s) = 'B' || repeat(chr(129414), 300) AS max_ok
 FROM upstream_min_max_str_trunc;

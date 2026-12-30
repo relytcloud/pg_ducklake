@@ -73,7 +73,7 @@ SELECT r['id']::integer AS id FROM ducklake.time_travel('upstream_macs_t'::regcl
 -- the new column cannot be referenced at a snapshot where it did not exist yet
 \set VERBOSITY sqlstate
 SELECT r['label'] FROM ducklake.time_travel('upstream_macs_t'::regclass, :v_before_alter) r;
-ERROR:  XX000
+ERROR:  42000
 SELECT :'LAST_ERROR_MESSAGE' ~ 'abel' AS names_the_column;
  names_the_column 
 ------------------

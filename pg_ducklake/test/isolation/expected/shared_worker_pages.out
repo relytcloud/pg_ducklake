@@ -1,0 +1,100 @@
+Parsed test spec with 3 sessions
+
+starting permutation: s1_begin s1_declare s1_fetch s2_begin s2_declare s2_fetch s3_in_use s3_scan s1_fetch s2_fetch s3_scan s1_commit s2_rollback s3_free
+step s1_begin: BEGIN;
+step s1_declare: DECLARE c CURSOR FOR SELECT h.id, length(h.t) FROM swp_heap h, swp_lake l WHERE l.id = 1;
+step s1_fetch: FETCH 2 FROM c;
+id|length
+--+------
+ 1|   100
+ 2|   100
+(2 rows)
+
+step s2_begin: BEGIN;
+step s2_declare: DECLARE d CURSOR FOR SELECT h.id, length(h.t) FROM swp_heap h, swp_lake l WHERE l.id = 1;
+step s2_fetch: FETCH 2 FROM d;
+id|length
+--+------
+ 1|   100
+ 2|   100
+(2 rows)
+
+step s3_in_use: SELECT free_arena_pages < arena_pages AS pages_in_use FROM ducklake.worker_stats();
+pages_in_use
+------------
+t           
+(1 row)
+
+step s3_scan: SELECT count(*), sum(h.id), sum(length(h.t)) FROM swp_heap h, swp_lake l WHERE l.id = 1;
+count|       sum|    sum
+-----+----------+-------
+50000|1250025000|5000000
+(1 row)
+
+step s1_fetch: FETCH 2 FROM c;
+id|length
+--+------
+ 3|   100
+ 4|   100
+(2 rows)
+
+step s2_fetch: FETCH 2 FROM d;
+id|length
+--+------
+ 3|   100
+ 4|   100
+(2 rows)
+
+step s3_scan: SELECT count(*), sum(h.id), sum(length(h.t)) FROM swp_heap h, swp_lake l WHERE l.id = 1;
+count|       sum|    sum
+-----+----------+-------
+50000|1250025000|5000000
+(1 row)
+
+step s1_commit: COMMIT;
+step s2_rollback: ROLLBACK;
+step s3_free: SELECT swp_pages_free();
+swp_pages_free
+--------------
+t             
+(1 row)
+
+
+starting permutation: s2_begin s2_declare s2_fetch s1_begin s1_declare s1_fetch s3_kill s2_rollback s3_free s3_scan
+step s2_begin: BEGIN;
+step s2_declare: DECLARE d CURSOR FOR SELECT h.id, length(h.t) FROM swp_heap h, swp_lake l WHERE l.id = 1;
+step s2_fetch: FETCH 2 FROM d;
+id|length
+--+------
+ 1|   100
+ 2|   100
+(2 rows)
+
+step s1_begin: BEGIN;
+step s1_declare: DECLARE c CURSOR FOR SELECT h.id, length(h.t) FROM swp_heap h, swp_lake l WHERE l.id = 1;
+step s1_fetch: FETCH 2 FROM c;
+id|length
+--+------
+ 1|   100
+ 2|   100
+(2 rows)
+
+step s3_kill: SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name LIKE '%/s1';
+pg_terminate_backend
+--------------------
+t                   
+(1 row)
+
+step s2_rollback: ROLLBACK;
+step s3_free: SELECT swp_pages_free();
+swp_pages_free
+--------------
+t             
+(1 row)
+
+step s3_scan: SELECT count(*), sum(h.id), sum(length(h.t)) FROM swp_heap h, swp_lake l WHERE l.id = 1;
+count|       sum|    sum
+-----+----------+-------
+50000|1250025000|5000000
+(1 row)
+

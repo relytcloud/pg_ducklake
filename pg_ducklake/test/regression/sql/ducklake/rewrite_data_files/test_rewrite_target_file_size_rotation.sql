@@ -1,8 +1,17 @@
 -- Upstream: test/sql/rewrite_data_files/test_rewrite_target_file_size_rotation.test
+-- Adapted: threads is engine-wide, so it is set for the database and the worker is restarted.
 -- Rewrite rotates an oversized file into target-sized files, preserving row ids.
 CALL ducklake.set_option('data_inlining_row_limit', 0);
 CALL ducklake.set_option('rewrite_delete_threshold', 0);
-SELECT ducklake.raw_query($$ SET threads TO 1 $$);
+CREATE PROCEDURE upstream_rewrite_rotation_restart_worker() LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_terminate_backend(worker_pid) FROM ducklake.worker_stats();
+  WHILE EXISTS (SELECT 1 FROM ducklake.worker_stats() WHERE worker_pid IS NOT NULL) LOOP
+    PERFORM pg_sleep(0.01);
+  END LOOP;
+END $$;
+ALTER DATABASE :"DBNAME" SET ducklake.worker_duckdb_settings = 'threads = 1';
+CALL upstream_rewrite_rotation_restart_worker();
 CREATE TABLE upstream_rewrite_rotation (id bigint, payload text) USING ducklake;
 CALL ducklake.set_option('parquet_compression', 'uncompressed', 'upstream_rewrite_rotation'::regclass);
 CALL ducklake.set_option('target_file_size', '512MB', 'upstream_rewrite_rotation'::regclass);
@@ -39,7 +48,9 @@ JOIN ducklake.ducklake_table t ON t.table_id = df.table_id
 WHERE t.table_name = 'upstream_rewrite_rotation_p' AND df.end_snapshot IS NULL
 GROUP BY pv.partition_value ORDER BY pv.partition_value;
 SELECT sum(id), sum(ducklake.rowid()) FROM upstream_rewrite_rotation_p;
-SELECT ducklake.raw_query($$ RESET threads $$);
+ALTER DATABASE :"DBNAME" RESET ducklake.worker_duckdb_settings;
+CALL upstream_rewrite_rotation_restart_worker();
+DROP PROCEDURE upstream_rewrite_rotation_restart_worker;
 DROP TABLE upstream_rewrite_rotation;
 DROP TABLE upstream_rewrite_rotation_p;
 DELETE FROM ducklake.ducklake_metadata

@@ -4,6 +4,7 @@ namespace pgducklake {
 
 extern char *default_table_path;
 extern char *metadata_schema;
+extern char *allowed_directories;
 extern char *azure_transport_option_type;
 extern double vacuum_delete_threshold;
 extern bool enable_direct_insert;
@@ -30,8 +31,6 @@ extern int native_writer_test_fault;
 
 extern bool enable_metadata_sync;
 
-extern int threads;
-
 extern char *superuser_role;
 extern char *writer_role;
 extern char *reader_role;
@@ -43,5 +42,15 @@ extern bool maintenance_flush_inlined_data;
 extern bool maintenance_flush_volatile_buffer;
 extern bool maintenance_expire_snapshots;
 extern bool maintenance_cleanup_old_files;
+
+extern int max_worker_sessions;
+extern int worker_threads;
+extern int worker_memory_limit;
+extern char *worker_temp_directory;
+extern char *worker_oom_score_adj;
+extern char *worker_duckdb_settings;
+extern int worker_page_size;
+extern int worker_arena_pages;
+extern int worker_reserved_pages;
 
 } // namespace pgducklake

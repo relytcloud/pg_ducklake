@@ -89,7 +89,7 @@ SELECT count(*) FILTER (WHERE f.path ~ '(^|/)year=2020/') AS calendar_dirs,
 FROM ducklake.ducklake_data_file f JOIN ducklake.ducklake_table t USING (table_id)
 WHERE t.table_name = 'upstream_epoch_evo' AND t.end_snapshot IS NULL;
 
--- epoch transform metadata survives a fresh DuckDB instance
+-- epoch transform metadata survives a fresh DuckLake attach
 CREATE TABLE upstream_epoch_reattach (dt date, v integer) USING ducklake;
 CALL ducklake.set_partition('upstream_epoch_reattach'::regclass, 'epoch_month(dt)');
 INSERT INTO upstream_epoch_reattach VALUES (DATE '2024-01-15', 1), (DATE '2024-02-10', 2), (DATE '2024-04-20', 3);

@@ -6,7 +6,7 @@ ALTER TABLE ducklake.ducklake_metadata RENAME COLUMN value TO renamed_value;
 CALL ducklake.recycle_ddb();
 -- neither the current nor the v0.1 layout can be read
 SELECT * FROM upstream_unreadable_metadata;
-ERROR:  Failed to attach DuckLake catalog: IO Error: Failed to load existing DuckLake: SPI execution failed: column "value" does not exist
+ERROR:  (PGDuckDB/CreatePlan) Prepared query returned an error: IO Error: Failed to load existing DuckLake: SPI execution failed: column "value" does not exist
 Followed by: SPI execution failed: column "value" does not exist
 ALTER TABLE ducklake.ducklake_metadata RENAME COLUMN renamed_value TO value;
 CALL ducklake.recycle_ddb();

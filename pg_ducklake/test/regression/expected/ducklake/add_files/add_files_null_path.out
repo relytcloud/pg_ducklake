@@ -16,7 +16,7 @@ ERROR:  Invalid Input Error: File list cannot contain NULL
 \set VERBOSITY sqlstate
 SELECT ducklake.raw_query($$
   CALL ducklake_add_data_files('pgducklake', 'upstream_add_null_path', [NULL], schema => 'public') $$);
-ERROR:  XX000
+ERROR:  22023
 SELECT :'LAST_ERROR_MESSAGE' ~ 'Invalid Input Error: File list (cannot contain NULL|must be a string or a list of strings)'
     AS null_list_rejected;
  null_list_rejected 

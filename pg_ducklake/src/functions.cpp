@@ -13,6 +13,7 @@
  */
 
 #include "pgducklake/constants.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/ducklake_types.hpp"
 #include "pgducklake/functions.hpp"
 #include "pgducklake/time_travel.hpp"
@@ -27,7 +28,9 @@
 #include <duckdb/common/types/interval.hpp>
 #include <duckdb/common/types/timestamp.hpp>
 #include <duckdb/main/database.hpp>
+#include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/logical_operator.hpp>
 
 extern "C" {
@@ -99,33 +102,33 @@ DECLARE_PG_FUNCTION(ducklake_function_mapping) {
 namespace pgducklake {
 
 // Wrapper table macros: system.main.<name>(...) expands to
-// ducklake_<name>(catalog, ...).
+// ducklake_<name>(catalog, ...); pgducklake_catalog() folds to SessionCatalogName.
 // clang-format off
 static const DefaultTableMacro pgducklake_wrapper_macros[] = {
   // catalog-level functions (no table arg)
   {DEFAULT_SCHEMA, "snapshots", {nullptr}, {{nullptr, nullptr}},
-   "FROM ducklake_snapshots('" PGDUCKLAKE_DUCKDB_CATALOG "')"},
+   "FROM ducklake_snapshots(pgducklake_catalog())"},
   {DEFAULT_SCHEMA, "current_snapshot", {nullptr}, {{nullptr, nullptr}},
-   "FROM ducklake_current_snapshot('" PGDUCKLAKE_DUCKDB_CATALOG "')"},
+   "FROM ducklake_current_snapshot(pgducklake_catalog())"},
   {DEFAULT_SCHEMA, "last_committed_snapshot", {nullptr}, {{nullptr, nullptr}},
-   "FROM ducklake_last_committed_snapshot('" PGDUCKLAKE_DUCKDB_CATALOG "')"},
+   "FROM ducklake_last_committed_snapshot(pgducklake_catalog())"},
   {DEFAULT_SCHEMA, "table_info", {nullptr}, {{nullptr, nullptr}},
-   "FROM ducklake_table_info('" PGDUCKLAKE_DUCKDB_CATALOG "')"},
+   "FROM ducklake_table_info(pgducklake_catalog())"},
   {DEFAULT_SCHEMA, "options", {nullptr}, {{nullptr, nullptr}},
-   "FROM ducklake_options('" PGDUCKLAKE_DUCKDB_CATALOG "')"},
+   "FROM ducklake_options(pgducklake_catalog())"},
   // maintenance functions (no args)
   {DEFAULT_SCHEMA, "expire_snapshots", {nullptr}, {{nullptr, nullptr}},
-   "FROM ducklake_expire_snapshots('" PGDUCKLAKE_DUCKDB_CATALOG "')"},
+   "FROM ducklake_expire_snapshots(pgducklake_catalog())"},
   // table-scoped functions
   {DEFAULT_SCHEMA, "ensure_inlined_data_table", {"schema_name", "table_name", nullptr}, {{nullptr, nullptr}},
-   "FROM ducklake_ensure_inlined_table('" PGDUCKLAKE_DUCKDB_CATALOG "', schema_name, table_name)"},
+   "FROM ducklake_ensure_inlined_table(pgducklake_catalog(), schema_name, table_name)"},
   {DEFAULT_SCHEMA, "list_files", {"schema_name", "table_name", nullptr}, {{nullptr, nullptr}},
-   "FROM ducklake_list_files('" PGDUCKLAKE_DUCKDB_CATALOG "', table_name, schema => schema_name)"},
+   "FROM ducklake_list_files(pgducklake_catalog(), table_name, schema => schema_name)"},
   // data change feed function with concrete rowid/snapshot_id output columns
   {DEFAULT_SCHEMA, "table_changes",
    {"schema_name", "table_name", "start_snapshot", "end_snapshot", nullptr},
    {{nullptr, nullptr}},
-   "FROM ducklake_table_changes('" PGDUCKLAKE_DUCKDB_CATALOG "', schema_name, table_name, start_snapshot, end_snapshot)"},
+   "FROM ducklake_table_changes(pgducklake_catalog(), schema_name, table_name, start_snapshot, end_snapshot)"},
 };
 // clang-format on
 
@@ -190,9 +193,9 @@ RegisterTableFunctionSet(DatabaseInstance &db, TableFunctionSet &set) {
 /* Reset bind input to just the catalog constant (the first positional arg of
  * every ducklake_<name>); the caller then adds overload-specific inputs. */
 static void
-ResetToCatalogOnly(TableFunctionBindInput &input) {
+ResetToCatalogOnly(ClientContext &context, TableFunctionBindInput &input) {
 	input.inputs.clear();
-	input.inputs.push_back(duckdb::Value(PGDUCKLAKE_DUCKDB_CATALOG));
+	input.inputs.push_back(duckdb::Value(SessionCatalogName(context)));
 	input.named_parameters.clear();
 }
 
@@ -200,7 +203,7 @@ ResetToCatalogOnly(TableFunctionBindInput &input) {
 static unique_ptr<FunctionData>
 CleanupAllBind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &return_types,
                vector<Identifier> &names, const string &ducklake_name) {
-	ResetToCatalogOnly(input);
+	ResetToCatalogOnly(context, input);
 	input.named_parameters[Identifier("cleanup_all")] = duckdb::Value::BOOLEAN(true);
 
 	auto func = LookupUpstreamFunction(context, ducklake_name);
@@ -221,7 +224,7 @@ CleanupIntervalBind(ClientContext &context, TableFunctionBindInput &input, vecto
 	auto now = duckdb::Timestamp::GetCurrentTimestamp();
 	auto older_than = duckdb::Interval::Add(now, duckdb::Interval::Invert(interval_val));
 
-	ResetToCatalogOnly(input);
+	ResetToCatalogOnly(context, input);
 	input.named_parameters[Identifier("older_than")] = duckdb::Value::TIMESTAMPTZ(timestamp_tz_t(older_than.value));
 
 	auto func = LookupUpstreamFunction(context, "ducklake_cleanup_old_files");
@@ -250,7 +253,7 @@ DataChangeFeedBind(ClientContext &context, TableFunctionBindInput &input, vector
 	auto end_snapshot = input.inputs[3];
 	auto snapshot_type = start_snapshot.type();
 
-	ResetToCatalogOnly(input);
+	ResetToCatalogOnly(context, input);
 	input.inputs.push_back(std::move(schema_name));
 	input.inputs.push_back(std::move(table_name));
 	input.inputs.push_back(std::move(start_snapshot));
@@ -299,7 +302,7 @@ RegisterDataChangeFeedSet(DatabaseInstance &db, const string &name, table_functi
 static unique_ptr<LogicalOperator>
 BindOpNoArgs(ClientContext &context, TableFunctionBindInput &input, TableIndex bind_index,
              vector<Identifier> &return_names, const string &ducklake_name) {
-	ResetToCatalogOnly(input);
+	ResetToCatalogOnly(context, input);
 
 	auto func = LookupUpstreamFunction(context, ducklake_name);
 	input.table_function = BoundTableFunction(func);
@@ -313,7 +316,7 @@ BindOpPositionalTable(ClientContext &context, TableFunctionBindInput &input, Tab
 	auto schema_name = input.inputs[0].GetValue<string>();
 	auto table_name = input.inputs[1].GetValue<string>();
 
-	ResetToCatalogOnly(input);
+	ResetToCatalogOnly(context, input);
 	input.inputs.push_back(duckdb::Value(table_name));
 	input.named_parameters[Identifier("schema")] = duckdb::Value(schema_name);
 
@@ -329,7 +332,7 @@ BindOpNamedTable(ClientContext &context, TableFunctionBindInput &input, TableInd
 	auto schema_name = input.inputs[0].GetValue<string>();
 	auto table_name = input.inputs[1].GetValue<string>();
 
-	ResetToCatalogOnly(input);
+	ResetToCatalogOnly(context, input);
 	input.named_parameters[Identifier("schema_name")] = duckdb::Value(schema_name);
 	input.named_parameters[Identifier("table_name")] = duckdb::Value(table_name);
 
@@ -380,6 +383,14 @@ void
 RegisterDucklakeFunctions(DatabaseInstance &db) {
 	auto &catalog = Catalog::GetSystemCatalog(db);
 	auto transaction = CatalogTransaction::GetSystemTransaction(db);
+
+	ScalarFunction catalog_name("pgducklake_catalog", {}, LogicalType::VARCHAR, nullptr);
+	catalog_name.SetBindExpressionCallback([](FunctionBindExpressionInput &input) -> unique_ptr<Expression> {
+		return make_uniq<BoundConstantExpression>(duckdb::Value(SessionCatalogName(input.context)));
+	});
+	catalog_name.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+	CreateScalarFunctionInfo catalog_name_info(catalog_name);
+	catalog.CreateFunction(transaction, catalog_name_info);
 
 	for (const auto &macro : pgducklake_wrapper_macros) {
 		auto info = DefaultTableFunctionGenerator::CreateTableMacroInfo(macro);

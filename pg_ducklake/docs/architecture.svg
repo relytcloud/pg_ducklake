@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1190 375" width="1190" height="375" font-family="Helvetica, Arial, sans-serif" font-size="15">
+  <title>pg_ducklake architecture</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#1f2328"/>
+    </marker>
+  </defs>
+  <rect width="1190" height="375" fill="#ffffff"/>
+
+  <!-- PostgreSQL server -->
+  <rect x="108" y="14" width="865" height="346" rx="24" fill="none" stroke="#1f6feb" stroke-width="2" stroke-dasharray="3 6"/>
+  <text x="126" y="348" fill="#1f6feb">PostgreSQL server</text>
+
+  <!-- Shared memory -->
+  <rect x="375" y="30" width="274" height="302" rx="14" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="512" y="324" text-anchor="middle" fill="#57606a" font-size="13">shared memory</text>
+  <rect x="395" y="42" width="220" height="28" rx="8" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="505" y="61" text-anchor="middle" font-size="13">worker registry + mailbox</text>
+  <polyline points="235,86 235,56 393,56" fill="none" stroke="#1f2328" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <text x="368" y="49" text-anchor="end" fill="#57606a" font-size="12">find worker, post DSM</text>
+
+  <!-- SQL in -->
+  <text x="22" y="226" fill="#d97706" font-size="22" font-weight="bold">SQL</text>
+  <line x1="20" y1="195" x2="122" y2="195" stroke="#1f2328" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Backends, one per session -->
+  <rect x="139" y="86" width="210" height="195" rx="14" fill="#ffffff" stroke="#1f2328" stroke-width="2"/>
+  <rect x="132" y="93" width="210" height="195" rx="14" fill="#ffffff" stroke="#1f2328" stroke-width="2"/>
+  <rect x="125" y="100" width="210" height="195" rx="14" fill="#ffffff" stroke="#1f2328" stroke-width="2"/>
+  <rect x="140" y="150" width="180" height="46" rx="8" fill="none" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="230" y="178" text-anchor="middle">heap</text>
+  <rect x="140" y="216" width="180" height="46" rx="8" fill="none" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="230" y="244" text-anchor="middle">catalog + inlined tables</text>
+  <text x="140" y="127" fill="#1f6feb" font-size="17">Backends</text>
+
+  <!-- Control plane: a dsm segment with two rings per backend -->
+  <rect x="409" y="86" width="220" height="112" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <rect x="402" y="93" width="220" height="112" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <rect x="395" y="100" width="220" height="112" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="505" y="201" text-anchor="middle" fill="#57606a" font-size="12">dsm segments: control plane</text>
+
+  <!-- Data plane: the page arena -->
+  <rect x="395" y="240" width="220" height="62" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <rect x="407" y="249" width="21" height="18" rx="3" fill="#fff8c5" stroke="#1f2328" stroke-width="1.2"/>
+  <rect x="432" y="249" width="21" height="18" rx="3" fill="#fff8c5" stroke="#1f2328" stroke-width="1.2"/>
+  <rect x="457" y="249" width="21" height="18" rx="3" fill="#ffffff" stroke="#1f2328" stroke-width="1.2"/>
+  <rect x="482" y="249" width="21" height="18" rx="3" fill="#ffffff" stroke="#1f2328" stroke-width="1.2"/>
+  <rect x="507" y="249" width="21" height="18" rx="3" fill="#fff8c5" stroke="#1f2328" stroke-width="1.2"/>
+  <rect x="532" y="249" width="21" height="18" rx="3" fill="#ffffff" stroke="#1f2328" stroke-width="1.2"/>
+  <rect x="557" y="249" width="21" height="18" rx="3" fill="#ffffff" stroke="#1f2328" stroke-width="1.2"/>
+  <rect x="582" y="249" width="21" height="18" rx="3" fill="#ffffff" stroke="#1f2328" stroke-width="1.2"/>
+  <text x="505" y="291" text-anchor="middle" font-size="13">page arena: data plane</text>
+
+  <!-- DuckDB worker, one per database -->
+  <rect x="690" y="70" width="270" height="238" rx="16" fill="#ffffff" stroke="#1f2328" stroke-width="2"/>
+  <rect x="718" y="106" width="110" height="176" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <rect x="713" y="111" width="110" height="176" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <rect x="708" y="116" width="110" height="176" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="763" y="208" text-anchor="middle">connections</text>
+  <text x="763" y="227" text-anchor="middle" fill="#57606a" font-size="12">one per backend</text>
+  <rect x="842" y="106" width="102" height="186" rx="10" fill="#fff8c5" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="893" y="202" text-anchor="middle">DuckLake</text>
+  <text x="893" y="221" text-anchor="middle">extension</text>
+  <text x="708" y="95" fill="#1a7f37" font-size="17">DuckDB</text>
+
+  <!-- Rings and arena connect the backends to the connections -->
+  <rect x="430" y="114" width="150" height="26" rx="13" fill="#ddf4ff" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="505" y="132" text-anchor="middle" font-size="13">request ring</text>
+  <line x1="350" y1="127" x2="428" y2="127" stroke="#1f2328" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="580" y1="127" x2="706" y2="127" stroke="#1f2328" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="430" y="150" width="150" height="26" rx="13" fill="#ddf4ff" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="505" y="168" text-anchor="middle" font-size="13">response ring</text>
+  <line x1="708" y1="163" x2="582" y2="163" stroke="#1f2328" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="430" y1="163" x2="352" y2="163" stroke="#1f2328" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="352" y1="271" x2="393" y2="271" stroke="#1f2328" stroke-width="2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <line x1="617" y1="271" x2="706" y2="271" stroke="#1f2328" stroke-width="2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+
+  <!-- Storage -->
+  <line x1="962" y1="200" x2="1022" y2="200" stroke="#1f2328" stroke-width="2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <ellipse cx="1104" cy="200" rx="80" ry="58" fill="#ffffff" stroke="#0e8a8a" stroke-width="2.5"/>
+  <text x="1104" y="190" text-anchor="middle" fill="#0e8a8a" font-size="17" font-weight="bold">Parquet files</text>
+  <text x="1104" y="212" text-anchor="middle" fill="#0e8a8a" font-size="13">S3, Azure, GCS</text>
+  <text x="1104" y="229" text-anchor="middle" fill="#0e8a8a" font-size="13">or local</text>
+</svg>

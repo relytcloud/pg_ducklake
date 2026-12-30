@@ -9,7 +9,7 @@ setup { INSERT INTO upstream_iso_rnot_t SELECT g FROM generate_series(0, 99) AS 
 setup { INSERT INTO upstream_iso_rnot_t SELECT g FROM generate_series(1000, 1049) AS g; }
 
 session older
-step older_begin { BEGIN; }
+step older_begin { BEGIN ISOLATION LEVEL REPEATABLE READ; }
 step older_pin { SELECT count(*) FROM upstream_iso_rnot_t; }
 step older_count { SELECT count(*) FROM upstream_iso_rnot_t; }
 step older_high { SELECT count(*) FROM upstream_iso_rnot_t WHERE i >= 1000; }

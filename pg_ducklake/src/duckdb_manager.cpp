@@ -1,26 +1,37 @@
 #include "pgducklake/constants.hpp"
+#include "pgducklake/direct_insert/direct_insert.hpp"
 #include "pgducklake/ducklake_secret.hpp"
 #include "pgducklake/duckdb_manager.hpp"
+#include "pgducklake/duckdb_worker.hpp"
+#include "pgducklake/file_access.hpp"
 #include "pgducklake/functions.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/metadata_schema.hpp"
 #include "pgducklake/pgducklake_metadata_manager.hpp"
 
+#include <algorithm>
+#include <climits>
 #include <cstring>
 #include <filesystem>
 
-#include "pgddb/catalog/pgddb_storage.hpp"
+#include "pgddb/pg/error_data.hpp"
 #include "pgddb/pg/transactions.hpp"
-#include "pgddb/scan/postgres_table_reader.hpp"
+#include "pgddb/utility/signal_guard.hpp"
+#include "pgddb/worker/duckdb_worker.hpp"
 
+#include <duckdb/common/local_file_system.hpp>
+#include <duckdb/common/virtual_file_system.hpp>
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/main/config.hpp>
+#include <duckdb/main/attached_database.hpp>
 #include <duckdb/main/database.hpp>
 #include <duckdb/main/database_manager.hpp>
 #include <duckdb/main/extension.hpp>
+#include <duckdb/main/settings.hpp>
+#include <duckdb/parallel/task_scheduler.hpp>
 #include <duckdb/parser/keyword_helper.hpp>
-#include <duckdb/storage/storage_extension.hpp>
-#include <duckdb/transaction/transaction_context.hpp>
 #include <ducklake_extension.hpp>
+#include <storage/ducklake_catalog.hpp>
 
 extern "C" {
 #include "postgres.h"
@@ -28,11 +39,15 @@ extern "C" {
 #include "catalog/namespace.h"
 #include "catalog/pg_type.h"
 #include "commands/extension.h"
+#include "common/file_utils.h"
 #include "fmgr.h"
 #include "miscadmin.h"
 #include "nodes/pg_list.h"
+#include "storage/bufmgr.h"
+#include "storage/fd.h"
 #include "utils/builtins.h"
 #include "utils/elog.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
 
@@ -41,61 +56,33 @@ extern "C" {
 
 #include "pgddb/utility/cpp_wrapper.hpp"
 
-namespace pgducklake {
-bool migrate_catalog_on_attach = false;
-} // namespace pgducklake
-
-void
-ducklake_detach_catalog() {
-	try {
-		pgducklake::DuckDBQueryOrThrow("DETACH DATABASE IF EXISTS " PGDUCKLAKE_DUCKDB_CATALOG);
-	} catch (const std::exception &e) {
-		elog(WARNING, "Failed to detach DuckLake catalog: %s", pgducklake::DuckDBErrorMessage(e).c_str());
-	}
-}
-
 void
 ducklake_attach_catalog(bool migrate) {
-	/* METADATA_CATALOG points the metadata connection's search path at the
-	 * pgducklake catalog itself, since pg_ducklake keeps metadata in PostgreSQL
-	 * rather than a separate DuckDB database, so DuckDB-native queries resolve
-	 * system functions through normal catalog search. */
-	const char *metadata_schema = pgducklake::MetadataSchemaName();
-	pgducklake::PgDuckLakeMetadataManager::SetAttachedSchema(metadata_schema);
-	duckdb::string query =
-	    "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " PGDUCKLAKE_DUCKDB_CATALOG "(METADATA_SCHEMA " +
-	    duckdb::SQLString::ToString(metadata_schema) + ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG;
+	duckdb::string options;
 	if (migrate) {
-		query += ", DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION true";
+		options += ", DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION true";
 	} else if (creating_extension && !pgducklake::PgDuckLakeMetadataManager::IsInitialized()) {
 		/* First-time init: pass DATA_PATH so DuckLake stores it in catalog metadata. */
-		auto data_path = duckdb::StringUtil::Format("%s/pg_ducklake", DataDir);
+		auto data_path = pgducklake::DatabaseDataDirectory();
 		try {
-			std::filesystem::create_directory(data_path);
+			std::filesystem::create_directories(data_path);
 		} catch (const std::filesystem::filesystem_error &e) {
 			ereport(ERROR, (errcode(ERRCODE_IO_ERROR), errmsg("failed to create DuckLake data directory \"%s\": %s",
 			                                                  data_path.c_str(), e.what())));
 		}
-		query += ", DATA_PATH '" + data_path + "'";
+		options += ", DATA_PATH '" + data_path + "'";
 		/* The base install script creates a 1.0-format lake; the 1.1.0 upgrade script migrates it. */
-		query += ", DUCKLAKE_VERSION '1.0'";
+		options += ", DUCKLAKE_VERSION '1.0'";
 	}
-	/* Subsequent ATTACHes omit DATA_PATH so DuckLake reads it from stored
+	/* Other attaches omit DATA_PATH so DuckLake reads it from stored
 	 * metadata, avoiding mismatch if the path was changed (e.g. to an S3 bucket). */
-	query += ")";
-
-	elog(DEBUG1, "Executing query: %s", query.c_str());
-
 	try {
-		pgducklake::DuckDBQueryOrThrow(query);
+		pgducklake::ReattachWorkerCatalog(options);
 	} catch (const std::exception &e) {
-		elog(ERROR, "Failed to attach DuckLake catalog: %s", pgducklake::DuckDBErrorMessage(e).c_str());
+		ereport(ERROR, (pgducklake::DuckDBErrorFields(e),
+		                errmsg("Failed to attach DuckLake catalog: %s", pgducklake::DuckDBErrorMessage(e).c_str())));
 	}
 }
-
-namespace pgducklake {
-void ResetDirectInsertCaches();
-} // namespace pgducklake
 
 class PostgresScannerExtension : public duckdb::Extension {
 public:
@@ -109,55 +96,72 @@ public:
 namespace pgducklake {
 
 void
+DuckDBManager::ConfigureDatabase(duckdb::DBConfig &config) {
+	config.file_system = duckdb::make_uniq<duckdb::VirtualFileSystem>(CreateWorkerFileSystem());
+}
+
+void
 DuckDBManager::OnPostInit(duckdb::ClientContext &context) {
 	// httpfs et al. are not bundled; auto-install+load them on first use so
 	// remote read_csv/read_parquet and s3:// paths work without a manual LOAD.
 	DuckDBQueryOrThrow(context, "SET autoinstall_known_extensions = true");
 	DuckDBQueryOrThrow(context, "SET autoload_known_extensions = true");
 
-	// The "pgduckdb" PostgresStorageExtension is registered + attached by the
-	// kernel's DuckDBManager::Initialize, before this runs.
 	database->LoadStaticExtension<duckdb::DucklakeExtension>();
 	database->LoadStaticExtension<PostgresScannerExtension>();
 	// postgres_scanner's thread-local cache can pin every pooled connection to
-	// DuckDB worker threads, starving later binder work on the backend thread.
+	// DuckDB scheduler threads, starving later binder work on the session threads.
 	DuckDBQueryOrThrow(context, "SET pg_pool_enable_thread_local_cache = false");
-	pgducklake::ResetDirectInsertCaches();
 	pgducklake::RegisterDucklakeFunctions(*context.db);
 
-	// One-shot: an error below must not leave later attaches migrating.
-	bool migrate = migrate_catalog_on_attach;
-	migrate_catalog_on_attach = false;
-	ducklake_attach_catalog(migrate);
-	post_init_done_ = true;
+	// The worker can start before its database has a DuckLake; it attaches once there is one.
+	if (PgDuckLakeMetadataManager::IsInitialized()) {
+		AttachDuckLake();
+	}
+}
+
+/* METADATA_CATALOG points the metadata connection's search path at the
+ * pgducklake catalog itself, since pg_ducklake keeps metadata in PostgreSQL
+ * rather than a separate DuckDB database, so DuckDB-native queries resolve
+ * system functions through normal catalog search. */
+void
+DuckDBManager::AttachDuckLake() {
+	// The attach reads DuckLake metadata over SPI, so no scheduler thread may take its tasks.
+	auto &instance = *database->instance;
+	auto &scheduler = duckdb::TaskScheduler::GetScheduler(instance);
+	auto &config = duckdb::DBConfig::GetConfig(instance);
+	auto external_threads = duckdb::Settings::Get<duckdb::ExternalThreadsSetting>(config);
+	auto set_threads = [&](duckdb::idx_t threads) {
+		// New scheduler threads inherit this thread's signal mask.
+		pgddb::ThreadSignalBlockGuard guard;
+		scheduler.SetThreads(threads, external_threads);
+		scheduler.RelaunchThreads();
+	};
+	set_threads(1);
+	try {
+		duckdb::string metadata_schema = MetadataSchemaName();
+		PgDuckLakeMetadataManager::SetAttachedSchema(metadata_schema);
+		DuckDBQueryOrThrow(*connection->context,
+		                   "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " PGDUCKLAKE_DUCKDB_CATALOG
+		                   " (METADATA_SCHEMA " +
+		                       duckdb::SQLString::ToString(metadata_schema) +
+		                       ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG ")");
+	} catch (...) {
+		set_threads(config.options.maximum_threads);
+		throw;
+	}
+	set_threads(config.options.maximum_threads);
+	RegisterDataPathUser(BaseCatalogDataPath());
+}
+
+std::string
+DuckDBManager::BaseCatalogDataPath() {
+	auto catalog = duckdb::DatabaseManager::Get(*database->instance).GetDatabase(PGDUCKLAKE_DUCKDB_CATALOG);
+	return catalog ? catalog->GetCatalog().Cast<duckdb::DuckLakeCatalog>().DataPath() : "";
 }
 
 void
 DuckDBManager::RefreshConnectionState(duckdb::ClientContext &context) {
-	// Reconcile ducklake_default_table_path on every GetConnection: a per-table
-	// WITH override wins over the ducklake.default_table_path session GUC. Only
-	// issue SET/RESET when the desired value changes, so the common (no path)
-	// case is free and a cleared override self-corrects on the next connection.
-	std::string desired_table_path;
-	if (has_table_path_override_) {
-		desired_table_path = table_path_override_;
-	} else if (default_table_path && default_table_path[0] != '\0') {
-		desired_table_path = default_table_path;
-	}
-	if (desired_table_path != last_pushed_table_path_) {
-		try {
-			if (desired_table_path.empty()) {
-				DuckDBQueryOrThrow(context, "RESET ducklake_default_table_path");
-			} else {
-				DuckDBQueryOrThrow(context, "SET ducklake_default_table_path = " +
-				                                duckdb::KeywordHelper::WriteQuoted(desired_table_path));
-			}
-			last_pushed_table_path_ = desired_table_path;
-		} catch (const std::exception &e) {
-			elog(WARNING, "failed to sync ducklake table path to DuckDB: %s", DuckDBErrorMessage(e).c_str());
-		}
-	}
-
 	if (azure_transport_option_type && azure_transport_option_type[0] != '\0' && database->ExtensionIsLoaded("azure")) {
 		DuckDBQueryOrThrow(context, "SET azure_transport_option_type = " +
 		                                duckdb::KeywordHelper::WriteQuoted(azure_transport_option_type));
@@ -192,22 +196,32 @@ DuckDBManager::DropSecrets(duckdb::ClientContext &context) {
 
 void
 DuckDBManager::InvalidateSecretsIfInitialized() {
-	if (IsInitialized()) {
+	if (instance_ && instance_->database) {
 		instance_->secrets_valid_ = false;
 	}
 }
 
+static bool has_table_path_override = false;
+static std::string table_path_override;
+
 void
 DuckDBManager::SetTablePathOverride(const std::string &path) {
-	// Flag only; RefreshConnectionState applies it on the CREATE's GetConnection.
-	has_table_path_override_ = true;
-	table_path_override_ = path;
+	has_table_path_override = true;
+	table_path_override = path;
 }
 
 void
 DuckDBManager::ClearTablePathOverride() {
-	has_table_path_override_ = false;
-	table_path_override_.clear();
+	has_table_path_override = false;
+	table_path_override.clear();
+}
+
+std::string
+DuckDBManager::DesiredTablePath() {
+	if (has_table_path_override) {
+		return table_path_override;
+	}
+	return default_table_path ? default_table_path : "";
 }
 
 } // namespace pgducklake
@@ -216,65 +230,66 @@ namespace pgducklake {
 
 duckdb::unique_ptr<DuckDBManager> DuckDBManager::instance_;
 
-static bool g_force_single_thread = false;
-
-void
-ForceSingleThreadedDuckDB() {
-	g_force_single_thread = true;
+/* DuckDB hands even a lone task to a scheduler thread, so the priming ATTACH
+ * (whose DuckLake metadata SQL must stay on the worker main thread) runs with
+ * one thread and ducklake.worker_threads is applied afterwards. */
+static void
+SetWorkerThreads(duckdb::ClientContext &context) {
+	// New scheduler threads inherit this thread's signal mask.
+	pgddb::ThreadSignalBlockGuard guard;
+	if (worker_threads > 0) {
+		DuckDBQueryOrThrow(context, "SET threads = " + std::to_string(worker_threads));
+	} else {
+		DuckDBQueryOrThrow(context, "RESET threads");
+	}
 }
 
-bool
-DuckDBManager::IsInitialized() {
-	return instance_ != nullptr && instance_->database != nullptr;
+/* In MiB; 0 if the memory of the system is unknown. Half of what shared_buffers leaves of the memory this
+ * process may use (DuckDB reads cgroup limits), halved again for every other worker of the cluster that runs
+ * when this one starts: the limits of all workers together stay below what shared_buffers leaves. */
+static int
+AutomaticMemoryLimit() {
+	const uint64_t MiB = 1024 * 1024;
+	const uint64_t minimum = 64;
+	duckdb::LocalFileSystem file_system;
+	uint64_t available = duckdb::DBConfig::GetSystemAvailableMemory(file_system);
+	if (available == duckdb::DBConfigOptions().maximum_memory) {
+		return 0;
+	}
+	uint64_t shared_buffers = (uint64_t)NBuffers * BLCKSZ;
+	uint64_t budget = available > shared_buffers ? available - shared_buffers : 0;
+	int workers = std::min(std::max(DuckLakeWorker::Get().WorkerCount(), 1), 32);
+	return (int)std::min<uint64_t>(std::max((budget >> workers) / MiB, minimum), INT_MAX);
+}
+
+/* PostgreSQL removes what is left in it when the server starts, and leaves it out of base backups. */
+static std::string
+DefaultTempDirectory() {
+	return duckdb::StringUtil::Format("%s/base/%s/%s_ducklake.%u", DataDir, PG_TEMP_FILES_DIR, PG_TEMP_FILE_PREFIX,
+	                                  MyDatabaseId);
 }
 
 DuckDBManager &
 DuckDBManager::Get() {
+	Assert(pgddb::InDuckdbWorker());
 	if (!instance_) {
 		instance_ = duckdb::make_uniq<DuckDBManager>();
 	}
 	if (!instance_->database) {
-		instance_->duckdb_threads = g_force_single_thread ? 1 : threads;
+		instance_->duckdb_threads = 1;
+		instance_->duckdb_maximum_memory = worker_memory_limit > 0 ? worker_memory_limit : AutomaticMemoryLimit();
+		instance_->duckdb_temp_directory =
+		    strdup(worker_temp_directory[0] != '\0' ? worker_temp_directory : DefaultTempDirectory().c_str());
 		instance_->Initialize();
+		auto &context = *instance_->connection->context;
+		SetWorkerThreads(context);
+		// The worker is one process, so the limit of a process on temporary files is its limit too.
+		if (temp_file_limit >= 0) {
+			DuckDBQueryOrThrow(
+			    context, duckdb::StringUtil::Format("SET GLOBAL max_temp_directory_size = '%dKiB'", temp_file_limit));
+		}
 	}
 	return *instance_;
-}
-
-void
-DuckDBManager::Reset() {
-	if (!instance_) {
-		return;
-	}
-	instance_->connection = nullptr;
-	delete instance_->database;
-	instance_->database = nullptr;
-	// The fresh instance has none of the state we cached for the old one; force
-	// RefreshConnectionState to re-push secrets and the table path next time.
-	instance_->secrets_valid_ = false;
-	instance_->last_pushed_table_path_.clear();
-	instance_->has_table_path_override_ = false;
-	instance_->table_path_override_.clear();
-	instance_->post_init_done_ = false;
-}
-
-void
-DuckDBManager::ResetIfPostInitFailed() {
-	if (instance_ && instance_->database && !instance_->post_init_done_) {
-		Reset();
-	}
-}
-
-static duckdb::Connection *
-GetConnectionForScan(bool force_transaction) {
-	return DuckDBManager::Get().GetConnection(force_transaction);
-}
-
-void
-InitDuckDBManager() {
-	/* Recursive PostgreSQL scans run on DuckDB task threads. PostgreSQL parallel
-	 * executor cleanup waits on process-owned latches and is not safe there. */
-	::pgddb::duckdb_max_workers_per_postgres_scan = 0;
-	::pgddb::pgddb_get_connection_hook = GetConnectionForScan;
 }
 
 } // namespace pgducklake
@@ -283,14 +298,21 @@ namespace pgducklake {
 
 /*
  * pgddb_db_and_schema_hook impl. Claims only relations on the ducklake table AM,
- * routing them to the DuckLake catalog; returns nullptr otherwise so the kernel
- * falls back to its "pgduckdb" storage catalog for heap/foreign tables and views.
+ * routing them to the DuckLake catalog; returns nullptr otherwise so pgddb
+ * falls back to its "pgduckdb" catalog name for heap/foreign tables and views.
  */
+static const char *deparse_catalog = PGDUCKLAKE_DUCKDB_CATALOG;
+
+void
+SetDeparseCatalog(const char *catalog) {
+	deparse_catalog = catalog ? catalog : PGDUCKLAKE_DUCKDB_CATALOG;
+}
+
 static List *
 DbAndSchemaForDucklake(const char *postgres_schema_name, const char *table_am_name) {
 	if (table_am_name == nullptr || strcmp(PGDUCKLAKE_TABLE_AM, table_am_name) != 0)
 		return nullptr;
-	return list_make2((void *)PGDUCKLAKE_DUCKDB_CATALOG, (void *)postgres_schema_name);
+	return list_make2((void *)deparse_catalog, (void *)postgres_schema_name);
 }
 
 /*
@@ -315,73 +337,15 @@ DucklakeFunctionName(Oid function_oid, bool *use_variadic_p) {
 void
 InitRuleutilsHooks() {
 	Register_pgddb_db_and_schema(DbAndSchemaForDucklake); // object-scoped: ducklake table AM
-	// Heap/view/foreign relations fall back to the kernel's "pgduckdb" storage catalog.
+	// Heap/view/foreign relations fall back to pgddb's "pgduckdb" catalog name.
 	Register_pgddb_function_name(DucklakeFunctionName);
-	// column_type_name (variant -> VARIANT) is registered in ducklake_types.cpp.
-}
-
-/*
- * PG -> DuckDB transaction sync. DuckLake keeps its own DuckLakeTransaction on
- * the pgducklake catalog (snapshot ids, inlined inserts). Without mirroring PG's
- * PRE_COMMIT / ABORT to DuckDB, that transaction stays open after each implicit-
- * autocommit statement, so later statements see a stale view and other backends
- * never observe the writes (metadata Iterators rely on a committed snapshot_id).
- */
-static void
-DuckLakeXactCallback_Cpp(XactEvent event) {
-	if (event == XACT_EVENT_ABORT || event == XACT_EVENT_PARALLEL_ABORT) {
-		// An error escaping between SetAllowSubtransaction(true) and its normal
-		// reset would leave the gate open and silently disable the SAVEPOINT
-		// guard; every such escape ends in an abort, so close it here.
-		SetAllowSubtransaction(false);
-	}
-	if (event == XACT_EVENT_ABORT || event == XACT_EVENT_COMMIT) {
-		// Discard an instance whose initialization failed in this transaction,
-		// so the next statement creates a fresh one and attaches the catalog.
-		// COMMIT covers a failure caught by a plpgsql EXCEPTION block. Never on
-		// subtransaction abort: DuckLake runs internal subtransactions during
-		// the attach itself, and resetting there destroys the instance under it.
-		pgducklake::DuckDBManager::ResetIfPostInitFailed();
-	}
-	if (!pgducklake::DuckDBManager::IsInitialized()) {
-		return;
-	}
-	auto *connection = pgducklake::DuckDBManager::Get().GetConnectionUnsafe();
-	if (!connection) {
-		return;
-	}
-	auto &context = *connection->context;
-	bool aborted = event == XACT_EVENT_ABORT || event == XACT_EVENT_PARALLEL_ABORT;
-	if (context.transaction.HasActiveTransaction()) {
-		if (event == XACT_EVENT_PRE_COMMIT || event == XACT_EVENT_PARALLEL_PRE_COMMIT) {
-			context.transaction.Commit();
-			ResetDirectInsertCaches();
-		} else if (aborted) {
-			context.transaction.Rollback(nullptr);
-			ResetDirectInsertCaches();
-		}
-	}
-	// A rolled-back or failed DuckDB transaction also undoes an ATTACH it ran,
-	// e.g. for the session's first DuckDB use; rebuild the instance on next use.
-	if (aborted && !duckdb::DatabaseManager::Get(*context.db).GetDatabase(PGDUCKLAKE_DUCKDB_CATALOG)) {
-		pgducklake::DuckDBManager::Reset();
-	}
-}
-
-/*
- * C boundary: a DuckLake commit failure throws C++ through CallXactCallbacks (a
- * plain C frame), which would call std::terminate and SIGABRT the backend.
- * InvokeCPPFunc converts it into a regular PG ERROR so the transaction aborts.
- */
-static void
-DuckLakeXactCallback(XactEvent event, void * /*arg*/) {
-	InvokeCPPFunc(DuckLakeXactCallback_Cpp, event);
+	// column_type_name (variant -> VARIANT) is a Ruleutils override in ducklake_types.cpp.
 }
 
 /*
  * Gate flipped on only around DuckLake's metadata-commit
  * BeginInternalSubTransaction (its retry loop catches unique-violations); any
- * other SAVEPOINT during an active DuckDB transaction is rejected below.
+ * other SAVEPOINT while the worker holds this transaction's writes is rejected below.
  */
 bool allow_subtransaction = false;
 
@@ -390,44 +354,25 @@ SetAllowSubtransaction(bool allow) {
 	allow_subtransaction = allow;
 }
 
-static bool force_scan_transaction = false;
-
-void
-SetForceScanTransaction(bool force) {
-	force_scan_transaction = force;
+static void
+DuckLakeXactCallback(XactEvent event, void * /*arg*/) {
+	// An error escaping between SetAllowSubtransaction(true) and its normal
+	// reset ends in an abort, so close the gate here.
+	if (event == XACT_EVENT_ABORT || event == XACT_EVENT_PARALLEL_ABORT) {
+		allow_subtransaction = false;
+	}
 }
 
-bool
-DuckDBManager::ShouldBeginTransaction() {
-	return ::pgddb::DuckDBManager::ShouldBeginTransaction() || force_scan_transaction;
-}
-
-/*
- * SAVEPOINT guard: while DuckDB holds an active transaction, a SAVEPOINT (or
- * BeginInternalSubTransaction without the allow_subtransaction gate) throws so
- * the inconsistency surfaces now instead of corrupting PG's snapshot bookkeeping
- * at parent commit time.
- */
+/* The worker's DuckDB transaction cannot roll back to a savepoint. */
 static void
 DuckLakeSubXactCallback_Cpp(SubXactEvent event) {
-	if (!pgducklake::DuckDBManager::IsInitialized()) {
-		return;
-	}
-	auto *connection = pgducklake::DuckDBManager::Get().GetConnectionUnsafe();
-	if (!connection) {
-		return;
-	}
-	auto &context = *connection->context;
-	if (!context.transaction.HasActiveTransaction()) {
-		return;
-	}
-	if (event == SUBXACT_EVENT_START_SUB && !allow_subtransaction) {
+	if (event == SUBXACT_EVENT_START_SUB && !allow_subtransaction && WorkerTransactionOpen()) {
 		throw duckdb::NotImplementedException("SAVEPOINT is not supported in DuckDB");
 	}
 }
 
-/* Same C boundary as DuckLakeXactCallback: the throw above must become a PG
- * ERROR, not an uncaught C++ exception in a C frame. */
+/* C boundary: the throw above must become a PG ERROR, not an uncaught C++
+ * exception in a C frame. */
 static void
 DuckLakeSubXactCallback(SubXactEvent event, SubTransactionId /*my_subid*/, SubTransactionId /*parent_subid*/,
                         void * /*arg*/) {
@@ -449,17 +394,6 @@ DuckDBQueryOrThrow(duckdb::ClientContext &context, const std::string &query) {
 	return res;
 }
 
-duckdb::unique_ptr<duckdb::QueryResult>
-DuckDBQueryOrThrow(duckdb::Connection &connection, const std::string &query) {
-	return DuckDBQueryOrThrow(*connection.context, query);
-}
-
-duckdb::unique_ptr<duckdb::QueryResult>
-DuckDBQueryOrThrow(const std::string &query) {
-	auto *connection = DuckDBManager::Get().GetConnection();
-	return DuckDBQueryOrThrow(*connection, query);
-}
-
 std::string
 DuckDBErrorMessage(const std::exception &e) {
 	const char *what = e.what();
@@ -471,10 +405,15 @@ DuckDBErrorMessage(const std::exception &e) {
 	return what ? what : "unknown error";
 }
 
+int
+DuckDBErrorFields(const std::exception &e) {
+	return pgddb::pg::AddErrorFields(pgddb::pg::GetErrorFields(e));
+}
+
 } // namespace pgducklake
 
 /*
- * DuckDB admin UDFs in the ducklake schema. ducklake.duckdb_query(text) has no C
+ * DuckDB admin UDFs in the ducklake schema. ducklake.query(text) has no C
  * entry point here: it is a ducklake_only_function SQL stub the planner rewrites
  * (DucklakeFunctionName) to DuckDB's query() table function.
  */
@@ -483,10 +422,10 @@ extern "C" {
 PG_FUNCTION_INFO_V1(ducklake_recycle_ddb);
 Datum
 ducklake_recycle_ddb(PG_FUNCTION_ARGS) {
-	// Recycling tears down a DuckDB instance that may hold a transaction tied
-	// to the current PG transaction.
+	// The worker connection may hold a DuckDB transaction tied to the current PG transaction.
 	::pgddb::pg::PreventInTransactionBlock(true, "ducklake.recycle_ddb()");
-	pgducklake::DuckDBManager::Reset();
+	pgducklake::ResetWorkerSession();
+	pgducklake::ResetDirectInsertCaches();
 	PG_RETURN_VOID();
 }
 
@@ -497,9 +436,9 @@ ducklake_duckdb_raw_query(PG_FUNCTION_ARGS) {
 		ereport(ERROR, (errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED), errmsg("query must not be NULL")));
 	const char *query = text_to_cstring(PG_GETARG_TEXT_PP(0));
 	try {
-		pgducklake::DuckDBQueryOrThrow(query);
+		pgducklake::QueryInWorker(query, true);
 	} catch (const std::exception &e) {
-		ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR), errmsg("%s", pgducklake::DuckDBErrorMessage(e).c_str())));
+		ereport(ERROR, (pgducklake::DuckDBErrorFields(e), errmsg("%s", pgducklake::DuckDBErrorMessage(e).c_str())));
 	}
 	PG_RETURN_VOID();
 }

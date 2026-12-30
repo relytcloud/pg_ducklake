@@ -11,7 +11,7 @@ SELECT ducklake.raw_query($$ ALTER TABLE pgducklake.public.upstream_sort_subq_w 
 
 \set VERBOSITY sqlstate
 INSERT INTO upstream_sort_subq_w SELECT 1;
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%window functions are not allowed in ORDER_BY%' AS window_rejected;
  window_rejected 
@@ -28,7 +28,7 @@ SELECT ducklake.raw_query($$ ALTER TABLE pgducklake.public.upstream_sort_subq_s 
 
 \set VERBOSITY sqlstate
 INSERT INTO upstream_sort_subq_s SELECT 1;
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Binder Error%' AS subquery_rejected;
  subquery_rejected 

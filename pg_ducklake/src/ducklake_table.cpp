@@ -7,7 +7,9 @@
 #include "pgducklake/constants.hpp"
 #include "pgducklake/create_options.hpp"
 #include "pgducklake/duckdb_manager.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/ducklake_table.hpp"
+#include "pgducklake/file_access.hpp"
 #include "pgducklake/volatile_buffer.hpp"
 #include "pgducklake/ducklake_types.hpp"
 #include "pgducklake/guc.hpp"
@@ -170,7 +172,7 @@ duckdb_tuple_insert(Relation /*relation*/, TupleTableSlot * /*slot*/, CommandId 
 duckdb_tuple_insert(Relation /*relation*/, TupleTableSlot * /*slot*/, CommandId /*cid*/, int /*options*/,
                     BulkInsertState /*bistate*/) {
 #endif
-	/* No-op: CTAS data goes through the DDL trigger, INSERTs through pg_duckdb's path. */
+	/* No-op: CTAS data goes through the DDL trigger, INSERTs through the DuckDB planner path. */
 }
 
 static void
@@ -269,7 +271,7 @@ static void
 TruncateDuckLakeTable_Cpp(Oid relid) {
 	std::string truncate_ddl = std::string("TRUNCATE ") + pgddb_relation_name(relid);
 	elog(DEBUG1, "Truncating DuckLake table: %s", truncate_ddl.c_str());
-	pgducklake::DuckDBQueryOrThrow(truncate_ddl);
+	pgducklake::QueryInWorker(truncate_ddl);
 	pgducklake::TruncateVolatileBuffer(relid);
 }
 
@@ -622,11 +624,12 @@ DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
 		// The WITH (ducklake.table_path) override wins for this CREATE; the guard
 		// clears it (on success or error) before the CTAS INSERT runs below.
 		pgducklake::TablePathOverrideGuard table_path_guard(pending);
+		pgducklake::PermittedTablePath(true);
 
 		std::string create_table_ddl(pgducklake::Ruleutils().get_tabledef(relid));
 		elog(DEBUG1, "Creating DuckLake table: %s", create_table_ddl.c_str());
 
-		pgducklake::DuckDBQueryOrThrow(create_table_ddl);
+		pgducklake::QueryInWorker(create_table_ddl);
 	}
 
 	if (IsA(parsetree, CreateTableAsStmt) && !pgducklake::ctas_skip_data) {
@@ -641,7 +644,7 @@ DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
 
 		elog(DEBUG1, "CTAS data population: %s", insert_string.c_str());
 
-		pgducklake::DuckDBQueryOrThrow(insert_string);
+		pgducklake::QueryInWorker(insert_string);
 	}
 
 	if (pending.volatile_buffer)
@@ -652,34 +655,23 @@ DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
 
 /*
  * ducklake_table rows are only written at PRE_COMMIT, so a table created
- * earlier in this transaction is invisible to the metadata lookup. DuckDB's
- * catalog does see it, but throws rather than returning null unless a DuckDB
- * transaction is open.
+ * earlier in this transaction is invisible to the metadata lookup. The
+ * DuckLake catalog of the worker transaction does see it.
  */
 static bool
 DropTargetLivesInDuckDBCatalog(const char *schema_name, const char *table_name) {
-	if (!pgducklake::DuckDBManager::IsInitialized())
+	// DuckLake's own metadata tables, dropped on the worker's request, are never in its catalog.
+	if (pgducklake::ServingWorkerRequest())
 		return false;
 
-	auto *connection = pgducklake::DuckDBManager::Get().GetConnectionUnsafe();
-	if (!connection || !connection->context->transaction.HasActiveTransaction())
-		return false;
-
-	auto &context = *connection->context;
-	std::string schema_str(schema_name);
-	std::string table_str(table_name);
-
-	duckdb::EntryLookupInfo lookup(duckdb::CatalogType::TABLE_ENTRY,
-	                               duckdb::QualifiedName(duckdb::Identifier(PGDUCKLAKE_DUCKDB_CATALOG),
-	                                                     duckdb::Identifier(schema_str),
-	                                                     duckdb::Identifier(table_str)));
-	auto entry = duckdb::Catalog::GetEntry(context, lookup, duckdb::OnEntryNotFound::RETURN_NULL);
-
-	/* DuckDB matches names case-insensitively, the metadata lookup does not --
-	 * without this, dropping heap table "FOO" or "PUBLIC".foo destroys DuckLake
-	 * table public.foo. */
-	return entry && entry->name.GetIdentifierName() == table_str &&
-	       entry->ParentSchema().name.GetIdentifierName() == schema_str;
+	if (pgducklake::WorkerTransactionOpen()) {
+		auto result = pgducklake::QueryInWorker(duckdb::StringUtil::Format(
+		    R"(SELECT 1 FROM duckdb_tables()
+		       WHERE database_name = 'pgducklake' AND schema_name = %s AND table_name = %s)",
+		    duckdb::SQLString(schema_name), duckdb::SQLString(table_name)));
+		return result->Fetch() != nullptr;
+	}
+	return false;
 }
 
 DECLARE_PG_FUNCTION(ducklake_drop_table_trigger) {
@@ -736,7 +728,7 @@ DECLARE_PG_FUNCTION(ducklake_drop_table_trigger) {
 
 		elog(DEBUG1, "Dropping DuckLake table: %s", drop_ddl.c_str());
 
-		pgducklake::DuckDBQueryOrThrow(drop_ddl);
+		pgducklake::QueryInWorker(drop_ddl);
 	}
 
 	PG_RETURN_NULL();
@@ -880,7 +872,7 @@ DECLARE_PG_FUNCTION(ducklake_alter_table_trigger) {
 	bool alters_columns = !IsA(parsetree, RenameStmt) || ((RenameStmt *)parsetree)->renameType == OBJECT_COLUMN;
 	if (alters_columns)
 		pgducklake::FlushVolatileBufferLocked(relid);
-	pgducklake::DuckDBQueryOrThrow(ddl_str);
+	pgducklake::QueryInWorker(ddl_str);
 	if (alters_columns)
 		pgducklake::RebuildVolatileBuffer(relid);
 
@@ -958,7 +950,7 @@ DECLARE_PG_FUNCTION(ducklake_comment_trigger) {
 
 	elog(DEBUG1, "COMMENT DDL for DuckLake: %s", comment_ddl.c_str());
 
-	pgducklake::DuckDBQueryOrThrow(comment_ddl);
+	pgducklake::QueryInWorker(comment_ddl);
 
 	PG_RETURN_NULL();
 }

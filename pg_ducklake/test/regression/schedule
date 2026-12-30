@@ -63,9 +63,9 @@ test: connection_string
 test: import_foreign_schema
 test: secrets
 test: access_control
+test: file_access
 test: quoted_names
 test: create_view_shapes
-test: parallel_mode_metadata
 test: scan_error_unwind
 test: same_txn_create_drop
 test: volatile_buffer
@@ -621,3 +621,12 @@ test: ducklake/update/update_rows_inserted_in_transaction
 test: ducklake/update/update_same_transaction
 test: ducklake/virtualcolumns/ducklake_snapshot_id
 test: ducklake/virtualcolumns/ducklake_virtual_columns
+test: shared_worker
+test: shared_worker_session
+test: shared_worker_settings
+test: shared_worker_postgres_tables
+test: shared_worker_postgres_stream
+test: shared_worker_pages
+test: shared_worker_lending
+test: shared_worker_rings
+test: error_codes

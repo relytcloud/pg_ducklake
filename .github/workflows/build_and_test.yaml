@@ -26,64 +26,34 @@ jobs:
         uses: actions/checkout@v4
       - name: Install uv
         uses: astral-sh/setup-uv@v5
-      - name: Check formatting (kernel + pg_ducklake, excludes vendor/)
+      - name: Check formatting (excludes vendor/)
         run: |
-          find libpgduckdb pg_ducklake/src pg_ducklake/include \
-            examples/pg_vortex/src examples/pg_vortex/include \
+          find pg_ducklake/src pg_ducklake/include \
             \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -not -path '*/vendor/*' -print0 \
             | xargs -0 uvx clang-format@22.1.5 --dry-run -Werror
 
-  # pg_vortex/pg_duckdb only run when their own or shared sources change.
-  changes:
+  pg_ducklake:
+    name: "pg_ducklake (PG ${{ matrix.version }})"
     runs-on: ubuntu-24.04
-    outputs:
-      pg_vortex: ${{ steps.filter.outputs.pg_vortex }}
-      pg_duckdb: ${{ steps.filter.outputs.pg_duckdb }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
-        id: filter
-        with:
-          filters: |
-            shared: &shared
-              - 'libpgduckdb/**'
-              - 'duckdb'
-              - 'Makefile'
-              - 'Makefile.pgxs'
-              - '.github/workflows/build_and_test.yaml'
-            pg_vortex:
-              - *shared
-              - 'examples/pg_vortex/**'
-            pg_duckdb:
-              - *shared
-              - 'pg_duckdb/**'
-
-  # One parallel job per extension. Shared setup is defined as YAML anchors on
-  # pg_vortex and aliased by the others.
-  pg_vortex:
-    name: "pg_vortex (PG ${{ matrix.version }})"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    needs: changes
-    if: ${{ needs.changes.outputs.pg_vortex == 'true' }}
-    strategy: &ext-matrix
+    timeout-minutes: 90
+    env:
+      VCPKG_TOOLCHAIN_PATH: ${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake
+      VCPKG_TARGET_TRIPLET: x64-linux
+    strategy:
       fail-fast: false
       matrix:
         version: [REL_17_STABLE, REL_18_STABLE, REL_19_STABLE]
 
     steps:
-      - &checkout
-        name: Checkout repo
+      - name: Checkout repo
         uses: actions/checkout@v4
         with:
           submodules: "recursive"
 
-      - &sccache
-        name: Set up sccache
+      - name: Set up sccache
         uses: mozilla-actions/sccache-action@v0.0.10
 
-      - &install_deps
-        name: Install build deps
+      - name: Install build deps
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y \
@@ -91,29 +61,25 @@ jobs:
             libssl-dev libxml2-utils xsltproc pkg-config libc++-dev libc++abi-dev libglib2.0-dev \
             libtinfo6 cmake libstdc++-12-dev ninja-build libcurl4-openssl-dev liblz4-dev
 
-      - &clone_pg
-        name: Checkout PostgreSQL ${{ matrix.version }}
+      - name: Checkout PostgreSQL ${{ matrix.version }}
         run: |
           git clone --branch ${{ matrix.version }} --single-branch --depth 1 \
             https://github.com/postgres/postgres.git postgres
 
-      - &versions
-        name: Compute version SHAs
+      - name: Compute version SHAs
         id: versions
         run: |
           echo "duckdb_sha=$(git -C duckdb rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "postgres_sha=$(git -C postgres rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - &cache_pg
-        name: Cache PostgreSQL build
+      - name: Cache PostgreSQL build
         id: cache-pg
         uses: actions/cache@v4
         with:
           path: postgres/inst
           key: pg-build-ubuntu-24.04-${{ matrix.version }}-${{ steps.versions.outputs.postgres_sha }}-auto_explain
 
-      - &build_pg
-        name: Build PostgreSQL
+      - name: Build PostgreSQL
         working-directory: postgres
         run: |
           if [ "${{ steps.cache-pg.outputs.cache-hit }}" != 'true' ]; then
@@ -123,102 +89,6 @@ jobs:
             make -C contrib/auto_explain install
           fi
           echo "$PWD/inst/bin" >> "$GITHUB_PATH"
-
-      - name: Cache DuckDB build
-        uses: actions/cache@v4
-        with:
-          path: duckdb/build/
-          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('Makefile', 'examples/pg_vortex/pg_vortex_extensions.cmake') }}
-
-      - name: Build pg_vortex
-        run: ERROR_ON_WARNING=1 make examples/pg_vortex/all -j$(nproc)
-      - name: Install pg_vortex
-        run: make examples/pg_vortex/install
-
-      - name: pg_vortex installcheck
-        id: pgvortex_installcheck
-        run: make examples/pg_vortex/installcheck
-      - name: Print pg_vortex regression.diffs on failure
-        if: failure() && steps.pgvortex_installcheck.outcome == 'failure'
-        run: cat examples/pg_vortex/regression.diffs || true
-      - name: Print pg_vortex postmaster.log on failure
-        if: failure() && steps.pgvortex_installcheck.outcome == 'failure'
-        run: cat examples/pg_vortex/log/postmaster.log || true
-
-  pg_duckdb:
-    name: "pg_duckdb (PG ${{ matrix.version }})"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    needs: changes
-    if: ${{ needs.changes.outputs.pg_duckdb == 'true' }}
-    strategy: *ext-matrix
-
-    steps:
-      - *checkout
-      - *sccache
-      - *install_deps
-      - *clone_pg
-      - *versions
-      - *cache_pg
-      - *build_pg
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v5
-      - name: Install pg_duckdb test deps
-        run: uv pip install --system -r pg_duckdb/requirements.txt
-
-      - name: Cache DuckDB build
-        uses: actions/cache@v4
-        with:
-          path: duckdb/build/
-          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('Makefile', 'pg_duckdb/third_party/pg_duckdb_extensions.cmake') }}
-
-      - name: Build pg_duckdb
-        run: ERROR_ON_WARNING=1 make pg_duckdb/all -j$(nproc)
-      - name: Install pg_duckdb
-        run: make pg_duckdb/install
-
-      - name: pg_duckdb installcheck
-        id: pgduckdb_installcheck
-        timeout-minutes: 30
-        run: make pg_duckdb/installcheck
-      - name: Print regression.diffs on failure
-        if: failure() && steps.pgduckdb_installcheck.outcome == 'failure'
-        run: cat pg_duckdb/test/regression/regression.diffs || true
-      - name: Print postmaster.log on failure
-        if: failure() && steps.pgduckdb_installcheck.outcome == 'failure'
-        run: cat pg_duckdb/test/regression/log/postmaster.log || true
-      - name: Upload pg_duckdb regression artifacts on failure
-        if: failure() && steps.pgduckdb_installcheck.outcome == 'failure'
-        uses: actions/upload-artifact@v4
-        with:
-          name: pg_duckdb-regression-${{ matrix.version }}
-          path: |
-            pg_duckdb/test/regression/regression.diffs
-            pg_duckdb/test/regression/regression.out
-            pg_duckdb/test/regression/results/
-            pg_duckdb/test/regression/log/
-
-  pg_ducklake:
-    name: "pg_ducklake (PG ${{ matrix.version }})"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      VCPKG_TOOLCHAIN_PATH: ${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake
-      VCPKG_TARGET_TRIPLET: x64-linux
-    strategy: *ext-matrix
-
-    steps:
-      - *checkout
-      - *sccache
-      - *install_deps
-      - *clone_pg
-      - *versions
-      - *cache_pg
-      - *build_pg
 
       # CRoaring (DuckLake deletion vectors) and libpq (postgres_scanner) are built via vcpkg manifest mode.
       - name: Setup vcpkg
@@ -237,9 +107,9 @@ jobs:
         run: make pg_ducklake/all -j$(nproc)
       - name: Install pg_ducklake
         run: make pg_ducklake/install
-      # Kernel calls must not resolve through the PLT, where a kernel copy in
-      # another loaded extension could interpose.
-      - name: Check kernel symbols bind locally
+      # pgddb calls must not resolve through the PLT, where another loaded
+      # extension bundling the same code (e.g. pg_duckdb) could interpose.
+      - name: Check pgddb symbols bind locally
         run: "! readelf -rW pg_ducklake/pg_ducklake.so | grep -E 'JUMP_SLOT.*Register_'"
 
       - name: pg_ducklake installcheck
@@ -347,7 +217,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: postgres/inst
-          # Same key as build-and-test so the PG build is shared.
+          # Same key as the pg_ducklake job so the PG build is shared.
           key: pg-build-ubuntu-24.04-${{ env.PG_VERSION }}-${{ steps.versions.outputs.postgres_sha }}-auto_explain
 
       - name: Build PostgreSQL

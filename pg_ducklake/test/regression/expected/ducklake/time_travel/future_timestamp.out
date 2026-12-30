@@ -19,7 +19,7 @@ SELECT r['i']::integer AS i FROM ducklake.time_travel('upstream_future_timestamp
 
 \set VERBOSITY sqlstate
 SELECT count(*) FROM ducklake.time_travel('upstream_future_timestamp'::regclass, now() + interval '1 day');
-ERROR:  XX000
+ERROR:  22023
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Cannot time travel to a future timestamp%' AS tomorrow_rejected;
  tomorrow_rejected 
 -------------------
@@ -27,7 +27,7 @@ SELECT :'LAST_ERROR_MESSAGE' LIKE '%Cannot time travel to a future timestamp%' A
 (1 row)
 
 SELECT count(*) FROM ducklake.time_travel('upstream_future_timestamp'::regclass, '9999-01-01 00:00:00+02'::timestamptz);
-ERROR:  XX000
+ERROR:  22023
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Cannot time travel to a future timestamp%' AS far_future_rejected;
  far_future_rejected 
 ---------------------
@@ -35,7 +35,7 @@ SELECT :'LAST_ERROR_MESSAGE' LIKE '%Cannot time travel to a future timestamp%' A
 (1 row)
 
 SELECT count(*) FROM ducklake.time_travel('upstream_future_timestamp'::regclass, timestamptz 'infinity');
-ERROR:  XX000
+ERROR:  22023
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Cannot time travel to a future timestamp%' AS infinity_rejected;
  infinity_rejected 
 -------------------
@@ -45,7 +45,7 @@ SELECT :'LAST_ERROR_MESSAGE' LIKE '%Cannot time travel to a future timestamp%' A
 -- Change-feed bounds use the same timestamp validation.
 SELECT count(*) FROM ducklake.table_changes('upstream_future_timestamp'::regclass,
     :'snapshot_time'::timestamptz, now() + interval '1 day');
-ERROR:  XX000
+ERROR:  22023
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Cannot time travel to a future timestamp%' AS change_feed_bound_rejected;
  change_feed_bound_rejected 
 ----------------------------

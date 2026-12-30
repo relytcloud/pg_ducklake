@@ -12,7 +12,7 @@ SELECT ducklake.raw_query($$ SET GLOBAL errors_as_json = true $$);
 
 \set VERBOSITY sqlstate
 SELECT ducklake.raw_query($$ CHECKPOINT pgducklake $$);
-ERROR:  XX000
+ERROR:  22023
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%"exception_message":"Failed to perform CHECKPOINT; in DuckLake:  The expire_older_than option ''3000 years'' reaches back before the year 1"%' AS json_error;
  json_error 
@@ -28,7 +28,7 @@ SELECT ducklake.raw_query($$ SET errors_as_json = false $$);
 
 \set VERBOSITY sqlstate
 SELECT ducklake.raw_query($$ CHECKPOINT pgducklake $$);
-ERROR:  XX000
+ERROR:  22023
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' ~ 'Invalid Input Error: Failed to perform CHECKPOINT; in DuckLake:  The expire_older_than option ''3000 years'' reaches back before the year 1[^{]*$' AS text_error;
  text_error 

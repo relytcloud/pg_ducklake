@@ -3,7 +3,7 @@
 # governed by data_inlining_row_limit. The four insert x delete combinations --
 # including the cross cases (file rows removed by an inline delete, inline rows
 # removed by a file delete) -- must all read back correctly and survive a fresh
-# DuckDB instance (data lives in the PG catalog + storage, not in the instance).
+# DuckLake attach (data lives in the PG catalog + storage, not in the attach).
 
 import pytest
 
@@ -46,12 +46,12 @@ async def test_insert_delete_inline_file_matrix(inlining_lake, insert_mode, dele
         assert data_files == (1 if insert_mode == "file" else 0)
         assert delete_files == (1 if insert_mode == "file" and delete_mode == "file" else 0)
 
-        # Durability: a brand-new DuckDB instance must reconstruct the same view
+        # Durability: a fresh DuckLake attach must reconstruct the same view
         # from the catalog + storage (inline rows, parquet, and any delete file).
         await set_inlining(conn, INLINE_LIMIT)
         await conn.execute("CALL ducklake.recycle_ddb()")
         if inlining_lake.s3:
-            await inlining_lake.configure_s3(conn)  # recycle dropped the secret
+            await inlining_lake.configure_s3(conn)
         rows2 = await conn.fetch("SELECT id, v FROM t ORDER BY id")
         assert [tuple(r) for r in rows2] == expected
     finally:
