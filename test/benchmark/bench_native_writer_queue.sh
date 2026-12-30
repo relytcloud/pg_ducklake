@@ -2,7 +2,7 @@
 # Compare bounded native-writer reservation queue behavior under contention.
 #
 # Reproducible bounded default:
-#   PG_CONFIG=$PWD/pg-18/bin/pg_config ./pg_ducklake/test/benchmark/bench_native_writer_queue.sh
+#   PG_CONFIG=$PWD/pg-18/bin/pg_config ./test/benchmark/bench_native_writer_queue.sh
 #
 # Environment: CLIENTS=8 DURATION=10 WARMUP_DURATION=2 REPETITIONS=3,
 # BATCH_SIZE=20 HOL_DELAY_MS=500 QUEUE_CAPACITY=256 QUEUE_WAIT_MS=10,

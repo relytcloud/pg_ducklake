@@ -20,7 +20,7 @@ commit conflict of the write tier itself.
 
 Every run gets a fresh PostgreSQL instance under --workdir.
 
-  ./ingestion.py --pg-config ../../pg-18/bin/pg_config --duration 20 --clients 4
+  ./ingestion.py --pg-config ../pg-18/bin/pg_config --duration 20 --clients 4
 """
 
 import argparse

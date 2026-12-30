@@ -17,8 +17,8 @@ Run through the e2e environment after installing the extension:
 
   PG_CONFIG=$PWD/pg-18/bin/pg_config make install
   PG_CONFIG=$PWD/pg-18/bin/pg_config \
-    uv run --project pg_ducklake/test/e2e -- \
-    python pg_ducklake/test/benchmark/native_writer_performance.py --profile quick
+    uv run --project test/e2e -- \
+    python test/benchmark/native_writer_performance.py --profile quick
 
 An existing server can be used with --external-dsn. It must have pg_ducklake
 installed and preloaded, expose loaded-module provenance, accept a superuser
@@ -1731,7 +1731,7 @@ def machine_name():
 
 
 def repository_root():
-    return Path(__file__).resolve().parents[3]
+    return Path(__file__).resolve().parents[2]
 
 
 def git_value(*args):
@@ -1752,11 +1752,21 @@ def source_manifest_hash():
             "-z",
             "--",
             "Makefile",
-            "pg_ducklake",
+            "pg_ducklake.control",
+            "pg_ducklake_extensions.cmake",
+            "vcpkg.json",
+            "benchmark",
+            "docker",
+            "docs",
+            "include",
+            "sql",
+            "src",
+            "test",
+            "third_party",
         ]
     ).split("\0")
     paths = set()
-    generated_results = "pg_ducklake/test/benchmark/results/"
+    generated_results = "test/benchmark/results/"
     for relative in tracked:
         if not relative or relative.startswith(generated_results):
             continue
@@ -1770,12 +1780,12 @@ def source_manifest_hash():
     for relative in sorted(paths):
         digest = sha256_file(root / relative)
         manifest += f"{digest}  {relative}\n".encode("ascii")
-        if relative.startswith("pg_ducklake/third_party/ducklake-") and relative.endswith(".patch"):
+        if relative.startswith("third_party/ducklake-") and relative.endswith(".patch"):
             patch_hashes[relative] = digest
     tracked_patches = {
         relative
         for relative in tracked
-        if relative.startswith("pg_ducklake/third_party/ducklake-")
+        if relative.startswith("third_party/ducklake-")
         and relative.endswith(".patch")
     }
     if set(patch_hashes) != tracked_patches:
@@ -2052,7 +2062,7 @@ def self_test():
                 "-C",
                 repository_root(),
                 "ls-files",
-                "pg_ducklake/third_party/ducklake-*.patch",
+                "third_party/ducklake-*.patch",
             ]
         ).splitlines()
     )
@@ -2268,7 +2278,7 @@ async def benchmark(args, config):
                 "reproducible_command": reproducible_command(args),
                 "duckdb_gitlink": git_value("rev-parse", "HEAD:duckdb"),
                 "ducklake_gitlink": git_value(
-                    "rev-parse", "HEAD:pg_ducklake/third_party/ducklake"
+                    "rev-parse", "HEAD:third_party/ducklake"
                 ),
                 **provenance,
             },

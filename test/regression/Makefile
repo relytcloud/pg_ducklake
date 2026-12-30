@@ -1,6 +1,6 @@
 # Makefile for regression test
 
-ROOT_DIR = ../../..
+ROOT_DIR = ../..
 
 include $(ROOT_DIR)/Makefile.pgxs
 

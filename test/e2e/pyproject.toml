@@ -1,6 +1,6 @@
 # Integration / end-to-end test suite for pg_ducklake.
 #
-# Run via `make -C pg_ducklake check-e2e PG_CONFIG=...` or directly:
+# Run via `make check-e2e PG_CONFIG=...` or directly:
 #   PG_CONFIG=/path/to/pg_config uv run --project test/e2e pytest test/e2e
 #
 # See conftest.py for the harness and environment knobs.
