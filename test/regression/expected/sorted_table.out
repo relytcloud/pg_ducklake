@@ -252,6 +252,28 @@ SELECT count(*) FROM pg_index WHERE indrelid = '"Sort Schema".sort_far'::regclas
 
 DROP SCHEMA "Sort Schema" CASCADE;
 NOTICE:  drop cascades to table "Sort Schema".sort_far
+-- 23. A sort key PostgreSQL cannot index fails set_sort without disabling later DDL
+CREATE TABLE sort_fail (a int) USING ducklake;
+CALL ducklake.set_sort('sort_fail'::regclass, 'list_value(a)');
+ERROR:  function list_value(integer) does not exist
+LINE 1: ... INDEX ON public.sort_fail USING ducklake_sorted (list_value...
+                                                             ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+QUERY:  CREATE INDEX ON public.sort_fail USING ducklake_sorted (list_value(a))
+SELECT * FROM ducklake.get_sort('sort_fail'::regclass);
+ sort_key_index | expression | direction | null_order 
+----------------+------------+-----------+------------
+(0 rows)
+
+CREATE TABLE sort_after_fail (a int) USING ducklake;
+INSERT INTO sort_after_fail VALUES (1);
+SELECT * FROM sort_after_fail;
+ a 
+---
+ 1
+(1 row)
+
+DROP TABLE sort_fail, sort_after_fail;
 -- Cleanup
 DROP TABLE sort_idx_basic;
 DROP INDEX sort_idx_multi_renamed;

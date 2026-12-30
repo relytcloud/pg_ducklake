@@ -212,8 +212,15 @@ DECLARE_PG_FUNCTION(ducklake_set_sort) {
 
 	SPI_connect();
 	pgducklake::syncing_from_metadata = true;
-	pgducklake::CreateSortedIndexForTable(relid, spec.data);
-	pgducklake::syncing_from_metadata = false;
+	PG_TRY();
+	{
+		pgducklake::CreateSortedIndexForTable(relid, spec.data);
+	}
+	PG_FINALLY();
+	{
+		pgducklake::syncing_from_metadata = false;
+	}
+	PG_END_TRY();
 	SPI_finish();
 
 	PG_RETURN_VOID();
@@ -239,8 +246,15 @@ DECLARE_PG_FUNCTION(ducklake_reset_sort) {
 
 	SPI_connect();
 	pgducklake::syncing_from_metadata = true;
-	pgducklake::DropSortedIndexForTable(relid);
-	pgducklake::syncing_from_metadata = false;
+	PG_TRY();
+	{
+		pgducklake::DropSortedIndexForTable(relid);
+	}
+	PG_FINALLY();
+	{
+		pgducklake::syncing_from_metadata = false;
+	}
+	PG_END_TRY();
 	SPI_finish();
 
 	PG_RETURN_VOID();

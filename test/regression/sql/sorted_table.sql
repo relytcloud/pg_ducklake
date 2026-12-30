@@ -165,6 +165,15 @@ CALL ducklake.reset_sort('"Sort Schema".sort_far'::regclass);
 SELECT count(*) FROM pg_index WHERE indrelid = '"Sort Schema".sort_far'::regclass;
 DROP SCHEMA "Sort Schema" CASCADE;
 
+-- 23. A sort key PostgreSQL cannot index fails set_sort without disabling later DDL
+CREATE TABLE sort_fail (a int) USING ducklake;
+CALL ducklake.set_sort('sort_fail'::regclass, 'list_value(a)');
+SELECT * FROM ducklake.get_sort('sort_fail'::regclass);
+CREATE TABLE sort_after_fail (a int) USING ducklake;
+INSERT INTO sort_after_fail VALUES (1);
+SELECT * FROM sort_after_fail;
+DROP TABLE sort_fail, sort_after_fail;
+
 -- Cleanup
 DROP TABLE sort_idx_basic;
 DROP INDEX sort_idx_multi_renamed;
