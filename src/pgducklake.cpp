@@ -32,7 +32,6 @@ void InitDirectInsertStatsShmem();
 void RegisterDirectInsertNode();
 void InitHooks();
 void InitVolatileBuffer();
-void RegisterXactCallback();
 void InitFDW();
 void InitSecrets();
 
@@ -69,7 +68,7 @@ _PG_init(void) {
 	pgducklake::InitNode("DuckLakeScan");
 	pgducklake::RegisterDirectInsertNode();
 	pgducklake::InitHooks();
-	pgducklake::RegisterXactCallback();
+	pgducklake::InitXactCallbacks();
 	pgducklake::InitFDW();
 	pgducklake::InitSecrets();
 	pgducklake::InitVolatileBuffer();

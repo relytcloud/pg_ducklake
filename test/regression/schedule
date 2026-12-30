@@ -1,5 +1,6 @@
 test: initialization
 test: recycle_ddb
+test: recycle_ddb_transaction_block
 test: ddl_triggers
 test: basic
 test: virtual_columns

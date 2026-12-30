@@ -16,8 +16,6 @@
 #include <cstring>
 #include <filesystem>
 
-#include "pgducklake/pg/transactions.hpp"
-
 #include <duckdb/common/local_file_system.hpp>
 #include <duckdb/common/virtual_file_system.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -36,6 +34,7 @@
 extern "C" {
 #include "postgres.h"
 
+#include "access/xact.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_type.h"
 #include "commands/extension.h"
@@ -423,9 +422,9 @@ DuckLakeSubXactCallback(SubXactEvent event, SubTransactionId /*my_subid*/, SubTr
 }
 
 void
-RegisterXactCallback() {
-	::pgducklake::pg::RegisterXactCallback(DuckLakeXactCallback, nullptr);
-	::pgducklake::pg::RegisterSubXactCallback(DuckLakeSubXactCallback, nullptr);
+InitXactCallbacks() {
+	RegisterXactCallback(DuckLakeXactCallback, nullptr);
+	RegisterSubXactCallback(DuckLakeSubXactCallback, nullptr);
 }
 
 // Stops a statement that DuckDB still executes or that failed, and destroys its result.
@@ -532,7 +531,7 @@ PG_FUNCTION_INFO_V1(ducklake_recycle_ddb);
 Datum
 ducklake_recycle_ddb(PG_FUNCTION_ARGS) {
 	// The worker connection may hold a DuckDB transaction tied to the current PG transaction.
-	::pgducklake::pg::PreventInTransactionBlock(true, "ducklake.recycle_ddb()");
+	PreventInTransactionBlock(true, "ducklake.recycle_ddb()");
 	pgducklake::ResetWorkerSession();
 	pgducklake::ResetDirectInsertCaches();
 	PG_RETURN_VOID();

@@ -13,7 +13,6 @@ extern "C" {
 #endif
 
 extern "C" {
-#include "access/xact.h" // RegisterXactCallback, XactEvent, SubXactEvent, SubTransactionId
 #include "access/xlog.h" // XactLastRecEnd
 #include "fmgr.h"
 #include "miscadmin.h"
@@ -29,8 +28,6 @@ extern "C" {
 #include "commands/explain.h"
 #endif
 }
-
-#include "pgducklake/pg/transactions.hpp"
 
 namespace pgducklake::pg {
 
@@ -65,21 +62,6 @@ QueryInterruptPending(bool include_held_cancel) {
 	}
 #endif
 	return false;
-}
-
-void
-PreventInTransactionBlock(bool is_top_level, const char *statement_type) {
-	return PostgresFunctionGuard(::PreventInTransactionBlock, is_top_level, statement_type);
-}
-
-void
-RegisterXactCallback(XactCallback callback, void *arg) {
-	return PostgresFunctionGuard(::RegisterXactCallback, callback, arg);
-}
-
-void
-RegisterSubXactCallback(SubXactCallback callback, void *arg) {
-	return PostgresFunctionGuard(::RegisterSubXactCallback, callback, arg);
 }
 
 std::string

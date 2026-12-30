@@ -91,6 +91,9 @@ void ducklake_attach_catalog(bool migrate = false);
 
 namespace pgducklake {
 
+/* _PG_init: transaction callbacks that keep SAVEPOINT away from a worker transaction. */
+void InitXactCallbacks();
+
 /* Allow opening a PG subtransaction while the worker holds this transaction's
  * writes (SUBXACT_EVENT_START_SUB guard; e.g. DuckLake FlushChanges retry loop). */
 void SetAllowSubtransaction(bool allow);
