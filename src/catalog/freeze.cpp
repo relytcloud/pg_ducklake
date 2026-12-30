@@ -14,8 +14,8 @@
 #include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/worker/file_access.hpp"
 
+#include <duckdb/common/sql_identifier.hpp>
 #include <duckdb/common/string_util.hpp>
-#include <duckdb/parser/keyword_helper.hpp>
 
 #include "pgducklake/pg/cpp_wrapper.hpp"
 
@@ -105,8 +105,8 @@ DECLARE_PG_FUNCTION(ducklake_freeze) {
 	// top-level statement first, so the catalog cache refreshes before this copy.
 	std::string batch;
 	auto frozen_db = pgducklake::FrozenDB();
-	batch += duckdb::StringUtil::Format("ATTACH %s AS %s;\n", duckdb::KeywordHelper::WriteQuoted(output_path).c_str(),
-	                                    frozen_db);
+	batch +=
+	    duckdb::StringUtil::Format("ATTACH %s AS %s;\n", duckdb::SQLString::ToString(output_path).c_str(), frozen_db);
 	Oid metadata_schema = get_namespace_oid(PGDUCKLAKE_PG_SCHEMA, false);
 	for (auto &table : pgducklake::metadata_tables) {
 		// A catalog in an older format lacks the tables later formats added.

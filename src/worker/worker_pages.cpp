@@ -175,7 +175,7 @@ WritePage(duckdb::DataChunk &chunk, duckdb::idx_t start, duckdb::idx_t count, ch
 		auto &desc = descs[col];
 		auto &validity = duckdb::FlatVector::Validity(vec);
 		desc.validity_off = 0;
-		if (!validity.AllValid()) {
+		if (!validity.CannotHaveNull()) {
 			// Rebuild the mask for rows [start, start + count): bits are not
 			// byte aligned to `start` in the source mask.
 			desc.validity_off = static_cast<uint32_t>(cursor);
@@ -278,7 +278,7 @@ ReadRows(const char *page, size_t capacity, const duckdb::vector<duckdb::Logical
 		}
 		chunk->data[col].Reference(vec);
 	}
-	chunk->SetCardinality(rows);
+	chunk->SetCardinalityUnsafe(rows);
 	return chunk;
 }
 

@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include <duckdb/parser/keyword_helper.hpp>
+#include <duckdb/common/sql_identifier.hpp>
 
 extern "C" {
 #include "postgres.h"
@@ -240,7 +240,7 @@ pgducklake_strip_first_subscript(SubscriptingRef *sbsref, StringInfo buf) {
 namespace pgducklake {
 
 // Render a CALL argument Datum as a DuckDB SQL literal. Numeric types print
-// bare; everything else is single-quoted via DuckDB's KeywordHelper.
+// bare; everything else is single-quoted as a DuckDB string literal.
 static std::string
 DatumToSqlLiteral(Datum value, Oid type_oid, bool isnull) {
 	if (isnull)
@@ -263,7 +263,7 @@ DatumToSqlLiteral(Datum value, Oid type_oid, bool isnull) {
 		result = val_str;
 		break;
 	default:
-		result = duckdb::KeywordHelper::WriteQuoted(val_str);
+		result = duckdb::SQLString::ToString(val_str);
 		break;
 	}
 
@@ -304,15 +304,15 @@ GetCallDef(CallStmt *call) {
 			if (!schema_name)
 				elog(ERROR, "could not find namespace for relation with OID %u", relid);
 
-			named_params += ", table_name => " + duckdb::KeywordHelper::WriteQuoted(table_name);
-			named_params += ", schema => " + duckdb::KeywordHelper::WriteQuoted(schema_name);
+			named_params += ", table_name => " + duckdb::SQLString::ToString(table_name);
+			named_params += ", schema => " + duckdb::SQLString::ToString(schema_name);
 		} else if (c->consttype == REGNAMESPACEOID && !c->constisnull) {
 			Oid nspid = DatumGetObjectId(c->constvalue);
 			char *schema_name = get_namespace_name(nspid);
 			if (!schema_name)
 				elog(ERROR, "could not find namespace with OID %u", nspid);
 
-			named_params += ", schema => " + duckdb::KeywordHelper::WriteQuoted(schema_name);
+			named_params += ", schema => " + duckdb::SQLString::ToString(schema_name);
 		} else {
 			positional_args.push_back(DatumToSqlLiteral(c->constvalue, c->consttype, c->constisnull));
 		}
@@ -325,8 +325,8 @@ GetCallDef(CallStmt *call) {
 		args_joined += positional_args[i];
 	}
 
-	return "CALL " PGDUCKLAKE_DUCKDB_CATALOG "." + duckdb::KeywordHelper::WriteOptionallyQuoted(proc_name) + "(" +
-	       args_joined + named_params + ")";
+	return "CALL " PGDUCKLAKE_DUCKDB_CATALOG "." + duckdb::SQLIdentifier::ToString(proc_name) + "(" + args_joined +
+	       named_params + ")";
 }
 
 } // namespace pgducklake

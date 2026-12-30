@@ -46,6 +46,7 @@
 #include <duckdb/catalog/catalog_entry/schema_catalog_entry.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/common/exception.hpp>
+#include <duckdb/common/sql_identifier.hpp>
 #include <duckdb/common/string_util.hpp>
 #include <duckdb/common/types/column/column_data_collection.hpp>
 #include <duckdb/function/replacement_scan.hpp>
@@ -60,7 +61,6 @@
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/parser/expression/constant_expression.hpp>
 #include <duckdb/parser/expression/function_expression.hpp>
-#include <duckdb/parser/keyword_helper.hpp>
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
 #include <duckdb/parser/parsed_data/create_table_info.hpp>
 #include <duckdb/parser/tableref/table_function_ref.hpp>
@@ -364,7 +364,7 @@ struct BackendTableScanState : public duckdb::GlobalTableFunctionState {
 
 std::string
 QuotePostgresIdentifier(const std::string &name) {
-	return duckdb::KeywordHelper::WriteQuoted(name, '"');
+	return duckdb::SQLQuotedIdentifier::ToString(name);
 }
 
 /* "<schema>\0<table>\0": how a request names a relation. */

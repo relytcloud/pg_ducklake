@@ -13,12 +13,12 @@
 #include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/worker/file_access.hpp"
 
+#include <duckdb/common/sql_identifier.hpp>
 #include <duckdb/common/string_util.hpp>
 #include <duckdb/common/types.hpp>
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/database.hpp>
 #include <duckdb/main/prepared_statement.hpp>
-#include <duckdb/parser/keyword_helper.hpp>
 
 #include "pgducklake/pg/cpp_wrapper.hpp"
 
@@ -154,7 +154,7 @@ BuildAttachQuery(ForeignServer *server, const char *db_alias, bool if_not_exists
 	if (IsFrozenServer(server)) {
 		const char *url = GetOptionValue(server->options, "frozen_url");
 		return duckdb::StringUtil::Format("ATTACH%s %s AS \"%s\"", exists_clause,
-		                                  duckdb::KeywordHelper::WriteQuoted(std::string("ducklake:") + url), db_alias);
+		                                  duckdb::SQLString::ToString(std::string("ducklake:") + url), db_alias);
 	}
 
 	const char *schema = GetOptionValue(server->options, "metadata_schema");
@@ -332,10 +332,9 @@ pgducklake::RegisterForeignTablesInQuery(Query *query) {
 static void
 DescribeRemoteTable(const duckdb::string &db_alias, const char *schema_name, const char *table_name,
                     duckdb::vector<duckdb::string> &names, duckdb::vector<duckdb::LogicalType> &types) {
-	duckdb::string select_query =
-	    duckdb::StringUtil::Format("SELECT * FROM \"%s\".%s.%s LIMIT 0", db_alias.c_str(),
-	                               duckdb::KeywordHelper::WriteOptionallyQuoted(schema_name).c_str(),
-	                               duckdb::KeywordHelper::WriteOptionallyQuoted(table_name).c_str());
+	duckdb::string select_query = duckdb::StringUtil::Format("SELECT * FROM \"%s\".%s.%s LIMIT 0", db_alias.c_str(),
+	                                                         duckdb::SQLIdentifier::ToString(schema_name).c_str(),
+	                                                         duckdb::SQLIdentifier::ToString(table_name).c_str());
 	duckdb::string error;
 	pgducklake::pg::ErrorFields error_fields = {0, nullptr, nullptr};
 	try {
@@ -394,11 +393,11 @@ DucklakeImportForeignSchema(ImportForeignSchemaStmt *stmt, Oid serverOid) {
 	AttachDucklakeDatabase(server);
 
 	/* duckdb_tables(): information_schema is unavailable on ATTACHed DuckLake databases. */
-	duckdb::string list_query = duckdb::StringUtil::Format(
-	    "SELECT table_name FROM duckdb_tables() "
-	    "WHERE database_name = '%s' AND schema_name = '%s' "
-	    "ORDER BY table_name",
-	    db_alias.c_str(), duckdb::KeywordHelper::WriteOptionallyQuoted(stmt->remote_schema).c_str());
+	duckdb::string list_query =
+	    duckdb::StringUtil::Format("SELECT table_name FROM duckdb_tables() "
+	                               "WHERE database_name = '%s' AND schema_name = '%s' "
+	                               "ORDER BY table_name",
+	                               db_alias.c_str(), duckdb::SQLIdentifier::ToString(stmt->remote_schema).c_str());
 
 	duckdb::vector<duckdb::string> all_tables;
 	duckdb::string error;

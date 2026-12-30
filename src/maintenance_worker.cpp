@@ -13,7 +13,7 @@
 
 #include <string>
 
-#include <duckdb/parser/keyword_helper.hpp>
+#include <duckdb/common/sql_identifier.hpp>
 
 extern "C" {
 #include "postgres.h"
@@ -101,7 +101,7 @@ ReleaseSlot(Oid db_oid) {
 
 std::string
 Q(const std::string &s) {
-	return duckdb::KeywordHelper::WriteQuoted(s, '\'');
+	return duckdb::SQLString::ToString(s);
 }
 
 /*

@@ -1135,7 +1135,7 @@ RewriteChunkText(WorkerSession &s, duckdb::DataChunk &chunk) {
 			}
 			std::string text = duckdb::StringValue::Get(value);
 			RewriteText(s.frame, text);
-			chunk.SetValue(col, row, duckdb::Value(text));
+			chunk.data[col].SetValue(row, duckdb::Value(text));
 		}
 	}
 }

@@ -17,6 +17,7 @@
 #include <filesystem>
 
 #include <duckdb/common/local_file_system.hpp>
+#include <duckdb/common/sql_identifier.hpp>
 #include <duckdb/common/virtual_file_system.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/config.hpp>
@@ -323,7 +324,7 @@ WorkerConnection() {
 	if (azure_transport_option_type && azure_transport_option_type[0] != '\0' &&
 	    worker_database->ExtensionIsLoaded("azure")) {
 		DuckDBQueryOrThrow(context, "SET azure_transport_option_type = " +
-		                                duckdb::KeywordHelper::WriteQuoted(azure_transport_option_type));
+		                                duckdb::SQLString::ToString(azure_transport_option_type));
 	}
 
 	// Re-emit S3/Azure secrets from the catalog when a SERVER/USER MAPPING changed.
