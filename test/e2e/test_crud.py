@@ -353,7 +353,7 @@ async def test_aggregates(conn):
 
 @pytest.mark.xfail(
     reason=(
-        "known kernel seam: under the extended protocol the cached plan "
+        "known planner seam: under the extended protocol the cached plan "
         "carries PG parser result types (numeric for avg/sum(int)) while "
         "DuckDB produces double/hugeint, corrupting or erroring results; "
         "pg_regress does not catch this because it uses the simple protocol"

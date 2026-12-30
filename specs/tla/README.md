@@ -1,8 +1,8 @@
 # TLA+ models of the shared DuckDB worker
 
 Models of three concurrency cores of the per-database DuckDB worker
-(`src/pgddb/worker/pgddb_worker.cpp`, overview in
-`include/pgddb/worker/duckdb_worker.hpp`): the handoff of one
+(`src/worker/duckdb_worker.cpp`, overview in
+`include/pgducklake/worker/duckdb_worker.hpp`): the handoff of one
 dispatched query between a backend and the worker, the worker main thread's
 pump, and the page arena that carries rows in both directions. Each action is commented with the code it
 stands for. Constants are small enough that every config finishes in minutes;
@@ -12,7 +12,7 @@ quarter of an hour.
 ## What the models do not cover
 
 The models stop at one dispatched query. Everything pg_ducklake builds on top
-of a dispatch (`src/duckdb_worker.cpp`) is unmodelled and rests on
+of a dispatch (`src/worker/ducklake_worker.cpp`) is unmodelled and rests on
 tests alone:
 
 - the worker's DuckDB transaction that belongs to a PostgreSQL transaction:
