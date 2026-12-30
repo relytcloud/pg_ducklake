@@ -1,5 +1,7 @@
 -- ducklake.metadata_schema chooses the schema of the ducklake_* metadata tables
 -- at CREATE EXTENSION. Runs in its own database.
+-- The context of an error raised by the extension script differs between PostgreSQL versions.
+\set SHOW_CONTEXT never
 SELECT ducklake.metadata_schema();
 SELECT current_database() AS main_db \gset
 

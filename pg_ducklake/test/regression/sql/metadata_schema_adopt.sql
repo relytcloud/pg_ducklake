@@ -1,4 +1,6 @@
 -- CREATE EXTENSION uses the catalog that ducklake.metadata_schema already holds.
+-- The context of an error raised by the extension script differs between PostgreSQL versions.
+\set SHOW_CONTEXT never
 \! rm -rf /tmp/test_metadata_schema_adopt
 SELECT current_database() AS main_db \gset
 CREATE DATABASE metadata_schema_adopt_test;

@@ -1,5 +1,7 @@
 -- ducklake.metadata_schema chooses the schema of the ducklake_* metadata tables
 -- at CREATE EXTENSION. Runs in its own database.
+-- The context of an error raised by the extension script differs between PostgreSQL versions.
+\set SHOW_CONTEXT never
 SELECT ducklake.metadata_schema();
  metadata_schema 
 -----------------
@@ -15,14 +17,10 @@ SET ducklake.metadata_schema = 'taken';
 CREATE EXTENSION pg_ducklake;
 ERROR:  schema "taken" already exists and holds no DuckLake catalog
 HINT:  Set ducklake.metadata_schema to a new name, or to the schema of an existing DuckLake catalog.
-CONTEXT:  SQL statement "SELECT ducklake._initialize()"
-PL/pgSQL function inline_code_block line 3 at PERFORM
 SET ducklake.metadata_schema = '';
 CREATE EXTENSION pg_ducklake;
 ERROR:  invalid value for parameter "ducklake.metadata_schema": ""
 DETAIL:  The name must have between 1 and 63 bytes.
-CONTEXT:  SQL statement "SELECT ducklake._initialize()"
-PL/pgSQL function inline_code_block line 3 at PERFORM
 -- Another DuckLake catalog in the same database is left alone
 CREATE TABLE taken.ducklake_metadata (key text, value text);
 SET ducklake.metadata_schema = 'My "Lake"';
