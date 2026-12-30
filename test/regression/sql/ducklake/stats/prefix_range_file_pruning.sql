@@ -17,17 +17,14 @@ SELECT ducklake.raw_query('SET dynamic_or_filter_threshold = 0');
 CREATE FUNCTION upstream_prefix_range_files(tbl text, q text) RETURNS text LANGUAGE plpgsql AS $$
 DECLARE line text; pos integer; res text;
 BEGIN
-  -- Runs twice: the first EXPLAIN ANALYZE of a session is not analyzed.
-  FOR i IN 1..2 LOOP
-    pos := 0;
-    res := NULL;
-    FOR line IN EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ' || q LOOP
-      IF pos = 0 THEN
-        pos := strpos(line, 'Table: pgducklake.public.' || tbl || ' ');
-      ELSIF res IS NULL THEN
-        res := substring(substr(line, pos) from '^Total Files Read: \d+');
-      END IF;
-    END LOOP;
+  pos := 0;
+  res := NULL;
+  FOR line IN EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ' || q LOOP
+    IF pos = 0 THEN
+      pos := strpos(line, 'Table: pgducklake.public.' || tbl || ' ');
+    ELSIF res IS NULL THEN
+      res := substring(substr(line, pos) from '^Total Files Read: \d+');
+    END IF;
   END LOOP;
   RETURN res;
 END $$;

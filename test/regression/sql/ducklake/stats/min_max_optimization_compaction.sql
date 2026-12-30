@@ -2,15 +2,12 @@
 -- Skip: PostgreSQL has no anonymous STRUCT column type, so the nested-column section is omitted.
 -- Rewriting deletes away recomputes exact global stats, so MIN/MAX fold from metadata again.
 CALL ducklake.set_option('data_inlining_row_limit', 100);
--- Runs twice: the first EXPLAIN ANALYZE of a session is not analyzed.
 CREATE FUNCTION upstream_min_max_compaction_plan(q text, pat text) RETURNS text LANGUAGE plpgsql AS $$
 DECLARE line text; plan text;
 BEGIN
-  FOR i IN 1..2 LOOP
-    plan := '';
-    FOR line IN EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ' || q LOOP
-      plan := plan || line || E'\n';
-    END LOOP;
+  plan := '';
+  FOR line IN EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ' || q LOOP
+    plan := plan || line || E'\n';
   END LOOP;
   RETURN substring(plan from pat);
 END $$;

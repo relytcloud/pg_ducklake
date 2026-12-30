@@ -3,15 +3,12 @@
 -- the metadata catalog is read through SPI and leaves no DuckLakeMetadata log.
 -- File lists combine partition values, delete files, column stats, and Top-N ordering.
 CALL ducklake.set_option('data_inlining_row_limit', 0);
--- Runs twice: the first EXPLAIN ANALYZE of a session is not analyzed.
 CREATE FUNCTION upstream_file_list_plan(q text, pat text) RETURNS text LANGUAGE plpgsql AS $$
 DECLARE line text; plan text;
 BEGIN
-  FOR i IN 1..2 LOOP
-    plan := '';
-    FOR line IN EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ' || q LOOP
-      plan := plan || line || E'\n';
-    END LOOP;
+  plan := '';
+  FOR line IN EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ' || q LOOP
+    plan := plan || line || E'\n';
   END LOOP;
   RETURN substring(plan from pat);
 END $$;

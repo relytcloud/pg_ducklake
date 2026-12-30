@@ -8,9 +8,6 @@
 
 namespace pgducklake {
 
-extern bool explain_analyze;
-extern duckdb::ProfilerPrintFormat explain_format;
-
 PlannedStmt *PlanNode(Query *parse, int cursor_options, bool throw_error);
 // The DuckDB SQL that runs for `query`.
 std::string DeparseQuery(const Query *query);

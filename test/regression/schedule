@@ -7,6 +7,7 @@ test: virtual_columns
 test: system_columns
 test: dml_row_count
 test: auto_explain
+test: explain_first_in_session
 test: merge
 test: truncate
 test: transaction

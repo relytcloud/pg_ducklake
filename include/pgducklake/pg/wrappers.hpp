@@ -4,8 +4,6 @@
 #include <string.h>
 #include <string>
 
-#include "duckdb/main/profiler/profiler_print_format.hpp"
-
 #include "pgducklake/pg/declarations.hpp"
 
 inline bool
@@ -31,7 +29,5 @@ std::string GetArgString(FunctionCallInfo info, int argno);
 std::string DatumToString(Datum datum);
 
 void ExplainPropertyText(const char *qlabel, const char *value, ExplainState *es);
-duckdb::ProfilerPrintFormat DuckdbExplainFormat(ExplainState *es);
-bool IsExplainAnalyze(ExplainState *es);
 
 } // namespace pgducklake::pg

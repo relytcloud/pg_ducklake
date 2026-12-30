@@ -1,15 +1,12 @@
 -- Upstream: test/sql/stats/filter_pushdown_all_null_files.test
 -- Files holding only NULLs are kept for filters a NULL row satisfies.
 CALL ducklake.set_option('data_inlining_row_limit', 0);
--- Runs twice: the first EXPLAIN ANALYZE of a session is not analyzed.
 CREATE FUNCTION upstream_all_null_files_plan(q text, pat text) RETURNS text LANGUAGE plpgsql AS $$
 DECLARE line text; plan text;
 BEGIN
-  FOR i IN 1..2 LOOP
-    plan := '';
-    FOR line IN EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ' || q LOOP
-      plan := plan || line || E'\n';
-    END LOOP;
+  plan := '';
+  FOR line IN EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ' || q LOOP
+    plan := plan || line || E'\n';
   END LOOP;
   RETURN substring(plan from pat);
 END $$;

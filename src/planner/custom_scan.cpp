@@ -24,11 +24,6 @@ extern "C" {
 
 namespace pgducklake {
 
-bool explain_analyze = false;
-duckdb::ProfilerPrintFormat explain_format = duckdb::ProfilerPrintFormat::Default();
-
-#define NEED_JSON_PLAN(fmt) ((fmt) == duckdb::ProfilerPrintFormat::JSON())
-
 CustomScanMethods scan_methods;
 
 static CustomExecMethods scan_exec_methods;
@@ -38,6 +33,7 @@ typedef struct DuckdbScanState {
 	const CustomScan *custom_scan;
 	const Query *query;
 	ParamListInfo params;
+	// EXPLAIN: Duckdb_ExplainCustomScan has DuckDB explain the query instead of running it here.
 	bool is_explain_query;
 	bool is_executed;
 	bool fetch_next;
@@ -123,44 +119,36 @@ CheckResultTypes(DuckdbScanState *state, const duckdb::vector<duckdb::LogicalTyp
 }
 
 static void
-Duckdb_BeginCustomScan_Cpp(CustomScanState *cscanstate, EState *estate, int /*eflags*/) {
+Duckdb_BeginCustomScan_Cpp(CustomScanState *cscanstate, EState *estate, int eflags) {
 	DuckdbScanState *duckdb_scan_state = (DuckdbScanState *)cscanstate;
 
 	duckdb_scan_state->release_callback.func = ReleaseDuckdbResourcesCallback;
 	duckdb_scan_state->release_callback.arg = duckdb_scan_state;
 	MemoryContextRegisterResetCallback(estate->es_query_cxt, &duckdb_scan_state->release_callback);
 
-	StringInfo explain_prefix = makeStringInfo();
-
-	bool is_explain_query = ActivePortal && ActivePortal->commandTag == CMDTAG_EXPLAIN;
-
-	if (is_explain_query) {
-		appendStringInfoString(explain_prefix, "EXPLAIN ");
-
-		if (NEED_JSON_PLAN(explain_format))
-			appendStringInfoChar(explain_prefix, '(');
-
-		if (explain_analyze) {
-			if (NEED_JSON_PLAN(explain_format))
-				appendStringInfoString(explain_prefix, "ANALYZE, ");
-			else
-				appendStringInfoString(explain_prefix, "ANALYZE ");
-		}
-
-		if (NEED_JSON_PLAN(explain_format)) {
-			appendStringInfoString(explain_prefix, "FORMAT JSON )");
-		}
-	}
+	// A query that runs inside an EXPLAIN ANALYZE (in a function, say) is not instrumented.
+	bool explain_only = (eflags & EXEC_FLAG_EXPLAIN_ONLY) != 0;
+	bool explain_analyze =
+	    !explain_only && estate->es_instrument != 0 && ActivePortal && ActivePortal->commandTag == CMDTAG_EXPLAIN;
 
 	duckdb_scan_state->params = estate->es_param_list_info;
-	duckdb_scan_state->is_explain_query = is_explain_query;
+	duckdb_scan_state->is_explain_query = explain_only || explain_analyze;
 	duckdb_scan_state->is_executed = false;
 	duckdb_scan_state->fetch_next = true;
 	duckdb_scan_state->css.ss.ps.ps_ResultTupleDesc = duckdb_scan_state->css.ss.ss_ScanTupleSlot->tts_tupleDescriptor;
 
+	if (duckdb_scan_state->is_explain_query) {
+		// DuckDB's EXPLAIN ANALYZE returns no rows, so the INSERT would insert nothing.
+		if (explain_analyze && IsPostgresInsert(duckdb_scan_state->query)) {
+			ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			                errmsg("DuckDB does not support EXPLAIN ANALYZE on INSERTs into Postgres tables")));
+		}
+		return;
+	}
+
 	// The worker prepares and runs the query; its result schema is checked on the first fetch.
 	duckdb_scan_state->remote_result =
-	    pgducklake::DispatchToWorker(duckdb_scan_state->query, duckdb_scan_state->params, explain_prefix->data, false);
+	    pgducklake::DispatchToWorker(duckdb_scan_state->query, duckdb_scan_state->params, NULL, false);
 }
 
 void
@@ -205,7 +193,7 @@ Duckdb_ExecCustomScan_Cpp(CustomScanState *node) {
 		TupleTableSlot *slot = duckdb_scan_state->css.ss.ss_ScanTupleSlot;
 		MemoryContext old_context;
 
-		if (ActivePortal && ActivePortal->commandTag == CMDTAG_EXPLAIN) {
+		if (duckdb_scan_state->is_explain_query) {
 			ExecClearTuple(slot);
 			return slot;
 		}
@@ -316,17 +304,21 @@ Duckdb_ReScanCustomScan(CustomScanState * /*node*/) {
 static void
 Duckdb_ExplainCustomScan_Cpp(CustomScanState *node, ExplainState *es) {
 	CancelInterruptsHoldoffGuard cancel_holdoff_guard;
-	// XXX: ExplainOneQueryHook does not run for EXPLAIN EXECUTE, so set these here too.
-	// It runs too late to affect the DuckDB query but keeps the code below from crashing
-	// (and a second EXPLAIN EXECUTE then shows the intended output).
-	explain_analyze = pgducklake::pg::IsExplainAnalyze(es);
-	explain_format = pgducklake::pg::DuckdbExplainFormat(es);
-
 	DuckdbScanState *duckdb_scan_state = (DuckdbScanState *)node;
-	// Outside EXPLAIN (e.g. auto_explain) the prepared query is the real one and already ran.
-	if (!duckdb_scan_state->is_explain_query) {
+	// Outside EXPLAIN (e.g. auto_explain) the query already ran; so did an EXPLAIN that is explained again.
+	if (!duckdb_scan_state->is_explain_query || duckdb_scan_state->remote_result) {
 		return;
 	}
+
+	bool json_plan = es->format == EXPLAIN_FORMAT_JSON;
+	const char *explain_prefix;
+	if (json_plan) {
+		explain_prefix = es->analyze ? "EXPLAIN (ANALYZE, FORMAT JSON)" : "EXPLAIN (FORMAT JSON)";
+	} else {
+		explain_prefix = es->analyze ? "EXPLAIN ANALYZE" : "EXPLAIN";
+	}
+	duckdb_scan_state->remote_result =
+	    pgducklake::DispatchToWorker(duckdb_scan_state->query, duckdb_scan_state->params, explain_prefix, false);
 
 	auto chunk = FetchChunk(duckdb_scan_state);
 	if (!chunk || chunk->size() == 0) {
@@ -343,8 +335,7 @@ Duckdb_ExplainCustomScan_Cpp(CustomScanState *node, ExplainState *es) {
 
 	std::ostringstream explain_output;
 	explain_output << "\n\n" << value << "\n";
-	if (NEED_JSON_PLAN(explain_format)) {
-
+	if (json_plan) {
 		if (linitial_int(es->grouping_stack) != 0)
 			appendStringInfoChar(es->str, ',');
 		else
