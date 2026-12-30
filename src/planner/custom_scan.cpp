@@ -1,0 +1,402 @@
+#include "duckdb.hpp"
+#include "duckdb/common/exception/conversion_exception.hpp"
+#include "duckdb/common/exception.hpp"
+
+#include "pgducklake/pg/logger.hpp"
+#include "pgducklake/planner/planner.hpp"
+#include "pgducklake/types/conversion.hpp"
+#include "pgducklake/pg/guards.hpp"
+#include "pgducklake/worker/ducklake_worker.hpp"
+#include "pgducklake/vendor/pg_explain.hpp"
+#include "pgducklake/pg/explain.hpp"
+
+extern "C" {
+#include "postgres.h"
+#include "miscadmin.h"
+#include "storage/ipc.h"
+#include "tcop/pquery.h"
+#include "nodes/params.h"
+#include "utils/ruleutils.h"
+}
+
+#include "pgducklake/planner/custom_scan.hpp"
+#include "pgducklake/pg/cpp_wrapper.hpp"
+
+namespace pgddb {
+
+bool explain_analyze = false;
+duckdb::ProfilerPrintFormat explain_format = duckdb::ProfilerPrintFormat::Default();
+
+#define NEED_JSON_PLAN(fmt) ((fmt) == duckdb::ProfilerPrintFormat::JSON())
+
+CustomScanMethods scan_methods;
+
+static CustomExecMethods scan_exec_methods;
+
+typedef struct DuckdbScanState {
+	CustomScanState css; /* must be first field */
+	const CustomScan *custom_scan;
+	const Query *query;
+	ParamListInfo params;
+	bool is_explain_query;
+	bool is_executed;
+	bool fetch_next;
+	// The query runs in the duckdb worker.
+	duckdb::unique_ptr<RemoteResult> remote_result;
+	duckdb::idx_t column_count;
+	duckdb::unique_ptr<duckdb::DataChunk> current_data_chunk;
+	duckdb::idx_t current_row;
+	MemoryContextCallback release_callback;
+} DuckdbScanState;
+
+// An open result holds its worker session, so this must run even if the scan never ends.
+static void
+ReleaseDuckdbResources(DuckdbScanState *state) {
+	// The chunk can reference the remote result's memory.
+	state->current_data_chunk.reset();
+	state->remote_result.reset();
+}
+
+static void
+CleanupDuckdbScanState(DuckdbScanState *state) {
+	MemoryContextReset(state->css.ss.ps.ps_ExprContext->ecxt_per_tuple_memory);
+	ExecClearTuple(state->css.ss.ss_ScanTupleSlot);
+	ReleaseDuckdbResources(state);
+}
+
+// On abort Postgres skips EndCustomScan and only deletes the executor's memory, so release from there.
+static void
+ReleaseDuckdbResourcesCallback(void *arg) {
+	if (proc_exit_inprogress) {
+		// At exit the dispatch layer's own exit callback detaches the worker session.
+		return;
+	}
+	try {
+		ReleaseDuckdbResources((DuckdbScanState *)arg);
+	} catch (std::exception &ex) {
+		pd_log(LOG, "(PGDuckDB/ReleaseDuckdbResourcesCallback) Failed to release DuckDB resources: %s",
+		       duckdb::ErrorData(ex).RawMessage().c_str());
+	}
+}
+
+static Node *Duckdb_CreateCustomScanState(CustomScan *cscan);
+static void Duckdb_BeginCustomScan(CustomScanState *node, EState *estate, int eflags);
+static TupleTableSlot *Duckdb_ExecCustomScan(CustomScanState *node);
+static void Duckdb_EndCustomScan(CustomScanState *node);
+static void Duckdb_ReScanCustomScan(CustomScanState *node);
+static void Duckdb_ExplainCustomScan(CustomScanState *node, List *ancestors, ExplainState *es);
+static inline void formatDuckDbPlanForPG(const char *duckdb_plan, ExplainState *es);
+
+static Node *
+Duckdb_CreateCustomScanState(CustomScan *cscan) {
+	DuckdbScanState *duckdb_scan_state = (DuckdbScanState *)newNode(sizeof(DuckdbScanState), T_CustomScanState);
+	CustomScanState *custom_scan_state = &duckdb_scan_state->css;
+	duckdb_scan_state->custom_scan = cscan;
+
+	duckdb_scan_state->query = (const Query *)linitial(cscan->custom_private);
+	custom_scan_state->methods = &scan_exec_methods;
+	return (Node *)custom_scan_state;
+}
+
+// The plan was built from a plan-time prepare; the executed query must agree.
+static void
+CheckResultTypes(DuckdbScanState *state, const duckdb::vector<duckdb::LogicalType> &result_types) {
+	size_t target_list_length = static_cast<size_t>(list_length(state->custom_scan->custom_scan_tlist));
+
+	if (result_types.size() != target_list_length) {
+		elog(ERROR,
+		     "(PGDuckDB/CreatePlan) Number of columns returned by DuckDB query changed between planning and "
+		     "execution, expected %zu got %zu",
+		     target_list_length, result_types.size());
+	}
+
+	for (size_t i = 0; i < result_types.size(); i++) {
+		Oid postgres_column_oid = pgddb::GetPostgresDuckDBType(result_types[i], true);
+
+		TargetEntry *target_entry = list_nth_node(TargetEntry, state->custom_scan->custom_scan_tlist, i);
+		Var *var = castNode(Var, target_entry->expr);
+		if (var->vartype != postgres_column_oid) {
+			elog(ERROR, "Types returned by duckdb query changed between planning and execution, expected %d got %d",
+			     var->vartype, postgres_column_oid);
+		}
+	}
+}
+
+static void
+Duckdb_BeginCustomScan_Cpp(CustomScanState *cscanstate, EState *estate, int /*eflags*/) {
+	DuckdbScanState *duckdb_scan_state = (DuckdbScanState *)cscanstate;
+
+	duckdb_scan_state->release_callback.func = ReleaseDuckdbResourcesCallback;
+	duckdb_scan_state->release_callback.arg = duckdb_scan_state;
+	MemoryContextRegisterResetCallback(estate->es_query_cxt, &duckdb_scan_state->release_callback);
+
+	StringInfo explain_prefix = makeStringInfo();
+
+	bool is_explain_query = ActivePortal && ActivePortal->commandTag == CMDTAG_EXPLAIN;
+
+	if (is_explain_query) {
+		appendStringInfoString(explain_prefix, "EXPLAIN ");
+
+		if (NEED_JSON_PLAN(explain_format))
+			appendStringInfoChar(explain_prefix, '(');
+
+		if (explain_analyze) {
+			if (NEED_JSON_PLAN(explain_format))
+				appendStringInfoString(explain_prefix, "ANALYZE, ");
+			else
+				appendStringInfoString(explain_prefix, "ANALYZE ");
+		}
+
+		if (NEED_JSON_PLAN(explain_format)) {
+			appendStringInfoString(explain_prefix, "FORMAT JSON )");
+		}
+	}
+
+	duckdb_scan_state->params = estate->es_param_list_info;
+	duckdb_scan_state->is_explain_query = is_explain_query;
+	duckdb_scan_state->is_executed = false;
+	duckdb_scan_state->fetch_next = true;
+	duckdb_scan_state->css.ss.ps.ps_ResultTupleDesc = duckdb_scan_state->css.ss.ss_ScanTupleSlot->tts_tupleDescriptor;
+
+	// The worker prepares and runs the query; its result schema is checked on the first fetch.
+	duckdb_scan_state->remote_result =
+	    pgducklake::DispatchToWorker(duckdb_scan_state->query, duckdb_scan_state->params, explain_prefix->data, false);
+}
+
+void
+Duckdb_BeginCustomScan(CustomScanState *cscanstate, EState *estate, int eflags) {
+	InvokeCPPFunc(Duckdb_BeginCustomScan_Cpp, cscanstate, estate, eflags);
+}
+
+static duckdb::unique_ptr<duckdb::DataChunk>
+FetchChunk(DuckdbScanState *state) {
+	return state->remote_result->Fetch();
+}
+
+/*
+ * Holds off query cancel interrupts while DuckDB executes the query or we convert or clean up its results; a
+ * cancel is detected by polling instead (see pg::QueryInterruptPending). Scoped to our own callbacks, not held
+ * from Begin to End: in between Postgres runs our parent nodes (e.g. ModifyTable), which must be able to
+ * process interrupts and sometimes assert that they can.
+ */
+struct CancelInterruptsHoldoffGuard {
+	CancelInterruptsHoldoffGuard() {
+		HOLD_CANCEL_INTERRUPTS();
+	}
+
+	~CancelInterruptsHoldoffGuard() {
+		// A Postgres error caught below us (errfinish) resets the count to 0.
+		if (QueryCancelHoldoffCount > 0) {
+			RESUME_CANCEL_INTERRUPTS();
+		}
+	}
+
+	CancelInterruptsHoldoffGuard(const CancelInterruptsHoldoffGuard &) = delete;
+	CancelInterruptsHoldoffGuard &operator=(const CancelInterruptsHoldoffGuard &) = delete;
+};
+
+static TupleTableSlot *
+Duckdb_ExecCustomScan_Cpp(CustomScanState *node) {
+	CancelInterruptsHoldoffGuard cancel_holdoff_guard;
+	DuckdbScanState *duckdb_scan_state = (DuckdbScanState *)node;
+	ProjectionInfo *proj_info = duckdb_scan_state->css.ss.ps.ps_ProjInfo;
+	ExprContext *econtext = duckdb_scan_state->css.ss.ps.ps_ExprContext;
+	try {
+		TupleTableSlot *slot = duckdb_scan_state->css.ss.ss_ScanTupleSlot;
+		MemoryContext old_context;
+
+		if (ActivePortal && ActivePortal->commandTag == CMDTAG_EXPLAIN) {
+			ExecClearTuple(slot);
+			return slot;
+		}
+
+		bool already_executed = duckdb_scan_state->is_executed;
+		if (!already_executed) {
+			auto &types = duckdb_scan_state->remote_result->Schema().types;
+			CheckResultTypes(duckdb_scan_state, types);
+			duckdb_scan_state->column_count = types.size();
+			duckdb_scan_state->is_executed = true;
+
+			// PG only sets es_processed via ModifyTable, which our CustomScan replaced.
+			// DuckDB's DML result is (Count BIGINT): read it into es_processed and end the
+			// scan, so the empty tuple means "no RETURNING rows".
+			if (duckdb_scan_state->query->commandType != CMD_SELECT && !IsPostgresInsert(duckdb_scan_state->query)) {
+				auto chunk = FetchChunk(duckdb_scan_state);
+				uint64_t processed = 0;
+				if (chunk && chunk->size() > 0 && chunk->ColumnCount() > 0) {
+					try {
+						processed = chunk->GetValue(0, 0).GetValue<uint64_t>();
+					} catch (...) {
+						// Result wasn't a single Count column; leave 0.
+					}
+				}
+				// Closing an unfinished stream aborts the DuckDB transaction.
+				while (chunk && chunk->size() > 0) {
+					chunk = FetchChunk(duckdb_scan_state);
+				}
+				duckdb_scan_state->css.ss.ps.state->es_processed = processed;
+				MemoryContextReset(duckdb_scan_state->css.ss.ps.ps_ExprContext->ecxt_per_tuple_memory);
+				ExecClearTuple(slot);
+				return slot;
+			}
+		}
+
+		if (duckdb_scan_state->fetch_next) {
+			duckdb_scan_state->current_data_chunk = FetchChunk(duckdb_scan_state);
+			duckdb_scan_state->current_row = 0;
+			duckdb_scan_state->fetch_next = false;
+			if (!duckdb_scan_state->current_data_chunk || duckdb_scan_state->current_data_chunk->size() == 0) {
+				MemoryContextReset(duckdb_scan_state->css.ss.ps.ps_ExprContext->ecxt_per_tuple_memory);
+				ExecClearTuple(slot);
+				return slot;
+			}
+		}
+
+		MemoryContextReset(duckdb_scan_state->css.ss.ps.ps_ExprContext->ecxt_per_tuple_memory);
+		ExecClearTuple(slot);
+
+		old_context = MemoryContextSwitchTo(duckdb_scan_state->css.ss.ps.ps_ExprContext->ecxt_per_tuple_memory);
+
+		for (idx_t col = 0; col < duckdb_scan_state->column_count; col++) {
+			// FIXME: we should not use the Value API here, it's complicating the LIST conversion logic
+			auto value = duckdb_scan_state->current_data_chunk->GetValue(col, duckdb_scan_state->current_row);
+			if (value.IsNull()) {
+				slot->tts_isnull[col] = true;
+			} else {
+				slot->tts_isnull[col] = false;
+				if (!pgddb::ConvertDuckToPostgresValue(slot, value, col)) {
+					throw duckdb::ConversionException("Value conversion failed");
+				}
+			}
+		}
+
+		MemoryContextSwitchTo(old_context);
+
+		duckdb_scan_state->current_row++;
+		if (duckdb_scan_state->current_row >= duckdb_scan_state->current_data_chunk->size()) {
+			duckdb_scan_state->current_data_chunk.reset();
+			duckdb_scan_state->fetch_next = true;
+		}
+
+		ExecStoreVirtualTuple(slot);
+		if (proj_info) {
+			econtext->ecxt_scantuple = slot;
+			return ExecProject(proj_info);
+		}
+		return slot;
+	} catch (std::exception &ex) {
+		// Clean up only on error; on success the DuckDB objects must survive for
+		// the next ExecCustomScan call, and EndCustomScan does the final cleanup.
+		CleanupDuckdbScanState(duckdb_scan_state);
+		throw;
+	}
+}
+
+static TupleTableSlot *
+Duckdb_ExecCustomScan(CustomScanState *node) {
+	return InvokeCPPFunc(Duckdb_ExecCustomScan_Cpp, node);
+}
+
+static void
+Duckdb_EndCustomScan_Cpp(CustomScanState *node) {
+	CancelInterruptsHoldoffGuard cancel_holdoff_guard;
+	DuckdbScanState *duckdb_scan_state = (DuckdbScanState *)node;
+	CleanupDuckdbScanState(duckdb_scan_state);
+}
+
+void
+Duckdb_EndCustomScan(CustomScanState *node) {
+	InvokeCPPFunc(Duckdb_EndCustomScan_Cpp, node);
+}
+
+void
+Duckdb_ReScanCustomScan(CustomScanState * /*node*/) {
+}
+
+static void
+Duckdb_ExplainCustomScan_Cpp(CustomScanState *node, ExplainState *es) {
+	CancelInterruptsHoldoffGuard cancel_holdoff_guard;
+	// XXX: ExplainOneQueryHook does not run for EXPLAIN EXECUTE, so set these here too.
+	// It runs too late to affect the DuckDB query but keeps the code below from crashing
+	// (and a second EXPLAIN EXECUTE then shows the intended output).
+	explain_analyze = pgddb::pg::IsExplainAnalyze(es);
+	explain_format = pgddb::pg::DuckdbExplainFormat(es);
+
+	DuckdbScanState *duckdb_scan_state = (DuckdbScanState *)node;
+	// Outside EXPLAIN (e.g. auto_explain) the prepared query is the real one and already ran.
+	if (!duckdb_scan_state->is_explain_query) {
+		return;
+	}
+
+	auto chunk = FetchChunk(duckdb_scan_state);
+	if (!chunk || chunk->size() == 0) {
+		return;
+	}
+
+	/* Is it safe to hardcode this as result of DuckDB explain? */
+	auto value = chunk->GetValue(1, 0).GetValue<duckdb::string>();
+
+	/* Fully consume the stream */
+	do {
+		chunk = FetchChunk(duckdb_scan_state);
+	} while (chunk && chunk->size() > 0);
+
+	std::ostringstream explain_output;
+	explain_output << "\n\n" << value << "\n";
+	if (NEED_JSON_PLAN(explain_format)) {
+
+		if (linitial_int(es->grouping_stack) != 0)
+			appendStringInfoChar(es->str, ',');
+		else
+			linitial_int(es->grouping_stack) = 1;
+		appendStringInfoChar(es->str, '\n');
+		appendStringInfoSpaces(es->str, es->indent * 2);
+		appendStringInfoString(es->str, "\"DuckDB Execution Plan\": ");
+		formatDuckDbPlanForPG(value.c_str(), es);
+	} else
+		pgddb::pg::ExplainPropertyText("DuckDB Execution Plan", explain_output.str().c_str(), es);
+}
+
+static inline void
+formatDuckDbPlanForPG(const char *duckdb_plan, ExplainState *es) {
+	const char *ptr = duckdb_plan;
+	while (*ptr != '\0') {
+		appendStringInfoChar(es->str, *ptr);
+		if (*ptr == '\n') {
+			appendStringInfoSpaces(es->str, es->indent * 2);
+		}
+
+		ptr++;
+	}
+}
+
+void
+Duckdb_ExplainCustomScan(CustomScanState *node, List * /*ancestors*/, ExplainState *es) {
+	InvokeCPPFunc(Duckdb_ExplainCustomScan_Cpp, node, es);
+}
+
+void
+InitNode(const char *custom_scan_name) {
+	memset(&scan_methods, 0, sizeof(scan_methods));
+	scan_methods.CustomName = custom_scan_name;
+	scan_methods.CreateCustomScanState = Duckdb_CreateCustomScanState;
+	RegisterCustomScanMethods(&scan_methods);
+
+	memset(&scan_exec_methods, 0, sizeof(scan_exec_methods));
+	scan_exec_methods.CustomName = custom_scan_name;
+
+	scan_exec_methods.BeginCustomScan = Duckdb_BeginCustomScan;
+	scan_exec_methods.ExecCustomScan = Duckdb_ExecCustomScan;
+	scan_exec_methods.EndCustomScan = Duckdb_EndCustomScan;
+	scan_exec_methods.ReScanCustomScan = Duckdb_ReScanCustomScan;
+
+	scan_exec_methods.EstimateDSMCustomScan = NULL;
+	scan_exec_methods.InitializeDSMCustomScan = NULL;
+	scan_exec_methods.ReInitializeDSMCustomScan = NULL;
+	scan_exec_methods.InitializeWorkerCustomScan = NULL;
+	scan_exec_methods.ShutdownCustomScan = NULL;
+
+	scan_exec_methods.ExplainCustomScan = Duckdb_ExplainCustomScan;
+}
+
+} // namespace pgddb

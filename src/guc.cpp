@@ -1,5 +1,5 @@
-#include "pgducklake/duckdb_worker.hpp"
-#include "pgducklake/file_access.hpp"
+#include "pgducklake/worker/ducklake_worker.hpp"
+#include "pgducklake/worker/file_access.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/maintenance_worker.hpp"
 

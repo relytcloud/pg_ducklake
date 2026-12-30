@@ -1,21 +1,21 @@
 #include "pgducklake/constants.hpp"
-#include "pgducklake/direct_insert/copy_from.hpp"
-#include "pgducklake/create_options.hpp"
-#include "pgducklake/direct_insert/direct_insert.hpp"
-#include "pgducklake/duckdb_manager.hpp"
-#include "pgducklake/duckdb_worker.hpp"
-#include "pgducklake/ducklake_fdw.hpp"
-#include "pgducklake/ducklake_table.hpp"
-#include "pgducklake/ducklake_types.hpp"
-#include "pgducklake/functions.hpp"
+#include "pgducklake/write/copy_from.hpp"
+#include "pgducklake/catalog/create_options.hpp"
+#include "pgducklake/write/direct_insert.hpp"
+#include "pgducklake/worker/duckdb_manager.hpp"
+#include "pgducklake/worker/ducklake_worker.hpp"
+#include "pgducklake/catalog/ducklake_fdw.hpp"
+#include "pgducklake/catalog/ducklake_table.hpp"
+#include "pgducklake/types/ducklake_types.hpp"
+#include "pgducklake/catalog/functions.hpp"
 #include "pgducklake/guc.hpp"
-#include "pgducklake/sorted_by.hpp"
-#include "pgducklake/volatile_buffer.hpp"
+#include "pgducklake/catalog/sorted_by.hpp"
+#include "pgducklake/write/volatile_buffer.hpp"
 
 #include <string>
 
-#include "pgddb/pgddb_planner.hpp"
-#include "pgddb/pgddb_table_am.hpp"
+#include "pgducklake/planner/planner.hpp"
+#include "pgducklake/planner/table_am.hpp"
 
 extern "C" {
 #include "postgres.h"
@@ -46,10 +46,10 @@ extern "C" {
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
 
-#include "pgddb/pgddb_ruleutils.h"
+#include "pgducklake/planner/ruleutils.h"
 }
 
-#include "pgddb/pgddb_node.hpp"
+#include "pgducklake/planner/custom_scan.hpp"
 
 namespace {
 

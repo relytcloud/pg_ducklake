@@ -3,15 +3,15 @@
  */
 
 #include "pgducklake/constants.hpp"
-#include "pgducklake/duckdb_manager.hpp"
-#include "pgducklake/direct_insert/native_inline_writer.hpp"
-#include "pgducklake/direct_insert/native_writer_queue.hpp"
-#include "pgducklake/pgducklake_metadata_manager.hpp"
+#include "pgducklake/worker/duckdb_manager.hpp"
+#include "pgducklake/write/native_inline_writer.hpp"
+#include "pgducklake/write/native_writer_queue.hpp"
+#include "pgducklake/catalog/metadata_manager.hpp"
 
 #include <storage/ducklake_metadata_manager.hpp>
 
-#include "pgddb/pgddb_node.hpp"
-#include "pgddb/utility/cpp_wrapper.hpp"
+#include "pgducklake/planner/custom_scan.hpp"
+#include "pgducklake/pg/cpp_wrapper.hpp"
 
 extern "C" {
 #include "postgres.h"
