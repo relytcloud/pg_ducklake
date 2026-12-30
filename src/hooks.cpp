@@ -347,8 +347,10 @@ QueryReferencesDucklakeTable(Node *node, void *context) {
 #endif
 }
 
-static bool
-QueryReferencesDucklakeOnlyFunc(Node *node, void *context) {
+} // namespace
+
+bool
+pgducklake::QueryReferencesDucklakeOnlyFunc(Node *node, void *context) {
 	if (node == NULL)
 		return false;
 
@@ -378,6 +380,8 @@ QueryReferencesDucklakeOnlyFunc(Node *node, void *context) {
 	return expression_tree_walker(node, (bool (*)())((void *)QueryReferencesDucklakeOnlyFunc), context);
 #endif
 }
+
+namespace {
 
 static bool
 FindSystemColumn(Node *node, void *context) {
@@ -512,7 +516,7 @@ DucklakePlannerHook(Query *parse, const char *query_string, int cursor_options, 
 
 	/* Any ducklake-AM table or ducklake-only function routes the whole
 	 * query to DuckDB via the CustomScan. */
-	bool refs_ducklake_only_func = QueryReferencesDucklakeOnlyFunc((Node *)parse, NULL);
+	bool refs_ducklake_only_func = pgducklake::QueryReferencesDucklakeOnlyFunc((Node *)parse, NULL);
 	if (QueryReferencesDucklakeTable((Node *)parse, NULL) || refs_ducklake_only_func ||
 	    pgducklake::QueryReferencesDucklakeForeignTable(parse)) {
 		if (parse->commandType != CMD_SELECT &&
@@ -544,7 +548,7 @@ FindDucklakeInsertQuery(Plan *plan, bool *is_native) {
 
 	if (IsA(plan, CustomScan)) {
 		CustomScan *scan = castNode(CustomScan, plan);
-		if (scan->methods && strcmp(scan->methods->CustomName, "DuckLakeDirectInsert") == 0) {
+		if (scan->methods == &pgducklake::direct_insert_scan_methods) {
 			Node *query = (Node *)llast(scan->custom_private);
 			if (query && IsA(query, Query)) {
 				*is_native = true;
@@ -656,19 +660,9 @@ RewriteDuckdbRowViewStmt(ViewStmt *stmt, PlannedStmt *pstmt, const char *query_s
 	if (exprType((Node *)tle->expr) != duckdb_row_oid)
 		return;
 
-	Plan *plan = nullptr;
-	PG_TRY();
-	{
-		plan = pgducklake::PlanNode((Query *)copyObjectImpl(viewParse), CURSOR_OPT_PARALLEL_OK, /*throw_error=*/true)
-		           ->planTree;
-	}
-	PG_CATCH();
-	{
-		// Surface plan errors (e.g. bad snapshot version) as CREATE VIEW errors.
-		PG_RE_THROW();
-	}
-	PG_END_TRY();
-
+	// A plan error (e.g. a bad snapshot version) fails the CREATE VIEW.
+	Plan *plan = pgducklake::PlanNode((Query *)copyObjectImpl(viewParse), CURSOR_OPT_PARALLEL_OK, /*throw_error=*/true)
+	                 ->planTree;
 	if (!plan)
 		return;
 
@@ -735,7 +729,7 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 		if (call->funcexpr && pgducklake::IsDucklakeOnlyFunction(call->funcexpr->funcid)) {
 			// The worker's metadata requests need an active snapshot; the utility
 			// hook fires before any planner pass, so push one for the call.
-			std::string query = pgducklake::Ruleutils::get_calldef(call);
+			std::string query = pgducklake::GetCallDef(call);
 			elog(DEBUG2, "[PGDuckLake] Executing CALL: %s", query.c_str());
 			PushActiveSnapshot(GetTransactionSnapshot());
 			try {
@@ -786,7 +780,7 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 		IndexStmt *idx = castNode(IndexStmt, parsetree);
 		if (idx->accessMethod && strcmp(idx->accessMethod, PGDUCKLAKE_SORTED_AM) == 0) {
 			// Validate + deparse before PG creates the catalog index, then apply the sort to DuckDB.
-			std::string query = pgducklake::Ruleutils::get_create_sorted_index_def(idx);
+			std::string query = pgducklake::GetCreateSortedIndexDef(idx);
 			prev_process_utility_hook(pstmt, query_string, read_only_tree, context, params, query_env, dest, qc);
 			pgducklake::ApplyCreateSortedIndex(query);
 			return;
@@ -891,11 +885,6 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 } // namespace
 
 namespace pgducklake {
-
-bool
-QueryReferencesDucklakeOnlyFunc(const Query *query) {
-	return ::QueryReferencesDucklakeOnlyFunc((Node *)query, NULL);
-}
 
 void
 InitHooks() {

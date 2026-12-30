@@ -76,13 +76,9 @@ std::string DuckDBErrorMessage(const std::exception &e);
 /* Inside ereport(): gives the error the SQLSTATE, detail and hint of the DuckDB exception. */
 int DuckDBErrorFields(const std::exception &e);
 
-} // namespace pgducklake
-
 /* Backend: attach its DuckLake catalog in the worker again (CREATE EXTENSION, ALTER EXTENSION UPDATE). */
 // migrate: upgrade a 1.0-format catalog to format 1.1 while attaching.
-void ducklake_attach_catalog(bool migrate = false);
-
-namespace pgducklake {
+void AttachCatalog(bool migrate = false);
 
 /* _PG_init: transaction callbacks that keep SAVEPOINT away from a worker transaction. */
 void InitXactCallbacks();

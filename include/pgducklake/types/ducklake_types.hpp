@@ -4,7 +4,7 @@
 
 namespace pgducklake {
 
-// Cached per-process; returns InvalidOid before CREATE EXTENSION runs.
+// Cached; InvalidOid before CREATE EXTENSION runs.
 Oid DucklakeNamespaceOid();
 Oid DuckdbRowOid();
 Oid UnresolvedTypeOid();

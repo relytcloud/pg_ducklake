@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cstdint>
 #include <string>
 
 #include "pgducklake/pg/declarations.hpp" // Oid, Relation
@@ -11,25 +10,18 @@ struct RenameStmt;
 
 namespace pgducklake {
 
-// DuckDB DDL deparser: turns a Postgres relation or an ALTER / RENAME / CALL /
+// DuckDB DDL deparsers: turn a Postgres relation or an ALTER / RENAME / CALL /
 // CREATE INDEX parsetree into the equivalent DuckDB statement.
-class Ruleutils {
-public:
-	// CREATE TABLE emits schema, defaults, NOT NULL / CHECK; no UNIQUE/PK.
-	std::string get_tabledef(Oid relation_id);
-	std::string get_alter_tabledef(Oid relation_oid, AlterTableStmt *alter_stmt);
-	std::string get_rename_relationdef(Oid relation_oid, RenameStmt *rename_stmt);
 
-	// Deparse a CALL of a ducklake-only procedure into the DuckDB statement.
-	static std::string get_calldef(CallStmt *call);
+// CREATE TABLE emits schema, defaults, NOT NULL / CHECK; no UNIQUE/PK.
+std::string GetTableDef(Oid relation_oid);
+std::string GetAlterTableDef(Oid relation_oid, AlterTableStmt *alter_stmt);
+std::string GetRenameRelationDef(Oid relation_oid, RenameStmt *rename_stmt);
 
-	// Deparse CREATE INDEX ... USING ducklake_sorted to "ALTER TABLE <rel> SET SORTED BY (...)".
-	static std::string get_create_sorted_index_def(IndexStmt *stmt);
+// Deparse a CALL of a ducklake-only procedure into the DuckDB statement.
+std::string GetCallDef(CallStmt *call);
 
-private:
-	// Map a PG type to its DuckDB CREATE TABLE type name. Return a palloc'd name,
-	// or nullptr to fall through to PG's format_type_with_typemod.
-	char *column_type_name(Oid type_oid, int32_t typemod);
-};
+// Deparse CREATE INDEX ... USING ducklake_sorted to "ALTER TABLE <rel> SET SORTED BY (...)".
+std::string GetCreateSortedIndexDef(IndexStmt *stmt);
 
 } // namespace pgducklake

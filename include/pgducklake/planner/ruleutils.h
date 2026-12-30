@@ -49,19 +49,13 @@ SubscriptingRef *pgducklake_strip_first_subscript(SubscriptingRef *sbsref, Strin
 char *pgducklake_write_row_refname(StringInfo buf, char *refname, bool is_top_level);
 
 bool pgducklake_is_not_default_expr(Node *node, void *context);
-bool is_system_sampling(const char *tsm_name, int num_args);
-bool is_bernoulli_sampling(const char *tsm_name, int num_args);
 void pgducklake_add_tablesample_percent(const char *tsm_name, StringInfo buf, int num_args);
 
 char *pgducklake_relation_name(Oid relid);
 char *pgducklake_query_relation_name(Oid relid);
 char *pgducklake_get_querydef(Query *);
 
-/*
- * CREATE/ALTER/RENAME TABLE deparsers and their customization points live on
- * pgducklake::Ruleutils in pgducklake/planner/ddl_ruleutils.hpp, called directly rather than
- * through this (C) vendored-ruleutils surface.
- */
+/* The CREATE/ALTER/RENAME TABLE deparsers are C++: pgducklake/planner/ddl_ruleutils.hpp. */
 
 #ifdef __cplusplus
 }

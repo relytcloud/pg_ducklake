@@ -2,11 +2,17 @@
  * pgducklake.cpp -- PostgreSQL extension bootstrap entry points.
  */
 
+#include "pgducklake/catalog/ducklake_fdw.hpp"
+#include "pgducklake/catalog/ducklake_secret.hpp"
 #include "pgducklake/constants.hpp"
+#include "pgducklake/guc.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
+#include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/worker/metadata_manager.hpp"
+#include "pgducklake/write/direct_insert.hpp"
 #include "pgducklake/write/native_inline_writer.hpp"
 #include "pgducklake/write/native_writer_queue.hpp"
+#include "pgducklake/write/volatile_buffer.hpp"
 
 #include <storage/ducklake_metadata_manager.hpp>
 
@@ -24,16 +30,9 @@ extern "C" {
 
 namespace pgducklake {
 
-// Bootstrap entry points wired up by _PG_init; declared here since it is their only caller.
-void InitGUCs();
+// Defined in files without a header of their own.
 void InitMaintenanceWorker();
-void InitDuckdbWorker();
-void InitDirectInsertStatsShmem();
-void RegisterDirectInsertNode();
 void InitHooks();
-void InitVolatileBuffer();
-void InitFDW();
-void InitSecrets();
 
 } // namespace pgducklake
 
@@ -65,7 +64,7 @@ _PG_init(void) {
 	pgducklake::InitDirectInsertStatsShmem();
 	pgducklake::InitNativeWriterStatsShmem();
 	pgducklake::InitNativeWriterQueueShmem();
-	pgducklake::InitNode("DuckLakeScan");
+	pgducklake::RegisterScanNode();
 	pgducklake::RegisterDirectInsertNode();
 	pgducklake::InitHooks();
 	pgducklake::InitXactCallbacks();
@@ -93,7 +92,7 @@ DECLARE_PG_FUNCTION(ducklake_initialize) {
 		        (errcode(ERRCODE_DUPLICATE_SCHEMA), errmsg("DuckLake reserved schema \"ducklake\" is already in use")));
 	}
 
-	ducklake_attach_catalog();
+	pgducklake::AttachCatalog();
 	PG_RETURN_VOID();
 }
 
@@ -121,7 +120,7 @@ DECLARE_PG_FUNCTION(ducklake_upgrade_ducklake_1_0_to_1_1) {
 		PG_RETURN_VOID();
 	}
 
-	ducklake_attach_catalog(true);
+	pgducklake::AttachCatalog(true);
 	PG_RETURN_VOID();
 }
 

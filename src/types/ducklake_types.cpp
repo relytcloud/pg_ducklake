@@ -239,16 +239,6 @@ pgducklake_strip_first_subscript(SubscriptingRef *sbsref, StringInfo buf) {
 
 namespace pgducklake {
 
-// Map ducklake.variant to "VARIANT" in the CREATE TABLE deparser so DuckDB stores
-// LogicalTypeId::VARIANT instead of falling back to VARCHAR.
-char *
-Ruleutils::column_type_name(Oid type_oid, int32_t /*typemod*/) {
-	if (OidIsValid(type_oid) && type_oid == VariantOid()) {
-		return pstrdup("VARIANT");
-	}
-	return NULL;
-}
-
 // Render a CALL argument Datum as a DuckDB SQL literal. Numeric types print
 // bare; everything else is single-quoted via DuckDB's KeywordHelper.
 static std::string
@@ -284,7 +274,7 @@ DatumToSqlLiteral(Datum value, Oid type_oid, bool isnull) {
 // Deparse a CALL of a ducklake-only procedure into the DuckDB statement
 // "CALL pgducklake.<proc>(args, named => ...)".
 std::string
-Ruleutils::get_calldef(CallStmt *call) {
+GetCallDef(CallStmt *call) {
 	FuncExpr *funcexpr = call->funcexpr;
 
 	char *proc_name = get_func_name(funcexpr->funcid);

@@ -24,10 +24,6 @@ extern "C" {
 
 namespace pgducklake {
 
-CustomScanMethods scan_methods;
-
-static CustomExecMethods scan_exec_methods;
-
 typedef struct DuckdbScanState {
 	CustomScanState css; /* must be first field */
 	const CustomScan *custom_scan;
@@ -82,6 +78,27 @@ static void Duckdb_EndCustomScan(CustomScanState *node);
 static void Duckdb_ReScanCustomScan(CustomScanState *node);
 static void Duckdb_ExplainCustomScan(CustomScanState *node, List *ancestors, ExplainState *es);
 static inline void formatDuckDbPlanForPG(const char *duckdb_plan, ExplainState *es);
+
+static CustomExecMethods scan_exec_methods = {
+    .CustomName = "DuckLakeScan",
+    .BeginCustomScan = Duckdb_BeginCustomScan,
+    .ExecCustomScan = Duckdb_ExecCustomScan,
+    .EndCustomScan = Duckdb_EndCustomScan,
+    .ReScanCustomScan = Duckdb_ReScanCustomScan,
+    .MarkPosCustomScan = NULL,
+    .RestrPosCustomScan = NULL,
+    .EstimateDSMCustomScan = NULL,
+    .InitializeDSMCustomScan = NULL,
+    .ReInitializeDSMCustomScan = NULL,
+    .InitializeWorkerCustomScan = NULL,
+    .ShutdownCustomScan = NULL,
+    .ExplainCustomScan = Duckdb_ExplainCustomScan,
+};
+
+CustomScanMethods scan_methods = {
+    .CustomName = "DuckLakeScan",
+    .CreateCustomScanState = Duckdb_CreateCustomScanState,
+};
 
 static Node *
 Duckdb_CreateCustomScanState(CustomScan *cscan) {
@@ -367,27 +384,8 @@ Duckdb_ExplainCustomScan(CustomScanState *node, List * /*ancestors*/, ExplainSta
 }
 
 void
-InitNode(const char *custom_scan_name) {
-	memset(&scan_methods, 0, sizeof(scan_methods));
-	scan_methods.CustomName = custom_scan_name;
-	scan_methods.CreateCustomScanState = Duckdb_CreateCustomScanState;
+RegisterScanNode() {
 	RegisterCustomScanMethods(&scan_methods);
-
-	memset(&scan_exec_methods, 0, sizeof(scan_exec_methods));
-	scan_exec_methods.CustomName = custom_scan_name;
-
-	scan_exec_methods.BeginCustomScan = Duckdb_BeginCustomScan;
-	scan_exec_methods.ExecCustomScan = Duckdb_ExecCustomScan;
-	scan_exec_methods.EndCustomScan = Duckdb_EndCustomScan;
-	scan_exec_methods.ReScanCustomScan = Duckdb_ReScanCustomScan;
-
-	scan_exec_methods.EstimateDSMCustomScan = NULL;
-	scan_exec_methods.InitializeDSMCustomScan = NULL;
-	scan_exec_methods.ReInitializeDSMCustomScan = NULL;
-	scan_exec_methods.InitializeWorkerCustomScan = NULL;
-	scan_exec_methods.ShutdownCustomScan = NULL;
-
-	scan_exec_methods.ExplainCustomScan = Duckdb_ExplainCustomScan;
 }
 
 } // namespace pgducklake

@@ -11,6 +11,7 @@
 #include "pgducklake/planner/ddl_ruleutils.hpp"
 #include "pgducklake/planner/planner.hpp"
 #include "pgducklake/types/conversion.hpp"
+#include "pgducklake/types/ducklake_types.hpp"
 #include "pgducklake/write/volatile_buffer.hpp"
 
 extern "C" {
@@ -250,12 +251,12 @@ pgducklake_is_not_default_expr(Node *node, void *context) {
 #endif
 }
 
-bool
+static bool
 is_system_sampling(const char *tsm_name, int num_args) {
 	return (pg_strcasecmp(tsm_name, "system") == 0) && (num_args == 1);
 }
 
-bool
+static bool
 is_bernoulli_sampling(const char *tsm_name, int num_args) {
 	return (pg_strcasecmp(tsm_name, "bernoulli") == 0) && (num_args == 1);
 }
@@ -370,7 +371,7 @@ namespace pgducklake {
  * they would trigger PG index creation.
  */
 std::string
-Ruleutils::get_tabledef(Oid relation_oid) {
+GetTableDef(Oid relation_oid) {
 	Relation relation = relation_open(relation_oid, AccessShareLock);
 	const char *relation_name = pgducklake_relation_name(relation_oid);
 	const char *postgres_schema_name = get_namespace_name_or_temp(relation->rd_rel->relnamespace);
@@ -419,9 +420,10 @@ Ruleutils::get_tabledef(Oid relation_oid) {
 		auto duck_type = pgducklake::ConvertPostgresToDuckColumnType(column);
 		pgducklake::GetPostgresDuckDBType(duck_type, true);
 
-		const char *column_type_name = this->column_type_name(column->atttypid, column->atttypmod);
-		if (column_type_name == NULL)
-			column_type_name = format_type_with_typemod(column->atttypid, column->atttypmod);
+		// DuckDB stores ducklake.variant as VARIANT, not as VARCHAR.
+		const char *column_type_name = column->atttypid == pgducklake::VariantOid()
+		                                   ? "VARIANT"
+		                                   : format_type_with_typemod(column->atttypid, column->atttypmod);
 
 		if (first_column_printed) {
 			appendStringInfoString(&buffer, ", ");
@@ -505,7 +507,7 @@ Ruleutils::get_tabledef(Oid relation_oid) {
 }
 
 std::string
-Ruleutils::get_rename_relationdef(Oid relation_oid, RenameStmt *rename_stmt) {
+GetRenameRelationDef(Oid relation_oid, RenameStmt *rename_stmt) {
 	if (rename_stmt->renameType != OBJECT_TABLE && rename_stmt->renameType != OBJECT_VIEW &&
 	    rename_stmt->renameType != OBJECT_COLUMN) {
 		elog(ERROR, "Only renaming tables and columns is supported in DuckDB");
@@ -544,7 +546,7 @@ Ruleutils::get_rename_relationdef(Oid relation_oid, RenameStmt *rename_stmt) {
  * subcommand is emitted as its own ALTER TABLE.
  */
 std::string
-Ruleutils::get_alter_tabledef(Oid relation_oid, AlterTableStmt *alter_stmt) {
+GetAlterTableDef(Oid relation_oid, AlterTableStmt *alter_stmt) {
 	Relation relation = relation_open(relation_oid, AccessShareLock);
 	const char *relation_name = pgducklake_relation_name(relation_oid);
 

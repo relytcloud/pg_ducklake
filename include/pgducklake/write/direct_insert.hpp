@@ -29,6 +29,12 @@ void RejectParameterizedUnnestFallback(Query *parse);
 
 PlannedStmt *TryCreateDirectInsertPlan(Query *parse);
 
+// The plan node of TryCreateDirectInsertPlan; its custom_private ends with the INSERT's Query.
+extern CustomScanMethods direct_insert_scan_methods;
+void RegisterDirectInsertNode();
+
+void InitDirectInsertStatsShmem();
+
 // Must be called on DuckDB recycle: table_id/schema_version may change.
 void ResetDirectInsertCaches();
 

@@ -174,7 +174,7 @@ DECLARE_PG_FUNCTION(ducklake_set_sort) {
 		elog(ERROR, "sorted_by cannot be NULL");
 
 	Oid relid = PG_GETARG_OID(0);
-	EnsureDuckLakeTable(relid);
+	pgducklake::EnsureDuckLakeTable(relid);
 
 	ArrayType *arr = PG_GETARG_ARRAYTYPE_P(1);
 	if (ARR_NDIM(arr) == 0)
@@ -222,7 +222,7 @@ DECLARE_PG_FUNCTION(ducklake_reset_sort) {
 		elog(ERROR, "table cannot be NULL");
 
 	Oid relid = PG_GETARG_OID(0);
-	EnsureDuckLakeTable(relid);
+	pgducklake::EnsureDuckLakeTable(relid);
 
 	std::string query = std::string("ALTER TABLE ") + pgducklake_relation_name(relid) + " RESET SORTED BY";
 
@@ -361,7 +361,7 @@ NodeToSQL(Node *node) {
 } // anonymous namespace
 
 std::string
-Ruleutils::get_create_sorted_index_def(IndexStmt *stmt) {
+GetCreateSortedIndexDef(IndexStmt *stmt) {
 	if (stmt->concurrent)
 		ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 		                errmsg("CONCURRENTLY is not supported for ducklake_sorted indexes")));

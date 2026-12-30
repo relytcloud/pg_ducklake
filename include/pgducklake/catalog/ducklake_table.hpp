@@ -2,11 +2,10 @@
 
 #include "pgducklake/pg/declarations.hpp"
 
-extern "C" {
-void EnsureDuckLakeTable(Oid relid);
-}
-
 namespace pgducklake {
+
+/* ERROR unless `relid` is a DuckLake table. */
+void EnsureDuckLakeTable(Oid relid);
 
 /* True for a table that uses the ducklake table access method. */
 bool IsDucklakeRelation(Relation rel);

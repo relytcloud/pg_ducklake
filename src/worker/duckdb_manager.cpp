@@ -56,7 +56,7 @@ extern "C" {
 #include "pgducklake/pg/cpp_wrapper.hpp"
 
 void
-ducklake_attach_catalog(bool migrate) {
+pgducklake::AttachCatalog(bool migrate) {
 	duckdb::string options;
 	if (migrate) {
 		options += ", DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION true";

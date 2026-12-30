@@ -1760,7 +1760,7 @@ DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefi
 	}
 	// A ducklake-only function (it may write, even while it is bound) is planned and run in a
 	// transaction that ends with this one.
-	bool forces_transaction = QueryReferencesDucklakeOnlyFunc(query);
+	bool forces_transaction = QueryReferencesDucklakeOnlyFunc((Node *)query, NULL);
 
 	std::string sql = DeparseForWorker(query);
 	if (explains) {

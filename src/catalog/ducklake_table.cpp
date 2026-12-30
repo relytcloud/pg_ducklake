@@ -625,7 +625,7 @@ DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
 	const char *table_path = pending.has_table_path ? pending.table_path.c_str() : pgducklake::default_table_path;
 	pgducklake::PermittedTablePath(table_path, true);
 
-	std::string create_table_ddl(pgducklake::Ruleutils().get_tabledef(relid));
+	std::string create_table_ddl(pgducklake::GetTableDef(relid));
 	elog(DEBUG1, "Creating DuckLake table: %s", create_table_ddl.c_str());
 
 	pgducklake::QueryInWorker(create_table_ddl, /*user_sql=*/false, /*force_transaction=*/false, table_path);
@@ -734,17 +734,6 @@ DECLARE_PG_FUNCTION(ducklake_drop_table_trigger) {
 	AtEOXact_GUC(false, save_nestlevel);
 	SPI_finish();
 	PG_RETURN_NULL();
-}
-
-void
-EnsureDuckLakeTable(Oid relid) {
-	Relation rel = relation_open(relid, AccessShareLock);
-	bool is_ducklake = pgducklake::IsDucklakeRelation(rel);
-	relation_close(rel, AccessShareLock);
-
-	if (!is_ducklake)
-		ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
-		                errmsg("table \"%s\" is not a DuckLake table", get_rel_name(relid))));
 }
 
 static const char *
@@ -857,7 +846,7 @@ DECLARE_PG_FUNCTION(ducklake_alter_table_trigger) {
 
 	std::string ddl_str;
 	if (IsA(parsetree, RenameStmt)) {
-		ddl_str = pgducklake::Ruleutils().get_rename_relationdef(relid, (RenameStmt *)parsetree);
+		ddl_str = pgducklake::GetRenameRelationDef(relid, (RenameStmt *)parsetree);
 	} else if (IsA(parsetree, AlterTableStmt)) {
 		AlterTableStmt *filtered = FilterSkippedMissingOkAlters((AlterTableStmt *)parsetree, collected);
 		if (filtered->cmds == NIL) {
@@ -865,7 +854,7 @@ DECLARE_PG_FUNCTION(ducklake_alter_table_trigger) {
 			SPI_finish();
 			PG_RETURN_NULL();
 		}
-		ddl_str = pgducklake::Ruleutils().get_alter_tabledef(relid, filtered);
+		ddl_str = pgducklake::GetAlterTableDef(relid, filtered);
 	} else {
 		elog(ERROR, "Unexpected parsetree type in ALTER TABLE trigger: %d", nodeTag(parsetree));
 	}
@@ -1258,6 +1247,17 @@ IsDucklakeRelation(Oid relid) {
 	bool is_ducklake = IsDucklakeRelation(rel);
 	RelationClose(rel);
 	return is_ducklake;
+}
+
+void
+EnsureDuckLakeTable(Oid relid) {
+	Relation rel = relation_open(relid, AccessShareLock);
+	bool is_ducklake = IsDucklakeRelation(rel);
+	relation_close(rel, AccessShareLock);
+
+	if (!is_ducklake)
+		ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
+		                errmsg("table \"%s\" is not a DuckLake table", get_rel_name(relid))));
 }
 
 } // namespace pgducklake

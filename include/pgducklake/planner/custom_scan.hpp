@@ -8,6 +8,6 @@ extern "C" {
 namespace pgducklake {
 
 extern CustomScanMethods scan_methods;
-void InitNode(const char *custom_scan_name);
+void RegisterScanNode();
 
 } // namespace pgducklake

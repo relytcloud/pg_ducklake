@@ -162,7 +162,7 @@ static CustomExecMethods direct_insert_exec_methods = {
     .ExplainCustomScan = DirectInsert_ExplainCustomScan,
 };
 
-static CustomScanMethods direct_insert_scan_methods = {
+CustomScanMethods direct_insert_scan_methods = {
     .CustomName = "DuckLakeDirectInsert",
     .CreateCustomScanState = DirectInsert_CreateCustomScanState,
 };
