@@ -60,6 +60,7 @@ test: data_change_feed
 test: list_files
 test: freeze
 test: metadata_sync
+test: metadata_sync_sort_keys
 test: fdw
 test: frozen_fdw
 test: connection_string

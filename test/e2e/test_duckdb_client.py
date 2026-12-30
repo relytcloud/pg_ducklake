@@ -2108,3 +2108,31 @@ async def test_duckdb_filters_over_direct_insert_stats(local_lake, pg):
         ).fetchone() == (2,)
     finally:
         ddb.close()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "the reverse sync runs in an AFTER INSERT row trigger on ducklake_snapshot, and a DuckLake commit "
+        "inserts that row before the rows the sync reads, so nothing a real client does is mirrored yet"
+    ),
+)
+async def test_external_ddl_is_mirrored(local_lake, pg):
+    """Tables and sort keys an external DuckDB client creates appear in pg_class."""
+    ddb = local_lake.duckdb()
+    try:
+        ddb.execute('CREATE TABLE lake.public.ext ("MixedCase" INTEGER, plain VARCHAR)')
+        ddb.execute("ALTER TABLE lake.public.ext SET SORTED BY (mixedcase DESC, plain)")
+    finally:
+        ddb.close()
+    assert await pg.fetchval("SELECT to_regclass('public.ext') IS NOT NULL")
+    assert await pg.fetchval(
+        """
+        SELECT pg_get_indexdef(i.indexrelid)
+        FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am a ON a.oid = c.relam
+        WHERE i.indrelid = 'public.ext'::regclass AND a.amname = 'ducklake_sorted'
+        """
+    ) == (
+        'CREATE INDEX "ext_MixedCase_plain_idx" ON public.ext USING ducklake_sorted '
+        '("MixedCase" DESC NULLS LAST, plain)'
+    )

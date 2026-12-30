@@ -577,15 +577,53 @@ HandleDropSortedIndex(const std::vector<SortedIndexDrop> &drops) {
 
 namespace {
 
-/* Index the table on the sort keys collected in idx_cols, then empty idx_cols. */
+/* The table column a DuckDB sort expression names, or NULL when it is not a plain column reference. */
+const char *
+SortKeyColumn(Oid relid, const char *expression) {
+	StringInfoData name;
+	initStringInfo(&name);
+	if (expression[0] == '"') {
+		const char *p = expression + 1;
+		for (; *p && (*p != '"' || *++p == '"'); p++)
+			appendStringInfoChar(&name, *p);
+		/* p is past the closing quote, or at the end of an unterminated name */
+		if (*p != '\0' || p[-1] != '"' || name.len == 0)
+			return NULL;
+	} else {
+		if (strspn(expression, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != strlen(expression))
+			return NULL;
+		appendStringInfoString(&name, expression);
+	}
+
+	/* DuckDB matches column names without regard to case. */
+	const char *column = NULL;
+	Relation rel = relation_open(relid, AccessShareLock);
+	TupleDesc desc = RelationGetDescr(rel);
+	for (int i = 0; i < desc->natts; i++) {
+		Form_pg_attribute attr = TupleDescAttr(desc, i);
+		if (attr->attisdropped || pg_strcasecmp(NameStr(attr->attname), name.data) != 0)
+			continue;
+		column = pstrdup(NameStr(attr->attname));
+		if (strcmp(column, name.data) == 0)
+			break;
+	}
+	relation_close(rel, AccessShareLock);
+	return column;
+}
+
+/* Index the table on the sort keys in idx_cols, or on nothing when a key is unmirrored; then empty idx_cols. */
 void
-CreateSyncedSortedIndex(const char *schema_name, const char *table_name, StringInfo idx_cols) {
-	if (idx_cols->len == 0)
-		return;
-	Oid nsp_oid = get_namespace_oid(schema_name, true);
-	Oid relid = OidIsValid(nsp_oid) ? get_relname_relid(table_name, nsp_oid) : InvalidOid;
-	if (OidIsValid(relid))
+CreateSyncedSortedIndex(Oid relid, StringInfo idx_cols, const char *unmirrored) {
+	if (OidIsValid(relid) && unmirrored) {
+		DropSortedIndexForTable(relid);
+		ereport(
+		    WARNING,
+		    (errmsg("sort key \"%s\" of DuckLake table \"%s\" is not mirrored as a ducklake_sorted index", unmirrored,
+		            quote_qualified_identifier(get_namespace_name(get_rel_namespace(relid)), get_rel_name(relid))),
+		     errdetail("Only sort keys made of plain column references are mirrored.")));
+	} else if (OidIsValid(relid) && idx_cols->len > 0) {
 		CreateSortedIndexForTable(relid, idx_cols->data);
+	}
 	resetStringInfo(idx_cols);
 }
 
@@ -643,6 +681,8 @@ SyncSortKeys(const char *sid) {
 
 	const char *prev_schema = "";
 	const char *prev_table = "";
+	Oid relid = InvalidOid;
+	const char *unmirrored = NULL;
 	StringInfoData idx_cols;
 	initStringInfo(&idx_cols);
 	for (uint64 i = 0; i < nsort_keys; ++i) {
@@ -660,20 +700,31 @@ SyncSortKeys(const char *sid) {
 		const char *null_order = SPI_getvalue(tup, td, 5);
 
 		if (strcmp(schema_name, prev_schema) != 0 || strcmp(table_name, prev_table) != 0) {
-			CreateSyncedSortedIndex(prev_schema, prev_table, &idx_cols);
+			CreateSyncedSortedIndex(relid, &idx_cols, unmirrored);
 			prev_schema = schema_name;
 			prev_table = table_name;
+			Oid nsp_oid = get_namespace_oid(schema_name, true);
+			relid = OidIsValid(nsp_oid) ? get_relname_relid(table_name, nsp_oid) : InvalidOid;
+			unmirrored = NULL;
+		}
+		if (!OidIsValid(relid) || unmirrored)
+			continue;
+
+		const char *column = SortKeyColumn(relid, expression);
+		if (!column) {
+			unmirrored = expression;
+			continue;
 		}
 
 		if (idx_cols.len > 0)
 			appendStringInfoString(&idx_cols, ", ");
-		appendStringInfo(&idx_cols, "%s %s", expression, direction);
+		appendStringInfo(&idx_cols, "%s %s", quote_identifier(column), strcmp(direction, "DESC") == 0 ? "DESC" : "ASC");
 		if (null_order && strcmp(null_order, "NULLS_FIRST") == 0)
 			appendStringInfoString(&idx_cols, " NULLS FIRST");
 		else if (null_order && strcmp(null_order, "NULLS_LAST") == 0)
 			appendStringInfoString(&idx_cols, " NULLS LAST");
 	}
-	CreateSyncedSortedIndex(prev_schema, prev_table, &idx_cols);
+	CreateSyncedSortedIndex(relid, &idx_cols, unmirrored);
 
 	for (uint64 i = 0; i < nresets; ++i) {
 		char *schema = SPI_getvalue(resets->vals[i], resets->tupdesc, 1);
