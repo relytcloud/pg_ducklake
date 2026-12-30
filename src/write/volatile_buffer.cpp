@@ -7,11 +7,9 @@
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
 
-#include <string>
-#include <vector>
+#include <initializer_list>
 
-#include <duckdb/common/string_util.hpp>
-#include <duckdb/parser/keyword_helper.hpp>
+#include <duckdb/common/sql_identifier.hpp>
 
 extern "C" {
 #include "postgres.h"
@@ -83,9 +81,15 @@ constexpr const char *kVirtualColumns[] = {"rowid", "snapshot_id", "filename", "
 constexpr AttrNumber kFileRowIdAttno = SelfItemPointerAttributeNumber; /* "ctid" */
 constexpr AttrNumber kBufferVidAttno = TableOidAttributeNumber;        /* "tableoid" */
 
-std::string
+/* A relation of the ducklake schema, as PostgreSQL SQL. */
+char *
+QualifiedName(const char *name) {
+	return quote_qualified_identifier(PGDUCKLAKE_PG_SCHEMA, name);
+}
+
+char *
 QualifiedBufferName(Oid relid) {
-	return std::string(quote_qualified_identifier(PGDUCKLAKE_PG_SCHEMA, get_rel_name(relid)));
+	return QualifiedName(get_rel_name(relid));
 }
 
 bool
@@ -97,10 +101,10 @@ HasNoBlocks(Oid relid) {
 }
 
 void
-SpiExec(const std::string &query, int expected) {
-	int ret = SPI_exec(query.c_str(), 0);
+SpiExec(const char *query, int expected) {
+	int ret = SPI_exec(query, 0);
 	if (ret != expected)
-		elog(ERROR, "SPI_exec failed: %s: %s", SPI_result_code_string(ret), query.c_str());
+		elog(ERROR, "SPI_exec failed: %s: %s", SPI_result_code_string(ret), query);
 }
 
 struct BufferState {
@@ -208,7 +212,7 @@ VolatileQueryRelation(Oid relid) {
 		Form_pg_attribute attr = TupleDescAttr(desc, i);
 		if (attr->attisdropped)
 			continue;
-		appendStringInfo(&columns, "%s, ", quote_identifier(NameStr(attr->attname)));
+		appendStringInfo(&columns, "%s, ", duckdb::SQLIdentifier::ToString(NameStr(attr->attname)).c_str());
 	}
 	for (const char *virtual_column : kVirtualColumns) {
 		if (IsUserColumnName(rel, virtual_column))
@@ -313,12 +317,12 @@ VolatileDelete_BeginCustomScan(CustomScanState *node, EState *estate, int eflags
 }
 
 uint64
-SpiExecWithIds(const std::string &query, Datum ids, int expected) {
+SpiExecWithIds(const char *query, Datum ids, int expected) {
 	Oid argtypes[1] = {INT8ARRAYOID};
 	Datum args[1] = {ids};
-	int ret = SPI_execute_with_args(query.c_str(), 1, argtypes, args, NULL, false, 0);
+	int ret = SPI_execute_with_args(query, 1, argtypes, args, NULL, false, 0);
 	if (ret != expected)
-		elog(ERROR, "SPI_execute failed: %s: %s", SPI_result_code_string(ret), query.c_str());
+		elog(ERROR, "SPI_execute failed: %s: %s", SPI_result_code_string(ret), query);
 	return SPI_processed;
 }
 
@@ -377,13 +381,13 @@ ExecVolatileRowChanges(VolatileDeleteState *state, PlanState *child, const Volat
 
 	int active = ActiveSlot(state->relid);
 	SPI_connect();
-	uint64 removed = SpiExecWithIds("INSERT INTO " + QualifiedBufferName(buffer.delete_relid[active]) +
-	                                    " SELECT unnest($1) ON CONFLICT DO NOTHING",
+	uint64 removed = SpiExecWithIds(psprintf("INSERT INTO %s SELECT unnest($1) ON CONFLICT DO NOTHING",
+	                                         QualifiedBufferName(buffer.delete_relid[active])),
 	                                makeArrayResult(file_rows, CurrentMemoryContext), SPI_OK_INSERT);
 	Datum buffer_ids = makeArrayResult(buffer_rows, CurrentMemoryContext);
 	for (Oid data_relid : buffer.data_relid)
 		removed +=
-		    SpiExecWithIds("DELETE FROM " + QualifiedBufferName(data_relid) + " WHERE " + kVidColumn + " = ANY($1)",
+		    SpiExecWithIds(psprintf("DELETE FROM %s WHERE %s = ANY($1)", QualifiedBufferName(data_relid), kVidColumn),
 		                   buffer_ids, SPI_OK_DELETE);
 	SPI_finish();
 	/* A new version must replace exactly one old one, or the row would be duplicated. */
@@ -503,15 +507,15 @@ VolatileDelete_ExecCustomScan(CustomScanState *node) {
 
 	SPI_connect();
 	/* A join can return a victim more than once, and a concurrent DELETE may have tombstoned it first. */
-	processed += SpiExecWithIds("INSERT INTO " + QualifiedBufferName(buffer.delete_relid[ActiveSlot(state->relid)]) +
-	                                " SELECT DISTINCT unnest($1) ON CONFLICT DO NOTHING",
+	processed += SpiExecWithIds(psprintf("INSERT INTO %s SELECT DISTINCT unnest($1) ON CONFLICT DO NOTHING",
+	                                     QualifiedBufferName(buffer.delete_relid[ActiveSlot(state->relid)])),
 	                            makeArrayResult(file_rows, CurrentMemoryContext), SPI_OK_INSERT);
 	if (state->buffer_deletes == NIL) {
 		Datum vids = makeArrayResult(buffer_rows, CurrentMemoryContext);
 		for (Oid data_relid : buffer.data_relid)
-			processed +=
-			    SpiExecWithIds("DELETE FROM " + QualifiedBufferName(data_relid) + " WHERE " + kVidColumn + " = ANY($1)",
-			                   vids, SPI_OK_DELETE);
+			processed += SpiExecWithIds(
+			    psprintf("DELETE FROM %s WHERE %s = ANY($1)", QualifiedBufferName(data_relid), kVidColumn), vids,
+			    SPI_OK_DELETE);
 	}
 	SPI_finish();
 
@@ -775,31 +779,34 @@ GetVolatileBuffer(Oid relid, VolatileBuffer *buffer) {
 
 namespace {
 
-std::string
+/* Names of the buffer's relations, all in the ducklake schema. */
+char *
 BufferTableName(const char *kind, Oid relid, int slot) {
-	return "ducklake.volatile_" + std::string(kind) + "_" + std::to_string(relid) + "_" + std::to_string(slot);
+	return psprintf("volatile_%s_%u_%d", kind, relid, slot);
 }
 
-std::string
+char *
 VidSequenceName(Oid relid) {
-	return "ducklake.volatile_vid_" + std::to_string(relid);
+	return psprintf("volatile_vid_%u", relid);
 }
 
 /* The buffer's relations belong to the table: they are dropped with it and readable by the DuckLake roles. */
 void
-AttachToTable(Oid relid, const std::vector<std::string> &names, bool sequence) {
-	std::string roles;
+AttachToTable(Oid relid, List *names, bool sequence) {
+	StringInfoData roles;
+	initStringInfo(&roles);
 	for (const char *role : {superuser_role, writer_role, reader_role}) {
 		if (role && role[0] != '\0' && OidIsValid(get_role_oid(role, true)))
-			roles += std::string(roles.empty() ? "" : ", ") + quote_identifier(role);
+			appendStringInfo(&roles, "%s%s", roles.len > 0 ? ", " : "", quote_identifier(role));
 	}
 	ObjectAddress table = {RelationRelationId, relid, 0};
-	for (auto &name : names) {
-		if (!roles.empty())
-			SpiExec(std::string("GRANT ALL ON ") + (sequence ? "SEQUENCE " : "") + name + " TO " + roles,
+	ListCell *lc;
+	foreach (lc, names) {
+		const char *name = (const char *)lfirst(lc);
+		if (roles.len > 0)
+			SpiExec(psprintf("GRANT ALL ON %s%s TO %s", sequence ? "SEQUENCE " : "", QualifiedName(name), roles.data),
 			        SPI_OK_UTILITY);
-		ObjectAddress object = {RelationRelationId,
-		                        get_relname_relid(name.substr(name.find('.') + 1).c_str(), DucklakeNamespaceOid()), 0};
+		ObjectAddress object = {RelationRelationId, get_relname_relid(name, DucklakeNamespaceOid()), 0};
 		recordDependencyOn(&object, &table, DEPENDENCY_INTERNAL);
 	}
 }
@@ -811,32 +818,38 @@ AttachToTable(Oid relid, const std::vector<std::string> &names, bool sequence) {
  */
 void
 CreateDataTables(Oid relid) {
-	std::string columns;
-	std::vector<std::string> dropped;
+	StringInfoData columns;
+	initStringInfo(&columns);
+	List *dropped = NIL;
 	Relation rel = table_open(relid, AccessShareLock);
 	TupleDesc desc = RelationGetDescr(rel);
 	for (int i = 0; i < desc->natts; i++) {
 		Form_pg_attribute attr = TupleDescAttr(desc, i);
 		if (attr->attisdropped) {
-			dropped.push_back("__ducklake_dropped_" + std::to_string(attr->attnum));
-			columns += dropped.back() + " int, ";
+			dropped = lappend_int(dropped, attr->attnum);
+			appendStringInfo(&columns, "__ducklake_dropped_%d int, ", attr->attnum);
 			continue;
 		}
-		columns += std::string(quote_identifier(NameStr(attr->attname))) + " " +
-		           format_type_with_typemod(attr->atttypid, attr->atttypmod);
+		appendStringInfo(&columns, "%s %s", quote_identifier(NameStr(attr->attname)),
+		                 format_type_with_typemod(attr->atttypid, attr->atttypmod));
 		if (OidIsValid(attr->attcollation) && attr->attcollation != get_typcollation(attr->atttypid))
-			columns += std::string(" COLLATE ") + generate_collation_name(attr->attcollation);
-		columns += attr->attnotnull ? " NOT NULL, " : ", ";
+			appendStringInfo(&columns, " COLLATE %s", generate_collation_name(attr->attcollation));
+		appendStringInfoString(&columns, attr->attnotnull ? " NOT NULL, " : ", ");
 	}
 	table_close(rel, AccessShareLock);
 
-	std::vector<std::string> names = {BufferTableName("data", relid, 0), BufferTableName("data", relid, 1)};
-	for (auto &name : names) {
-		SpiExec("CREATE TABLE " + name + " (" + columns + kVidColumn + " bigint NOT NULL DEFAULT nextval('" +
-		            VidSequenceName(relid) + "')) USING heap",
+	const char *sequence = quote_literal_cstr(QualifiedName(VidSequenceName(relid)));
+	List *names = list_make2(BufferTableName("data", relid, 0), BufferTableName("data", relid, 1));
+	ListCell *lc;
+	foreach (lc, names) {
+		const char *table = QualifiedName((const char *)lfirst(lc));
+		SpiExec(psprintf("CREATE TABLE %s (%s%s bigint NOT NULL DEFAULT nextval(%s)) USING heap", table, columns.data,
+		                 kVidColumn, sequence),
 		        SPI_OK_UTILITY);
-		for (auto &column : dropped)
-			SpiExec("ALTER TABLE " + name + " DROP COLUMN " + column, SPI_OK_UTILITY);
+		ListCell *dropped_cell;
+		foreach (dropped_cell, dropped)
+			SpiExec(psprintf("ALTER TABLE %s DROP COLUMN __ducklake_dropped_%d", table, lfirst_int(dropped_cell)),
+			        SPI_OK_UTILITY);
 	}
 	AttachToTable(relid, names, false);
 }
@@ -845,16 +858,20 @@ CreateDataTables(Oid relid) {
 
 void
 CreateVolatileBuffer(Oid relid) {
-	SpiExec("CREATE SEQUENCE " + VidSequenceName(relid), SPI_OK_UTILITY);
-	AttachToTable(relid, {VidSequenceName(relid)}, true);
+	char *sequence = VidSequenceName(relid);
+	SpiExec(psprintf("CREATE SEQUENCE %s", QualifiedName(sequence)), SPI_OK_UTILITY);
+	AttachToTable(relid, list_make1(sequence), true);
 	CreateDataTables(relid);
 
-	std::vector<std::string> delete_names = {BufferTableName("delete", relid, 0), BufferTableName("delete", relid, 1)};
-	for (auto &name : delete_names)
-		SpiExec("CREATE TABLE " + name + " (row_id bigint PRIMARY KEY) USING heap", SPI_OK_UTILITY);
+	List *delete_names = list_make2(BufferTableName("delete", relid, 0), BufferTableName("delete", relid, 1));
+	ListCell *lc;
+	foreach (lc, delete_names)
+		SpiExec(
+		    psprintf("CREATE TABLE %s (row_id bigint PRIMARY KEY) USING heap", QualifiedName((const char *)lfirst(lc))),
+		    SPI_OK_UTILITY);
 	AttachToTable(relid, delete_names, false);
 
-	SpiExec("INSERT INTO ducklake.volatile_buffer (relid) VALUES (" + std::to_string(relid) + ")", SPI_OK_INSERT);
+	SpiExec(psprintf("INSERT INTO ducklake.volatile_buffer (relid) VALUES (%u)", relid), SPI_OK_INSERT);
 	CommandCounterIncrement();
 }
 
@@ -864,8 +881,9 @@ TruncateVolatileBuffer(Oid relid) {
 	if (!GetVolatileBuffer(relid, &buffer))
 		return;
 	SPI_connect();
-	SpiExec("TRUNCATE " + QualifiedBufferName(buffer.data_relid[0]) + ", " + QualifiedBufferName(buffer.data_relid[1]) +
-	            ", " + QualifiedBufferName(buffer.delete_relid[0]) + ", " + QualifiedBufferName(buffer.delete_relid[1]),
+	SpiExec(psprintf("TRUNCATE %s, %s, %s, %s", QualifiedBufferName(buffer.data_relid[0]),
+	                 QualifiedBufferName(buffer.data_relid[1]), QualifiedBufferName(buffer.delete_relid[0]),
+	                 QualifiedBufferName(buffer.delete_relid[1])),
 	        SPI_OK_UTILITY);
 	SPI_finish();
 }
@@ -1068,20 +1086,20 @@ namespace {
 /* Count under the active snapshot, the one DuckDB's heap scans also use. */
 int64
 CountRows(Oid relid) {
-	std::string query = "SELECT count(*) FROM " + QualifiedBufferName(relid);
-	int ret = SPI_execute(query.c_str(), true, 1);
+	char *query = psprintf("SELECT count(*) FROM %s", QualifiedBufferName(relid));
+	int ret = SPI_execute(query, true, 1);
 	if (ret != SPI_OK_SELECT)
-		elog(ERROR, "SPI_execute failed: %s: %s", SPI_result_code_string(ret), query.c_str());
+		elog(ERROR, "SPI_execute failed: %s: %s", SPI_result_code_string(ret), query);
 	bool isnull;
 	return DatumGetInt64(SPI_getbinval(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1, &isnull));
 }
 
 bool
 HasRows(Oid relid) {
-	std::string query = "SELECT 1 FROM " + QualifiedBufferName(relid) + " LIMIT 1";
-	int ret = SPI_execute(query.c_str(), true, 1);
+	char *query = psprintf("SELECT 1 FROM %s LIMIT 1", QualifiedBufferName(relid));
+	int ret = SPI_execute(query, true, 1);
 	if (ret != SPI_OK_SELECT)
-		elog(ERROR, "SPI_execute failed: %s: %s", SPI_result_code_string(ret), query.c_str());
+		elog(ERROR, "SPI_execute failed: %s: %s", SPI_result_code_string(ret), query);
 	return SPI_processed > 0;
 }
 
@@ -1105,8 +1123,7 @@ RotateVolatileBuffer_Cpp(Oid relid) {
 	bool has_work = HasRows(buffer.data_relid[active]) || HasRows(buffer.delete_relid[active]);
 	bool rotate = !frozen_pending && has_work;
 	if (rotate) {
-		SpiExec("UPDATE ducklake.volatile_buffer SET generation = generation + 1 WHERE relid = " +
-		            std::to_string(relid),
+		SpiExec(psprintf("UPDATE ducklake.volatile_buffer SET generation = generation + 1 WHERE relid = %u", relid),
 		        SPI_OK_UPDATE);
 		/* Cached INSERT plans target the generation that was active when they were built. */
 		CacheInvalidateRelcacheByRelid(relid);
@@ -1123,50 +1140,54 @@ CommitDuckDB() {
 }
 
 void
-RunInOpenTransaction(const std::string &query) {
+RunInOpenTransaction(const char *query) {
 	QueryInWorker(query, /*user_sql=*/false, /*force_transaction=*/true);
 }
 
 /* Stage the given tombstones and rows in a new DuckDB transaction; data files are written here. */
 void
-WriteBuffer(Oid relid, const std::vector<Oid> &data_relids, const std::vector<Oid> &delete_relids) {
-	std::string lake_table = pgducklake_relation_name(relid);
+WriteBuffer(Oid relid, const Oid *data_relids, int ndata, const Oid *delete_relids, int ndelete) {
+	const char *lake_table = pgducklake_relation_name(relid);
 
-	if (!delete_relids.empty()) {
-		std::string tombstones;
-		for (Oid delete_relid : delete_relids)
-			tombstones += std::string(tombstones.empty() ? "" : " UNION ALL ") + "SELECT row_id FROM " +
-			              pgducklake_relation_name(delete_relid);
-		RunInOpenTransaction("DELETE FROM " + lake_table + " WHERE rowid IN (" + tombstones + ")");
+	if (ndelete > 0) {
+		StringInfoData tombstones;
+		initStringInfo(&tombstones);
+		for (int i = 0; i < ndelete; i++)
+			appendStringInfo(&tombstones, "%sSELECT row_id FROM %s", i > 0 ? " UNION ALL " : "",
+			                 pgducklake_relation_name(delete_relids[i]));
+		RunInOpenTransaction(psprintf("DELETE FROM %s WHERE rowid IN (%s)", lake_table, tombstones.data));
 	}
-	if (data_relids.empty())
+	if (ndata == 0)
 		return;
 
 	/* The buffer's columns, not the table's: during ALTER TABLE the table is already altered. */
-	std::string columns;
+	StringInfoData columns;
+	initStringInfo(&columns);
 	Relation rel = table_open(data_relids[0], NoLock);
 	TupleDesc desc = RelationGetDescr(rel);
 	for (int i = 0; i < desc->natts - 1; i++) {
 		Form_pg_attribute attr = TupleDescAttr(desc, i);
 		if (!attr->attisdropped)
-			columns += std::string(columns.empty() ? "" : ", ") + quote_identifier(NameStr(attr->attname));
+			appendStringInfo(&columns, "%s%s", columns.len > 0 ? ", " : "",
+			                 duckdb::SQLIdentifier::ToString(NameStr(attr->attname)).c_str());
 	}
 	table_close(rel, NoLock);
 
-	std::string rows;
-	for (Oid data_relid : data_relids)
-		rows += std::string(rows.empty() ? "" : " UNION ALL ") + "SELECT " + columns + " FROM " +
-		        pgducklake_relation_name(data_relid);
-	RunInOpenTransaction("INSERT INTO " + lake_table + " (" + columns + ") " + rows);
+	StringInfoData rows;
+	initStringInfo(&rows);
+	for (int i = 0; i < ndata; i++)
+		appendStringInfo(&rows, "%sSELECT %s FROM %s", i > 0 ? " UNION ALL " : "", columns.data,
+		                 pgducklake_relation_name(data_relids[i]));
+	RunInOpenTransaction(psprintf("INSERT INTO %s (%s) %s", lake_table, columns.data, rows.data));
 }
 
 void
 RecordFlush(Oid relid) {
-	SpiExec(R"(
+	SpiExec(psprintf(R"(
 		UPDATE ducklake.volatile_buffer
 		SET flushed_snapshot = (SELECT max(snapshot_id) FROM ducklake.ducklake_snapshot)
-		WHERE relid = )" +
-	            std::to_string(relid),
+		WHERE relid = %u)",
+	                 relid),
 	        SPI_OK_UPDATE);
 }
 
@@ -1178,37 +1199,38 @@ FlushVolatileBufferLocked_Cpp(Oid relid) {
 	if (!GetVolatileBuffer(relid, &buffer))
 		return;
 
-	std::vector<Oid> data_relids;
-	std::vector<Oid> delete_relids;
+	Oid data_relids[2];
+	Oid delete_relids[2];
+	int ndata = 0;
+	int ndelete = 0;
 	for (int slot = 0; slot < 2; slot++) {
 		LockRelationOid(buffer.data_relid[slot], AccessExclusiveLock);
 		LockRelationOid(buffer.delete_relid[slot], AccessExclusiveLock);
 		if (!HasNoBlocks(buffer.data_relid[slot]))
-			data_relids.push_back(buffer.data_relid[slot]);
+			data_relids[ndata++] = buffer.data_relid[slot];
 		if (!HasNoBlocks(buffer.delete_relid[slot]))
-			delete_relids.push_back(buffer.delete_relid[slot]);
+			delete_relids[ndelete++] = buffer.delete_relid[slot];
 	}
-	if (data_relids.empty() && delete_relids.empty())
+	if (ndata == 0 && ndelete == 0)
 		return;
 
 	PushActiveSnapshot(GetTransactionSnapshot());
 	SPI_connect();
 	CommitDuckDB();
-	WriteBuffer(relid, data_relids, delete_relids);
+	WriteBuffer(relid, data_relids, ndata, delete_relids, ndelete);
 	/* Commit now: the snapshot id is assigned at commit and readers compare against it. */
 	CommitDuckDB();
 	RecordFlush(relid);
-	std::string tables;
-	for (int slot = 0; slot < 2; slot++)
-		tables += std::string(slot ? ", " : "") + QualifiedBufferName(buffer.data_relid[slot]) + ", " +
-		          QualifiedBufferName(buffer.delete_relid[slot]);
-	SpiExec("TRUNCATE " + tables, SPI_OK_UTILITY);
+	SpiExec(psprintf("TRUNCATE %s, %s, %s, %s", QualifiedBufferName(buffer.data_relid[0]),
+	                 QualifiedBufferName(buffer.delete_relid[0]), QualifiedBufferName(buffer.data_relid[1]),
+	                 QualifiedBufferName(buffer.delete_relid[1])),
+	        SPI_OK_UTILITY);
 	SPI_finish();
 	PopActiveSnapshot();
 }
 
 void
-DropBufferRelations(const std::vector<Oid> &relids) {
+DropBufferRelations(std::initializer_list<Oid> relids) {
 	ObjectAddresses *objects = new_object_addresses();
 	for (Oid buffer_relid : relids) {
 		/* The dependency that ties the relation to its table also forbids dropping it alone. */
@@ -1243,7 +1265,7 @@ DropVolatileBuffer_Cpp(Oid relid) {
 	DropBufferRelations({buffer.data_relid[0], buffer.data_relid[1], buffer.delete_relid[0], buffer.delete_relid[1],
 	                     get_relname_relid(psprintf("volatile_vid_%u", relid), DucklakeNamespaceOid())});
 	SPI_connect();
-	SpiExec("DELETE FROM ducklake.volatile_buffer WHERE relid = " + std::to_string(relid), SPI_OK_DELETE);
+	SpiExec(psprintf("DELETE FROM ducklake.volatile_buffer WHERE relid = %u", relid), SPI_OK_DELETE);
 	SPI_finish();
 	CommandCounterIncrement();
 }
@@ -1272,8 +1294,7 @@ DrainVolatileBuffer_Cpp(Oid relid) {
 
 	/* Readers and writers keep running while the data files are written. */
 	CommitDuckDB();
-	WriteBuffer(relid, rows > 0 ? std::vector<Oid> {frozen_data} : std::vector<Oid> {},
-	            deletes > 0 ? std::vector<Oid> {frozen_delete} : std::vector<Oid> {});
+	WriteBuffer(relid, &frozen_data, rows > 0 ? 1 : 0, &frozen_delete, deletes > 0 ? 1 : 0);
 	SPI_finish();
 	PopActiveSnapshot();
 
@@ -1289,14 +1310,14 @@ DrainVolatileBuffer_Cpp(Oid relid) {
 	if (final_rows != rows || final_deletes != deletes) {
 		/* The frozen generation changed while it was written, e.g. a DELETE removed a frozen row. */
 		RollbackWorkerTransaction();
-		WriteBuffer(relid, final_rows > 0 ? std::vector<Oid> {frozen_data} : std::vector<Oid> {},
-		            final_deletes > 0 ? std::vector<Oid> {frozen_delete} : std::vector<Oid> {});
+		WriteBuffer(relid, &frozen_data, final_rows > 0 ? 1 : 0, &frozen_delete, final_deletes > 0 ? 1 : 0);
 	}
 	/* Commit now: the snapshot id is assigned at commit and readers compare against it. */
 	CommitDuckDB();
 
 	RecordFlush(relid);
-	SpiExec("TRUNCATE " + QualifiedBufferName(frozen_data) + ", " + QualifiedBufferName(frozen_delete), SPI_OK_UTILITY);
+	SpiExec(psprintf("TRUNCATE %s, %s", QualifiedBufferName(frozen_data), QualifiedBufferName(frozen_delete)),
+	        SPI_OK_UTILITY);
 	SPI_finish();
 	PopActiveSnapshot();
 }
