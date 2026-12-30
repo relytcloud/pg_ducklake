@@ -6,7 +6,7 @@ extension pre-installed and initialized in the default database.
 ## Local build
 
 ```bash
-pg_ducklake/docker/docker-build.sh
+docker/docker-build.sh
 ```
 
 Environment variables:

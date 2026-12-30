@@ -3,7 +3,7 @@
 # against the CWD, so cd to the repo root first.
 set -euo pipefail
 
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/.."
 
 POSTGRES_VERSION="${POSTGRES_VERSION:-18}"
 REPO="${REPO:-pgducklake/pgducklake}"
@@ -27,7 +27,7 @@ else
 fi
 
 exec docker buildx bake \
-  --file pg_ducklake/docker/docker-bake.hcl \
+  --file docker/docker-bake.hcl \
   "${TARGET}" \
   --set "*.args.POSTGRES_VERSION=${POSTGRES_VERSION}" \
   --set "*.tags=${REPO}:${POSTGRES_VERSION}-local" \

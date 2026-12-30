@@ -19,7 +19,7 @@ RUN apt-get update -qq && \
     rm -rf /var/lib/apt/lists/*
 
 # vcpkg provides CRoaring (DuckLake deletion vectors) and libpq (postgres_scanner),
-# declared in pg_ducklake/vcpkg.json, pinned to the same commit as CI.
+# declared in vcpkg.json, pinned to the same commit as CI.
 # vcpkg downloads its own cmake and ninja (the image's cmake is too old for it).
 # DuckDB and its extensions build with clang: postgres_scanner does not compile
 # with the image's GCC 12. pg_ducklake itself is still built with GCC, like Postgres.
@@ -45,7 +45,7 @@ USER postgres
 
 ### duckdb bundle layer -- heavy; only invalidated by the build wiring, the
 ### duckdb submodule, or the vendored ducklake inputs.
-COPY --chown=postgres:postgres Makefile Makefile.pgxs ./
+COPY --chown=postgres:postgres Makefile Makefile.pgxs pg_ducklake_extensions.cmake vcpkg.json ./
 # Satisfy the duckdb submodule init-stamp so make skips `git submodule
 # update`; the duckdb source itself is COPY'd in directly.
 COPY --chown=postgres:postgres .git/modules/duckdb/HEAD .git/modules/duckdb/HEAD
@@ -53,25 +53,24 @@ COPY --chown=postgres:postgres duckdb duckdb
 # The ducklake submodule ships WITH its gitdir (whitelisted in
 # Dockerfile.dockerignore) at the same relative layout, so the Makefile's
 # patch-stamp rule (git checkout/clean/apply) works inside the build.
-COPY --chown=postgres:postgres .git/modules/pg_ducklake/third_party/ducklake .git/modules/pg_ducklake/third_party/ducklake
-COPY --chown=postgres:postgres pg_ducklake/Makefile pg_ducklake/pg_ducklake_extensions.cmake pg_ducklake/vcpkg.json pg_ducklake/
-COPY --chown=postgres:postgres pg_ducklake/third_party pg_ducklake/third_party
+COPY --chown=postgres:postgres .git/modules/third_party/ducklake .git/modules/third_party/ducklake
+COPY --chown=postgres:postgres third_party third_party
 
 RUN --mount=type=cache,target=/ccache/,uid=999,gid=999 \
-    VCPKG_TARGET_TRIPLET="$(cat /vcpkg/triplet)" make -j$(nproc) -C pg_ducklake duckdb
+    VCPKG_TARGET_TRIPLET="$(cat /vcpkg/triplet)" make -j$(nproc) duckdb
 
 ### extension layer
-COPY --chown=postgres:postgres pg_ducklake/pg_ducklake.control pg_ducklake/
-COPY --chown=postgres:postgres pg_ducklake/sql pg_ducklake/sql
-COPY --chown=postgres:postgres pg_ducklake/src pg_ducklake/src
-COPY --chown=postgres:postgres pg_ducklake/include pg_ducklake/include
+COPY --chown=postgres:postgres pg_ducklake.control ./
+COPY --chown=postgres:postgres sql sql
+COPY --chown=postgres:postgres src src
+COPY --chown=postgres:postgres include include
 
 RUN --mount=type=cache,target=/ccache/,uid=999,gid=999 \
-    VCPKG_TARGET_TRIPLET="$(cat /vcpkg/triplet)" make -j$(nproc) -C pg_ducklake
+    VCPKG_TARGET_TRIPLET="$(cat /vcpkg/triplet)" make -j$(nproc)
 # install into location specified by pg_config for tests
-RUN VCPKG_TARGET_TRIPLET="$(cat /vcpkg/triplet)" make -C pg_ducklake install
+RUN VCPKG_TARGET_TRIPLET="$(cat /vcpkg/triplet)" make install
 # install into /out for packaging
-RUN VCPKG_TARGET_TRIPLET="$(cat /vcpkg/triplet)" DESTDIR=/out make -C pg_ducklake install
+RUN VCPKG_TARGET_TRIPLET="$(cat /vcpkg/triplet)" DESTDIR=/out make install
 
 ###
 ### CHECKER
@@ -79,9 +78,9 @@ RUN VCPKG_TARGET_TRIPLET="$(cat /vcpkg/triplet)" DESTDIR=/out make -C pg_ducklak
 FROM builder AS checker
 
 USER postgres
-COPY --chown=postgres:postgres pg_ducklake/test pg_ducklake/test
+COPY --chown=postgres:postgres test test
 # Regression schedule only.
-RUN make -C pg_ducklake check-regression
+RUN make check-regression
 
 ###
 ### SLIM
@@ -92,7 +91,7 @@ RUN apt-get update -qq && \
     apt-get install -y ca-certificates libcurl4 && \
     rm -rf /var/lib/apt/lists/*
 
-COPY --chown=postgres:postgres pg_ducklake/docker/init.d/ /docker-entrypoint-initdb.d/
+COPY --chown=postgres:postgres docker/init.d/ /docker-entrypoint-initdb.d/
 
 COPY --from=builder /out /
 USER postgres

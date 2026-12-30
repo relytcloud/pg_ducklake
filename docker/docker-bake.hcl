@@ -20,7 +20,7 @@ target "postgres" {
   # buildx resolves relative paths against the CWD, not this file: bake MUST
   # run from the repo root -- CI does, and docker-build.sh cd's there.
   context    = "."
-  dockerfile = "pg_ducklake/docker/Dockerfile"
+  dockerfile = "docker/Dockerfile"
 
   contexts = {
     # AWS ECR Public mirror of the official postgres image (no Docker Hub limit).

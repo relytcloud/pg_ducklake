@@ -1,10 +1,10 @@
-# Ignore rules for pg_ducklake/docker/Dockerfile (BuildKit per-Dockerfile
+# Ignore rules for docker/Dockerfile (BuildKit per-Dockerfile
 # ignore; the build context is the repo root).
 .git
 # duckdb submodule init-stamp sentinel.
 !.git/modules/duckdb/HEAD
 # ducklake's full gitdir: the in-image build runs git checkout/clean/apply.
-!.git/modules/pg_ducklake/third_party/ducklake
+!.git/modules/third_party/ducklake
 
 pg-*
 duckdb/.git
@@ -21,4 +21,4 @@ compile_commands.json
 *.bc
 **/.deps
 duckdb/build
-pg_ducklake/third_party/ducklake/build
+third_party/ducklake/build

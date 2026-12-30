@@ -15,7 +15,7 @@ on:
     tags: ["v*"]
   pull_request:
     paths:
-      - "pg_ducklake/docker/**"
+      - "docker/**"
       - ".github/workflows/docker.yaml"
   schedule:
     - cron: "44 4 * * *"
@@ -78,7 +78,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.ref }}
-          submodules: true  # duckdb (repo root) + pg_ducklake/third_party/ducklake
+          submodules: true  # duckdb + third_party/ducklake
 
       - name: Compute job parameters
         id: params
@@ -124,7 +124,7 @@ jobs:
       - name: docker bake (full)
         uses: docker/bake-action@v5
         with:
-          files: pg_ducklake/docker/docker-bake.hcl
+          files: docker/docker-bake.hcl
           targets: pg_ducklake_${{ matrix.postgres }}
           push: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           set: |
@@ -138,7 +138,7 @@ jobs:
       - name: docker bake (slim)
         uses: docker/bake-action@v5
         with:
-          files: pg_ducklake/docker/docker-bake.hcl
+          files: docker/docker-bake.hcl
           targets: pg_ducklake_${{ matrix.postgres }}_slim
           push: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           set: |
@@ -286,19 +286,19 @@ jobs:
         env:
           BENCH_MODE: heap
         run: |
-          uv run pg_ducklake/test/benchmark/data-inlining/bench_pg_ducklake.py \
+          uv run test/benchmark/data-inlining/bench_pg_ducklake.py \
             > results_pg_heap.json
 
       - name: Run pg_ducklake benchmark
         run: |
-          uv run pg_ducklake/test/benchmark/data-inlining/bench_pg_ducklake.py \
+          uv run test/benchmark/data-inlining/bench_pg_ducklake.py \
             > results_pg_ducklake.json
 
       - name: Run DuckDB + DuckLake benchmark
         env:
           BENCH_PG_CATALOG_CONNSTR: "dbname=postgres host=localhost port=5433 user=postgres password=duckdb"
         run: |
-          uv run pg_ducklake/test/benchmark/data-inlining/bench_duckdb_ducklake.py \
+          uv run test/benchmark/data-inlining/bench_duckdb_ducklake.py \
             > results_duckdb_ducklake.json
 
       - name: Compare results
@@ -518,7 +518,7 @@ jobs:
           PGPASSWORD: "duckdb"
           # docker + network available, so the S3 tests must run, not skip.
           E2E_REQUIRE_S3: "1"
-        run: uv run --project pg_ducklake/test/e2e -- pytest pg_ducklake/test/e2e -v
+        run: uv run --project test/e2e -- pytest test/e2e -v
 
       - name: Container logs on failure
         if: failure()
