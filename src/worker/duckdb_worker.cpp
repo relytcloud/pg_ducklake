@@ -1,4 +1,8 @@
 #include "pgducklake/worker/duckdb_worker.hpp"
+#include "pgducklake/pg/error_data.hpp"
+#include "pgducklake/pg/guards.hpp"
+#include "pgducklake/pg/wrappers.hpp"
+#include "pgducklake/types/conversion.hpp"
 #include "pgducklake/worker/worker_protocol.hpp"
 
 #include <algorithm>
@@ -12,11 +16,6 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
-
-#include "pgducklake/pg/error_data.hpp"
-#include "pgducklake/pg/wrappers.hpp"
-#include "pgducklake/types/conversion.hpp"
-#include "pgducklake/pg/guards.hpp"
 
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"

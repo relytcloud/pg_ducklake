@@ -1,11 +1,10 @@
 #include "pgducklake/pg/guards.hpp"
+#include "pgducklake/pg/wrappers.hpp"
 
 #include <pthread.h>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
-
-#include "pgducklake/pg/wrappers.hpp"
 
 extern "C" {
 #include "postgres.h"

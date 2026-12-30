@@ -3,8 +3,8 @@
  * snapshot and swaps in its scan function, so execute/init are never called.
  */
 
-#include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/catalog/time_travel.hpp"
+#include "pgducklake/worker/duckdb_worker.hpp"
 
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_catalog_entry.hpp>

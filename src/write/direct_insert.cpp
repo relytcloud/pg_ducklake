@@ -2,11 +2,11 @@
  * bypass DuckDB and write straight into the inlined data table. */
 
 #include "pgducklake/write/direct_insert.hpp"
-#include "pgducklake/worker/duckdb_manager.hpp"
+#include "pgducklake/catalog/metadata_manager.hpp"
 #include "pgducklake/guc.hpp"
+#include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/write/inline_col_stats.hpp"
 #include "pgducklake/write/native_inline_writer.hpp"
-#include "pgducklake/catalog/metadata_manager.hpp"
 
 #include <unordered_map>
 

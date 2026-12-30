@@ -3,22 +3,21 @@
  * snapshot sync between ducklake metadata and pg_class.
  */
 
+#include "pgducklake/catalog/ducklake_table.hpp"
 #include "pgducklake/catalog/catalog_sync.hpp"
-#include "pgducklake/constants.hpp"
 #include "pgducklake/catalog/create_options.hpp"
+#include "pgducklake/constants.hpp"
+#include "pgducklake/guc.hpp"
+#include "pgducklake/planner/ddl_ruleutils.hpp"
+#include "pgducklake/planner/planner.hpp"
+#include "pgducklake/types/ducklake_types.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
-#include "pgducklake/catalog/ducklake_table.hpp"
 #include "pgducklake/worker/file_access.hpp"
 #include "pgducklake/write/volatile_buffer.hpp"
-#include "pgducklake/planner/ddl_ruleutils.hpp"
-#include "pgducklake/types/ducklake_types.hpp"
-#include "pgducklake/guc.hpp"
 
 #include <string>
 #include <vector>
-
-#include "pgducklake/planner/planner.hpp"
 
 #include <common/ducklake_types.hpp>
 #include <duckdb/catalog/catalog.hpp>

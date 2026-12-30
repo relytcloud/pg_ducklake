@@ -1,11 +1,10 @@
+#include "pgducklake/types/ducklake_types.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/planner/ddl_ruleutils.hpp"
-#include "pgducklake/types/ducklake_types.hpp"
+#include "pgducklake/types/conversion.hpp"
 
 #include <string>
 #include <vector>
-
-#include "pgducklake/types/conversion.hpp"
 
 #include <duckdb/parser/keyword_helper.hpp>
 

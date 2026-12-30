@@ -1,9 +1,8 @@
 #include "pgducklake/planner/planner.hpp"
-
-#include "duckdb.hpp"
-
 #include "pgducklake/types/conversion.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
+
+#include "duckdb.hpp"
 
 extern "C" {
 #include "postgres.h"

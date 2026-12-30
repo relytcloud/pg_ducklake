@@ -1,6 +1,6 @@
 #include "pgducklake/pg/relations.hpp"
-
 #include "pgducklake/pg/guards.hpp"
+
 #include "pgducklake/types/conversion.hpp" // ConvertPostgresToDuckColumnType
 
 extern "C" {

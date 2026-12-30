@@ -1,20 +1,19 @@
 /* PostgreSQL-backed DuckLake metadata manager: DuckDB metadata requests -> SQL on ducklake_* tables. */
 
+#include "pgducklake/catalog/metadata_manager.hpp"
 #include "pgducklake/catalog/catalog_sync.hpp"
 #include "pgducklake/constants.hpp"
+#include "pgducklake/guc.hpp"
+#include "pgducklake/pg/guards.hpp"
+#include "pgducklake/pg/wrappers.hpp"
+#include "pgducklake/types/conversion.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
-#include "pgducklake/guc.hpp"
-#include "pgducklake/catalog/metadata_manager.hpp"
+#include "pgducklake/worker/worker_protocol.hpp"
 
 #include <cstring>
 #include <optional>
 #include <unordered_map>
-
-#include "pgducklake/pg/wrappers.hpp"
-#include "pgducklake/types/conversion.hpp"
-#include "pgducklake/pg/guards.hpp"
-#include "pgducklake/worker/worker_protocol.hpp"
 
 #include <common/ducklake_util.hpp>
 #include <duckdb/common/allocator.hpp>

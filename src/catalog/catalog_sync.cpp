@@ -4,8 +4,8 @@
 
 #include "pgducklake/catalog/catalog_sync.hpp"
 #include "pgducklake/catalog/ducklake_table.hpp"
-#include "pgducklake/guc.hpp"
 #include "pgducklake/catalog/sorted_by.hpp"
+#include "pgducklake/guc.hpp"
 
 #include <string>
 

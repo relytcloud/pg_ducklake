@@ -2,10 +2,10 @@
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/exception.hpp"
 
+#include "pgducklake/pg/guards.hpp"
 #include "pgducklake/pg/logger.hpp"
 #include "pgducklake/planner/planner.hpp"
 #include "pgducklake/types/conversion.hpp"
-#include "pgducklake/pg/guards.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/vendor/pg_explain.hpp"
 #include "pgducklake/pg/wrappers.hpp"

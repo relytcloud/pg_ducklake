@@ -1,6 +1,6 @@
+#include "pgducklake/catalog/ducklake_table.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
-#include "pgducklake/catalog/ducklake_table.hpp"
 
 #include <string>
 

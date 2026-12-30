@@ -3,9 +3,9 @@
 
 #include <vector>
 
-#include "pgducklake/planner/ddl_ruleutils.hpp"
-#include "pgducklake/pg/wrappers.hpp"
 #include "pgducklake/pg/relations.hpp"
+#include "pgducklake/pg/wrappers.hpp"
+#include "pgducklake/planner/ddl_ruleutils.hpp"
 #include "pgducklake/planner/planner.hpp"
 #include "pgducklake/types/conversion.hpp"
 

@@ -10,14 +10,13 @@
  */
 
 #include "pgducklake/catalog/ducklake_secret.hpp"
+#include "pgducklake/pg/wrappers.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
 
 #include <sstream>
 #include <string>
 #include <vector>
-
-#include "pgducklake/pg/wrappers.hpp"
 
 #include "duckdb.hpp"
 #include "duckdb/common/string_util.hpp"

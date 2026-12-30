@@ -1,9 +1,8 @@
 #include "pgducklake/worker/order_pushdown_optimizer.hpp"
-
-#include "pgducklake/pg/logger.hpp"
 #include "pgducklake/pg/guards.hpp"
-#include "pgducklake/worker/postgres_scan.hpp"
+#include "pgducklake/pg/logger.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
+#include "pgducklake/worker/postgres_scan.hpp"
 
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"

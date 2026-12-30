@@ -1,5 +1,4 @@
 #include "pgducklake/pg/wrappers.hpp"
-
 #include "pgducklake/pg/guards.hpp"
 
 #include "duckdb/common/exception.hpp"

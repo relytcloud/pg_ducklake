@@ -5,14 +5,13 @@
  * planner routes them whole to DuckDB.
  */
 
-#include "pgducklake/worker/duckdb_manager.hpp"
-#include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/catalog/ducklake_fdw.hpp"
 #include "pgducklake/catalog/ducklake_secret.hpp"
-#include "pgducklake/worker/file_access.hpp"
 #include "pgducklake/guc.hpp"
-
 #include "pgducklake/types/conversion.hpp"
+#include "pgducklake/worker/duckdb_manager.hpp"
+#include "pgducklake/worker/duckdb_worker.hpp"
+#include "pgducklake/worker/file_access.hpp"
 
 #include <duckdb/common/string_util.hpp>
 #include <duckdb/common/types.hpp>

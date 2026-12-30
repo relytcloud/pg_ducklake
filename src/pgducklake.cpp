@@ -2,11 +2,11 @@
  * pgducklake.cpp -- PostgreSQL extension bootstrap entry points.
  */
 
+#include "pgducklake/catalog/metadata_manager.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/write/native_inline_writer.hpp"
 #include "pgducklake/write/native_writer_queue.hpp"
-#include "pgducklake/catalog/metadata_manager.hpp"
 
 #include <storage/ducklake_metadata_manager.hpp>
 

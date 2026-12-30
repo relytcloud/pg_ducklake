@@ -1,21 +1,20 @@
-#include "pgducklake/constants.hpp"
-#include "pgducklake/write/copy_from.hpp"
 #include "pgducklake/catalog/create_options.hpp"
-#include "pgducklake/write/direct_insert.hpp"
-#include "pgducklake/worker/duckdb_manager.hpp"
-#include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/catalog/ducklake_fdw.hpp"
 #include "pgducklake/catalog/ducklake_table.hpp"
-#include "pgducklake/planner/ddl_ruleutils.hpp"
-#include "pgducklake/types/ducklake_types.hpp"
 #include "pgducklake/catalog/functions.hpp"
-#include "pgducklake/guc.hpp"
 #include "pgducklake/catalog/sorted_by.hpp"
+#include "pgducklake/constants.hpp"
+#include "pgducklake/guc.hpp"
+#include "pgducklake/planner/ddl_ruleutils.hpp"
+#include "pgducklake/planner/planner.hpp"
+#include "pgducklake/types/ducklake_types.hpp"
+#include "pgducklake/worker/duckdb_manager.hpp"
+#include "pgducklake/worker/duckdb_worker.hpp"
+#include "pgducklake/write/copy_from.hpp"
+#include "pgducklake/write/direct_insert.hpp"
 #include "pgducklake/write/volatile_buffer.hpp"
 
 #include <string>
-
-#include "pgducklake/planner/planner.hpp"
 
 extern "C" {
 #include "postgres.h"

@@ -1,7 +1,7 @@
+#include "pgducklake/constants.hpp"
+#include "pgducklake/guc.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/worker/file_access.hpp"
-#include "pgducklake/guc.hpp"
-#include "pgducklake/constants.hpp"
 
 #include <climits>
 

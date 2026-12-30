@@ -1,8 +1,7 @@
 #include "pgducklake/write/native_inline_writer.hpp"
-
 #include "pgducklake/catalog/catalog_sync.hpp"
-#include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/guc.hpp"
+#include "pgducklake/worker/duckdb_manager.hpp"
 
 #include <cmath>
 #include <cstdint>

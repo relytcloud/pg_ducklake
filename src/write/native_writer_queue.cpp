@@ -1,5 +1,4 @@
 #include "pgducklake/write/native_writer_queue.hpp"
-
 #include "pgducklake/guc.hpp"
 
 #include <cmath>

@@ -1,15 +1,13 @@
 #include "pgducklake/write/volatile_buffer.hpp"
-
 #include "pgducklake/constants.hpp"
+#include "pgducklake/guc.hpp"
+#include "pgducklake/planner/planner.hpp"
+#include "pgducklake/types/ducklake_types.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
-#include "pgducklake/types/ducklake_types.hpp"
-#include "pgducklake/guc.hpp"
 
 #include <string>
 #include <vector>
-
-#include "pgducklake/planner/planner.hpp"
 
 #include <duckdb/common/string_util.hpp>
 #include <duckdb/parser/keyword_helper.hpp>
