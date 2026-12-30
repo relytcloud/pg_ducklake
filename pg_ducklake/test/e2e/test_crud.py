@@ -291,13 +291,13 @@ async def test_copy_from_stdin(conn, lake):
     """COPY ... FROM STDIN goes through the inlined-data path: it requires
     data inlining enabled plus the inlined data table; flushing afterwards
     materializes parquet files on the lake storage."""
-    # Ordering is load-bearing: enable inlining and recycle the DuckDB
-    # instance BEFORE creating the table. A table created while inlining is
+    # Ordering is load-bearing: enable inlining and recycle the worker
+    # connection BEFORE creating the table. A table created while inlining is
     # off never reads inlined rows back (COPY succeeds, SELECT returns nothing).
     await conn.execute("CALL ducklake.set_option('data_inlining_row_limit', 1000)")
     await conn.execute("CALL ducklake.recycle_ddb()")
     if lake.s3:
-        await lake.configure_s3(conn)  # recycle dropped the secret
+        await lake.configure_s3(conn)
     await conn.execute(
         "CREATE TABLE t (id int, name text, val double precision) USING ducklake"
     )

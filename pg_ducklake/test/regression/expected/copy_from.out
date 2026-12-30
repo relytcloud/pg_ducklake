@@ -1,8 +1,7 @@
 -- Test COPY FROM STDIN for ducklake tables with inlined data.
 --
--- COPY FROM file (Parquet/CSV) is handled by pg_duckdb and tested
--- separately. This file covers the COPY FROM STDIN path that
--- bypasses DuckDB and inserts directly into the inlined data table.
+-- Covers the COPY FROM STDIN path that bypasses DuckDB and inserts
+-- directly into the inlined data table.
 -- =============================================================
 -- COPY FROM STDIN: inlined ducklake table
 -- =============================================================

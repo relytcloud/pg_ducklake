@@ -7,6 +7,13 @@ frozen snapshots are read-only. Queries on foreign tables are routed
 through DuckDB -- the FDW handles catalog registration, not scan
 execution.
 
+The catalog of a server is attached in the database's
+[shared DuckDB worker](shared_worker.md) the first time a statement uses it,
+and that attach serves every backend and role of the database. The connection
+to a remote catalog is opened by the worker process, not by the client's
+backend. Creating a server requires `USAGE` on the `ducklake_fdw` wrapper,
+which only superusers have by default.
+
 ## Connection modes
 
 ### Remote PostgreSQL catalog
@@ -31,7 +38,8 @@ CREATE SERVER remote_catalog
 ```
 
 The `connection_string` value is passed directly to DuckDB's PostgreSQL
-scanner. It accepts any libpq connection string format.
+scanner. It accepts any libpq connection string format. With `dbname`, the
+worker connects as the role whose statement attached the server first.
 
 ### Frozen snapshot
 
@@ -50,7 +58,7 @@ CREATE SERVER frozen_snapshot
 | `dbname` | server | Database name (simple local connection) |
 | `connection_string` | server | Full libpq connection string (remote connections) |
 | `metadata_schema` | server | Schema holding DuckLake metadata (default: `ducklake`) |
-| `frozen_url` | server | Path or URL to a frozen `.ducklake` file |
+| `frozen_url` | server | Path or URL to a frozen `.ducklake` file; a local path outside the DuckLake data directories requires `pg_read_server_files` to define the server |
 | `updatable` | server, table | Allow INSERT/UPDATE/DELETE (default: `true`; `false` for frozen) |
 | `schema_name` | table | Remote DuckLake schema (default: `public`) |
 | `table_name` | table | Remote table name (default: foreign table name) |

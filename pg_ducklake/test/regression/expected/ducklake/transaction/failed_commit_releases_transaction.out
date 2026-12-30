@@ -38,7 +38,7 @@ SELECT ducklake.raw_query($$ RESET immediate_transaction_mode $$);
  
 (1 row)
 
-SELECT r['count']::bigint = :connections AS connections_released
+SELECT r['count']::bigint <= :connections AS connections_released
 FROM ducklake.query($$ SELECT count FROM duckdb_connection_count() $$) AS r;
  connections_released 
 ----------------------

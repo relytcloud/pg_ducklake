@@ -16,7 +16,7 @@ target "shared" {
 target "postgres" {
   inherits = ["shared"]
 
-  # Context is the repo root (the build needs the kernel + duckdb submodule).
+  # Context is the repo root (the build needs the duckdb submodule).
   # buildx resolves relative paths against the CWD, not this file: bake MUST
   # run from the repo root -- CI does, and docker-build.sh cd's there.
   context    = "."

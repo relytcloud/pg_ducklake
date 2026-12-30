@@ -11,13 +11,10 @@ MODULE_big = pg_ducklake
 EXTENSION = pg_ducklake
 DATA = pg_ducklake.control $(wildcard sql/pg_ducklake--*.sql)
 
-SRCS = $(wildcard src/*.cpp src/*/*.cpp)
+SRCS = $(wildcard src/*.cpp src/*/*.cpp src/*/*/*.cpp)
 OBJS = $(SRCS:.cpp=.o)
-C_SRCS = $(wildcard src/*.c src/*/*.c)
+C_SRCS = $(wildcard src/*.c src/*/*.c src/*/*/*.c)
 OBJS += $(C_SRCS:.c=.o)
-
-# Kernel objects compiled in-place at $(ROOT_DIR)/libpgduckdb/.
-OBJS += $(PGDDB_OBJS)
 
 # Vendored ducklake: pristine community submodule + ordered patches
 # (third_party/ducklake-NNN-*.patch) applied at build time, stamp-guarded.
@@ -27,7 +24,7 @@ DUCKLAKE_STAMP := $(DUCKLAKE_DIR)/.patched
 DUCKLAKE_SUBMODULE_HEAD := $(ROOT_DIR)/.git/modules/pg_ducklake/third_party/ducklake/HEAD
 DUCKLAKE_INCLUDE = -I$(DUCKLAKE_DIR)/src/include
 
-override PG_CPPFLAGS += -Iinclude $(PGDDB_INCLUDE) $(PGDDB_DUCKDB_INCLUDE) $(DUCKLAKE_INCLUDE) -isystem $(INCLUDEDIR_SERVER)
+override PG_CPPFLAGS += -Iinclude $(DUCKDB_INCLUDE) $(DUCKLAKE_INCLUDE) -isystem $(INCLUDEDIR_SERVER)
 override PG_CXXFLAGS += -std=c++17 -Wno-register
 
 DUCKLAKE_EXT_LIB := $(DUCKDB_BUILD_DIR)/extension/ducklake/libducklake_extension.a
@@ -93,7 +90,7 @@ ifneq ($(LIBPQ_ROOT),)
 endif
 ifneq ($(shell uname -s),Darwin)
 	PG_DUCKLAKE_LINK_FLAGS += -Wl,--exclude-libs,ALL
-# Bind the bundled kernel to this .so, not a copy in another loaded extension.
+# Bind this .so's own symbols locally, not to a same-named copy in another loaded extension.
 	PG_DUCKLAKE_LINK_FLAGS += -Wl,-Bsymbolic
 # Loadable DuckDB extensions export their own classes; another loaded DuckDB must not interpose them.
 	PG_DUCKLAKE_LINK_FLAGS += -Wl,--wrap=dlopen
@@ -122,7 +119,7 @@ $(DUCKLAKE_STAMP): $(DUCKLAKE_PATCHES) $(DUCKLAKE_SUBMODULE_HEAD)
 	touch $@
 
 # Extension .o files and the duckdb build both consume patched ducklake source.
-$(OBJS): $(PGDDB_DIR)/.git/modules/duckdb/HEAD $(DUCKLAKE_STAMP)
+$(OBJS): $(REPO_DIR)/.git/modules/duckdb/HEAD $(DUCKLAKE_STAMP)
 $(FULL_DUCKDB_LIB): $(DUCKLAKE_STAMP)
 
 ifneq ($(ROARING_LIB_DIR),)
@@ -148,7 +145,7 @@ $(DUCKLAKE_EXT_LIB) $(POSTGRES_SCANNER_EXT_LIB): $(FULL_DUCKDB_LIB)
 
 $(shlib): $(FULL_DUCKDB_LIB) $(DUCKLAKE_EXT_LIB) $(POSTGRES_SCANNER_EXT_LIB) $(OBJS)
 
-FORMAT_FILES = $(shell find src/ include/ -name '*.cpp' -o -name '*.hpp' -o -name '*.h')
+FORMAT_FILES = $(shell find src/ include/ \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -not -path '*/vendor/*')
 
 .PHONY: format check-format check-regression clean-regression check-isolation clean-isolation check-e2e clean-all
 
@@ -157,6 +154,20 @@ format:
 
 check-format:
 	clang-format --dry-run -Werror $(FORMAT_FILES)
+
+# Writes compile_commands.json at the repo root from a dry run; compiles nothing.
+.PHONY: clangd
+clangd:
+	@$(MAKE) --no-print-directory -n -B $(OBJS) | awk -v dir="$(CURDIR)" ' \
+		BEGIN { print "[" } \
+		/ -c -o [^ ]+\.o [^ ]+\.(cpp|c)( |$$)/ { \
+			cmd = $$0; gsub(/\\/, "\\\\", cmd); gsub(/"/, "\\\"", cmd); \
+			for (i = 1; i < NF; i++) if ($$i == "-o") src = $$(i + 2); \
+			printf "%s  {\"directory\": \"%s\", \"file\": \"%s\", \"command\": \"%s\"}", sep, dir, src, cmd; \
+			sep = ",\n" \
+		} \
+		END { print "\n]" }' > $(ROOT_DIR)/compile_commands.json
+	@echo "wrote $(ROOT_DIR)/compile_commands.json"
 
 installcheck: all install
 	$(MAKE) check-regression check-isolation

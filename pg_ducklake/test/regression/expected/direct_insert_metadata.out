@@ -8,7 +8,7 @@ CALL ducklake.set_option('data_inlining_row_limit', 100);
 -- DuckLake keys its table-stats cache on (next_file_id, schema_version,
 -- table_id) and bumps next_file_id on inlined-only commits to signal a data
 -- change. A fast-path commit that carries it forward leaves stale cached
--- stats (next_row_id, record_count, min/max) in every open DuckDB instance.
+-- stats (next_row_id, record_count, min/max) in every backend's DuckLake attach.
 CREATE TABLE dim_t (id int, val text) USING ducklake;
 INSERT INTO dim_t VALUES (0, 'seed');  -- normal path: creates the inlined data table
 SELECT next_file_id AS file_id_before

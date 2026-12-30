@@ -11,6 +11,7 @@ Use `SELECT * FROM ducklake.options()` to list all DuckLake catalog options and 
 
 | Name | Default | Access |
 | :--- | :------ | :----- |
+| [`ducklake.allowed_directories`](#ducklakeallowed_directories) | `""` | Reload (`SIGHUP`) |
 | [`ducklake.azure_transport_option_type`](#ducklakeazure_transport_option_type) | `""` | Superuser-only |
 | [`ducklake.default_table_path`](#ducklakedefault_table_path) | `""` | Per-session |
 | [`ducklake.enable_direct_insert`](#ducklakeenable_direct_insert) | `true` | Per-session |
@@ -22,16 +23,26 @@ Use `SELECT * FROM ducklake.options()` to list all DuckLake catalog options and 
 | [`ducklake.maintenance_flush_volatile_buffer`](#ducklakemaintenance_flush_volatile_buffer) | `true` | Reload (`SIGHUP`) |
 | [`ducklake.maintenance_max_workers`](#ducklakemaintenance_max_workers) | `3` | Requires restart |
 | [`ducklake.maintenance_naptime`](#ducklakemaintenance_naptime) | `60` | Reload (`SIGHUP`) |
-| [`ducklake.native_writer_max_retry_count`](#ducklakenative_writer_retry_settings) | `10` | Per-session |
+| [`ducklake.max_worker_sessions`](#ducklakemax_worker_sessions) | `8` | Reload (`SIGHUP`) |
+| [`ducklake.native_writer_max_retry_count`](#native-writer-retry-settings) | `10` | Per-session |
 | [`ducklake.native_writer_reservation_queue`](#ducklakenative_writer_reservation_queue) | `true` | Per-session |
 | [`ducklake.native_writer_reservation_queue_capacity`](#ducklakenative_writer_reservation_queue_capacity) | `256` | Requires restart; superuser only |
 | [`ducklake.native_writer_reservation_queue_wait_ms`](#ducklakenative_writer_reservation_queue_wait_ms) | `10ms` | Per-session |
-| [`ducklake.native_writer_retry_backoff`](#ducklakenative_writer_retry_settings) | `1.5` | Per-session |
-| [`ducklake.native_writer_retry_wait_ms`](#ducklakenative_writer_retry_settings) | `1ms` | Per-session |
+| [`ducklake.native_writer_retry_backoff`](#native-writer-retry-settings) | `1.5` | Per-session |
+| [`ducklake.native_writer_retry_wait_ms`](#native-writer-retry-settings) | `1ms` | Per-session |
 | [`ducklake.reader_role`](#ducklakereader_role) | `"ducklake_reader"` | Requires restart |
 | [`ducklake.superuser_role`](#ducklakesuperuser_role) | `"ducklake_superuser"` | Requires restart |
 | [`ducklake.test_native_writer_fault`](#ducklaketest_native_writer_fault) | `off` | Superuser by default; test use |
+| [`ducklake.test_native_writer_force_client_retry_before_rebase`](#ducklaketest_native_writer_force_client_retry_before_rebase) | `off` | Superuser by default; test use |
 | [`ducklake.vacuum_delete_threshold`](#ducklakevacuum_delete_threshold) | `0.1` | Per-session |
+| [`ducklake.worker_arena_pages`](#ducklakeworker_arena_pages) | `64` | Reload (`SIGHUP`) |
+| [`ducklake.worker_duckdb_settings`](#ducklakeworker_duckdb_settings) | `""` | Superuser-only; per database |
+| [`ducklake.worker_memory_limit`](#ducklakeworker_memory_limit) | `0` | Reload (`SIGHUP`) |
+| [`ducklake.worker_oom_score_adj`](#ducklakeworker_oom_score_adj) | `""` | Reload (`SIGHUP`) |
+| [`ducklake.worker_page_size`](#ducklakeworker_page_size) | `1MB` | Reload (`SIGHUP`) |
+| [`ducklake.worker_reserved_pages`](#ducklakeworker_reserved_pages) | `1` | Reload (`SIGHUP`) |
+| [`ducklake.worker_temp_directory`](#ducklakeworker_temp_directory) | `""` | Reload (`SIGHUP`) |
+| [`ducklake.worker_threads`](#ducklakeworker_threads) | `-1` | Reload (`SIGHUP`) |
 | [`ducklake.writer_role`](#ducklakewriter_role) | `"ducklake_writer"` | Requires restart |
 
 ## DuckLake Catalog Options
@@ -66,16 +77,16 @@ Every option can be scoped global, schema, or table (most specific wins).
 
 ### `ducklake.azure_transport_option_type`
 
-Sets the `azure_transport_option_type` setting for the DuckDB Azure extension. Set it to `'curl'` to work around [issue #882](https://github.com/duckdb/pg_duckdb/issues/882). The setting only affects connections when the Azure extension is loaded.
+Sets the `azure_transport_option_type` setting for the DuckDB Azure extension. Set it to `'curl'` to work around [issue #882](https://github.com/duckdb/pg_duckdb/issues/882). The shared worker reads the setting, so set it in `postgresql.conf`, with `ALTER SYSTEM` or with `ALTER DATABASE ... SET`; a value set with `SET` in a session does not reach the worker. It is applied once the Azure extension is loaded.
 
 - **Default**: `""` (empty string)
 - **Access**: Superuser-only
 
 ### `ducklake.default_table_path`
 
-Default directory path for DuckLake tables. If set, tables will be created under this path. Supports cloud storage paths (e.g., `s3://my-bucket/prefix/`).
+Default directory path for DuckLake tables. If set, tables will be created under this path. Supports cloud storage paths (e.g., `s3://my-bucket/prefix/`). A local path is resolved on the database server; outside the DuckLake data directories, creating a table under it requires the privileges of `pg_write_server_files` (see [access_control.md](access_control.md#who-decides-where-table-data-lives)).
 
-- **Default**: `""` (empty -- uses local storage)
+- **Default**: `""` (empty -- uses the catalog's [data path](#data_path), `pg_ducklake/<database oid>` under the PostgreSQL data directory after a fresh install)
 - **Access**: Per-session
 
 ### `ducklake.maintenance_enabled`
@@ -143,8 +154,10 @@ Minimum fraction of deleted rows before the background maintenance worker rewrit
 
 Enable the PostgreSQL-native writer for supported `INSERT ... VALUES` and
 `INSERT ... SELECT UNNEST($n)` statements. It is used only for a single
-implicit `READ COMMITTED` statement. Explicit transactions and unsupported
-INSERT shapes normally use DuckDB's transaction-aware path. Parameterized
+implicit `READ COMMITTED` statement and writes in the backend, without the
+[shared DuckDB worker](shared_worker.md). Explicit transactions and
+unsupported INSERT shapes are sent to the worker, DuckDB's transaction-aware
+path. Parameterized
 `UNNEST` is the exception: DuckDB cannot bind PostgreSQL parameters in this
 shape, so it fails with SQLSTATE `0A000` (`FEATURE_NOT_SUPPORTED`) and the
 message
@@ -200,7 +213,7 @@ interruptible by cancellation and statement timeout.
 - **Range**: 0 -- 60000ms
 - **Access**: Per-session
 
-### `ducklake.native_writer_retry_settings`
+### Native writer retry settings
 
 `ducklake.native_writer_max_retry_count`,
 `ducklake.native_writer_retry_wait_ms`, and
@@ -222,6 +235,16 @@ configuration and must remain `off` outside controlled validation tests.
 - **Access**: Superuser by default; on PostgreSQL 15 and later, a superuser can
   delegate access with `GRANT SET ON PARAMETER
   ducklake.test_native_writer_fault TO role_name`
+
+### `ducklake.test_native_writer_force_client_retry_before_rebase`
+
+Test-only switch for the native writer: when a publication finds that another
+snapshot was committed since the statement started, fail the statement so the
+client has to retry it, instead of rebasing. Hidden from `SHOW ALL` and the
+sample configuration; must remain `off` outside controlled validation tests.
+
+- **Default**: `off`
+- **Access**: Superuser by default, as for `ducklake.test_native_writer_fault`
 
 ### `ducklake.enable_metadata_sync`
 
@@ -252,6 +275,108 @@ Role with SELECT-only access to DuckLake tables. Created during `CREATE EXTENSIO
 - **Access**: Requires restart (superuser-only)
 
 See [access_control.md](access_control.md) for role usage details.
+
+The `ducklake.worker_*` settings and `ducklake.max_worker_sessions` configure the shared per-database DuckDB worker that runs every DuckDB statement; see [shared_worker.md](shared_worker.md).
+
+### `ducklake.max_worker_sessions`
+
+Maximum number of dispatched queries the shared worker serves concurrently; planning a query and running it each take a session. Further dispatches wait for a free session.
+
+- **Default**: `8`
+- **Range**: 1 -- 1024
+- **Access**: Reload (`SIGHUP`)
+
+### `ducklake.worker_threads`
+
+Number of DuckDB threads of the shared worker's engine; `-1` uses DuckDB's default (all cores). Applied when the worker starts.
+
+- **Default**: `-1`
+- **Range**: -1 -- 1024
+- **Access**: Reload (`SIGHUP`)
+
+### `ducklake.worker_memory_limit`
+
+Memory limit of the shared worker's DuckDB engine, in megabytes. Applied when the worker starts; the worker logs the limit it runs with.
+
+With `0` the worker computes the limit when it starts: the memory the server may use (the physical memory, or the cgroup limit of a container if that is lower) minus `shared_buffers`, halved, and halved again for every other database whose worker is running at that moment. The first worker gets 1/2, the second 1/4, and so on, so that all workers together stay below what `shared_buffers` leaves; the limit is never below 64 MB. A server with several DuckLake databases of unequal weight is better served by explicit limits per server, or by `memory_limit` in [`ducklake.worker_duckdb_settings`](#ducklakeworker_duckdb_settings) per database.
+
+The limit covers the buffers of DuckDB's operators and its caches. It does not cover everything the worker allocates (the threads' allocator caches, Parquet and HTTP buffers, the metadata of open files), nor the memory of the backends, so leave headroom: see [Memory](shared_worker.md#failures) for what happens beyond the limit and for the deployment settings that go with it.
+
+- **Default**: `0`
+- **Access**: Reload (`SIGHUP`)
+
+### `ducklake.worker_oom_score_adj`
+
+Linux only: the `oom_score_adj` (-1000 -- 1000) the shared worker writes for itself when it starts; empty leaves the value it inherits. A higher value makes the kernel's OOM killer prefer the worker, a lower one spares it. The kernel lets an unprivileged process lower its value only as far as a privileged process set it for the postmaster, so a negative value needs a postmaster started with one (see [Memory](shared_worker.md#failures)); a refused value is logged and the worker starts anyway. The worker logs the value it runs with.
+
+- **Default**: `""` (empty string)
+- **Access**: Reload (`SIGHUP`)
+
+### `ducklake.allowed_directories`
+
+Comma-separated list of absolute directory paths on the database server that count as DuckLake data directories in addition to the database's own directory, `pg_ducklake/<database oid>` under the PostgreSQL data directory. Below them every member of a DuckLake role may read and write files through DuckDB and store table data; everywhere else that takes `pg_read_server_files` / `pg_write_server_files` (see [access_control.md](access_control.md#server-files)). List the local directories that hold table data of roles without those privileges, and nothing that holds other files.
+
+```
+ducklake.allowed_directories = '/mnt/lake, /srv/shared/parquet'
+```
+
+A change applies once the worker has processed the reload, to statements dispatched after that. Symbolic links are resolved, in the listed directories and in the paths checked against them.
+
+- **Default**: `""` (empty string)
+- **Access**: Reload (`SIGHUP`)
+
+### `ducklake.worker_temp_directory`
+
+DuckDB temp directory of the shared worker's engine, where operators spill to disk instead of failing at the memory limit. Applied when the worker starts.
+
+Empty uses `base/pgsql_tmp/pgsql_tmp_ducklake.<database oid>` in the PostgreSQL data directory: PostgreSQL removes what a crash left there when the server starts and leaves it out of base backups. The directory is on the volume of the data directory; name a directory on another volume if spilled data must not compete with tables (and with WAL, if `pg_wal` is on the same volume).
+
+The size of the directory is limited by PostgreSQL's `temp_file_limit` as the worker sees it when it starts (the limit of one process, and the worker is one process for all sessions); with `temp_file_limit = -1` DuckDB's default applies, 90% of the space that is free on the volume. `max_temp_directory_size` in [`ducklake.worker_duckdb_settings`](#ducklakeworker_duckdb_settings) overrides both, and `temp_directory = ''` there disables spilling.
+
+- **Default**: `""` (empty string)
+- **Access**: Reload (`SIGHUP`)
+
+### `ducklake.worker_duckdb_settings`
+
+Engine-wide DuckDB settings of the shared worker's engine, as a list `name = value; name = value` with values written as in a DuckDB `SET` statement. Meant to be set per database; the worker of a database applies its list with `SET GLOBAL` when it starts, after `ducklake.worker_threads`, `ducklake.worker_memory_limit` and `ducklake.worker_temp_directory`, so a setting named in the list wins. After changing it, terminate the worker (`pg_terminate_backend()` on `ducklake.worker_stats().worker_pid`); the next dispatch starts a fresh one.
+
+```sql
+ALTER DATABASE mydb SET ducklake.worker_duckdb_settings =
+    $$threads = 8; memory_limit = '16GB'; disabled_optimizers = 'late_materialization'$$;
+```
+
+Only engine-wide settings are accepted: the ones DuckDB can only set globally (`threads`, `memory_limit`, `disabled_optimizers`, `enable_external_access`, `lock_configuration`, ...) and a few that DuckDB lets a session set although the engine reads only the global value (`allocator_background_threads`, `allocator_flush_threshold`, `wal_autocheckpoint_entries`, ...). These are exactly the settings a backend may not change through `ducklake.raw_query()`. A session-scoped setting is refused here; each backend sets it for itself with `ducklake.raw_query('SET ...')`.
+
+Validation happens in two steps. Setting the parameter fails on a malformed list, an unknown setting name, or a session-scoped DuckDB setting. A value DuckDB refuses, and the scope of an extension's setting, are only found when the worker starts: the worker then does not start, and every statement that needs it fails with `duckdb worker failed to start: ducklake.worker_duckdb_settings: cannot set "<name>": <reason>` until the parameter is corrected. Settings DuckDB only accepts before the engine is created (such as `allow_unsigned_extensions = true`) cannot be set this way.
+
+The list cannot give a role access to server files: DuckDB's `enable_external_access`, `allowed_directories` and `allowed_paths` only restrict the engine further, for every role and for remote paths too, and are not what enforces the [server file rule](access_control.md#server-files); [`ducklake.allowed_directories`](#ducklakeallowed_directories) is the setting that opens a directory. Do not move the engine's own directories (`temp_directory`, `extension_directory`, `secret_directory`) into a DuckLake data directory, where every role could change their files.
+
+`lock_configuration = true` is applied last, whatever its position. Backends can then no longer change any DuckDB setting, session-scoped ones included, except `schema`, `search_path` and the names listed in `allowed_configs`; the worker itself keeps applying each backend's time zone and default table path.
+
+- **Default**: `""` (empty string)
+- **Access**: Superuser-only (`ALTER DATABASE ... SET`, `ALTER SYSTEM` or `postgresql.conf`); its value is hidden from other roles. Applied when the worker starts.
+
+### `ducklake.worker_page_size`
+
+Size of one page of the shared worker's arena. Every row that crosses between a backend and the worker travels in a page: the worker writes result rows into pages and the backend reads them in place, and the backend writes the rows the worker asks for (heap table scans, DuckLake metadata, inlined rows) into pages that the worker reads in place. Rows that do not fit a page are split across pages; a single row larger than a page, and rows with nested types, are serialized through as many pages as they need. Applied when the worker starts.
+
+- **Default**: `1MB`
+- **Range**: `64kB` to `1GB`
+- **Access**: Reload (`SIGHUP`)
+
+### `ducklake.worker_arena_pages`
+
+Number of pages in the shared worker's arena, shared by every dispatched query of the database and used for rows in both directions. Together with `ducklake.worker_page_size` it bounds the memory that rows in flight between backends and the worker can take; a query whose backend consumes slowly waits for a page instead of buffering. Applied when the worker starts.
+
+- **Default**: `64`
+- **Access**: Reload (`SIGHUP`)
+
+### `ducklake.worker_reserved_pages`
+
+Arena pages reserved for each dispatched query. A query is admitted only once that many pages are free for it, and it always makes progress on them, for its result and for the rows it reads from its backend at once, so a client that stops reading its result never blocks the other queries; the pages beyond `ducklake.max_worker_sessions` times this value are a shared overflow. A request for rows of a backend lends it several pages at once, and the rows are used in place, only within the query's share of the overflow, which is the overflow divided by `ducklake.max_worker_sessions`; otherwise it lends one page and the rows are copied out, so a larger overflow saves round trips and copies. Read each time a query is admitted.
+
+- **Default**: `1`
+- **Access**: Reload (`SIGHUP`)
 
 ### DuckLake Catalog Options
 
@@ -287,6 +412,24 @@ CALL ducklake.set_option('data_inlining_row_limit', 50, 'my_table'::regclass);
 Directory where data files are written. Usually set per-session with the [`ducklake.default_table_path`](#ducklakedefault_table_path) GUC or per-table with `WITH (ducklake.table_path = ...)`.
 
 - **Default**: unset
+
+Without it, files go below the data path of the catalog, which `CREATE EXTENSION pg_ducklake` stores in `ducklake.ducklake_metadata` as an absolute path: `<data directory>/pg_ducklake/<oid of the database>/`. Schemas and tables are directories relative to it (`public/my_table/`). Each database of a cluster therefore has its own directory, and its roles reach only that one (see [access_control.md](access_control.md#server-files)).
+
+The stored path is never changed for an existing catalog, and files are never moved:
+
+- **A catalog created by pg_ducklake 1.1 or earlier** keeps `<data directory>/pg_ducklake/`, the directory all databases of a cluster shared then, and its files stay where they are. Its roles keep access to that directory, except to the directories of other databases in it.
+- **`ALTER DATABASE ... RENAME`** changes nothing: the directory is named after the oid.
+- **`DROP DATABASE`** leaves the directory behind. Note the oid (`SELECT oid FROM pg_database WHERE datname = ...`) before dropping and remove `pg_ducklake/<oid>` afterwards. `DROP EXTENSION` and `DROP TABLE` leave files behind as well, like any DuckLake table that is dropped before its files are cleaned up.
+- **`CREATE DATABASE ... TEMPLATE`** of a database with DuckLake tables is not supported. The default `WAL_LOG` strategy fails; with `STRATEGY file_copy` the copy's catalog points at the directory of its template and the two databases share data files without knowing of each other. Orphan cleanup then refuses to run in both, and roles of the copy without the file roles cannot read its tables until the template's directory is in `ducklake.allowed_directories`; but when one of them drops a table or expires snapshots and cleans up old files, the files are gone for the other as well.
+- **`pg_dump`** does not dump the catalog: restoring creates a new catalog with the data path of the database it is restored into and loads the rows again, without their snapshot history.
+- **`pg_upgrade`**, a base backup and a physical standby carry the catalog as it is, with the absolute path it has stored. `pg_upgrade` does not copy the `pg_ducklake` directory: the upgraded catalog keeps pointing into the old data directory, which is outside the DuckLake data directories of the new cluster until it is listed in `ducklake.allowed_directories`, and must not be deleted.
+
+`ducklake.cleanup_orphaned_files()` deletes every data file below the data path that the catalog does not know. It refuses to do so (SQLSTATE `55000`) where another database of the cluster may store files below the same path, since those would be deleted too:
+
+- the data path is the shared `<data directory>/pg_ducklake/` and the cluster has another database besides `template0` and `template1`;
+- the data path is the directory of another database that still exists (a copy made from a template), or another database that still exists has used the directory (the template of such a copy; a worker leaves a file `pg_ducklake_user.<oid>` in a directory it writes to that is not its own).
+
+A remote data path, and a local one outside `pg_ducklake` that no other database of the cluster was seen using, is cleaned as before. `ducklake_delete_orphaned_files(..., dry_run => true)` through `ducklake.query()` lists the files in every case. Cleanup of old files, snapshot expiration and the maintenance worker only delete files the catalog lists, never by directory.
 
 ### `parquet_compression`
 

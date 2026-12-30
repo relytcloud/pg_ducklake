@@ -17,7 +17,7 @@ WHERE t.table_name = 'upstream_inlined_empty_read' \gset
 :drop_inlined;
 \set VERBOSITY sqlstate
 SELECT i, v FROM upstream_inlined_empty_read ORDER BY i;
-ERROR:  XX000
+ERROR:  58030
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Failed to read inlined data from DuckLake%' AS expected_error;
  expected_error 

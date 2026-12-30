@@ -23,14 +23,15 @@ For full dependency details, see our [GitHub Actions workflow](../../.github/wor
 
 ## Build Options
 
-- **Dynamically Linked Release Build**: `make install`
-- **Statically Linked Release Build**: `DUCKDB_BUILD=ReleaseStatic make install`
+- **Release Build**: `make install`
 - **Debug Build**: `DUCKDB_BUILD=Debug make install`
 - **Specific PostgreSQL Version**: `PG_CONFIG=/path/to/pg_config make install`
 
 ## Static Compilation
 
-pg_ducklake sticks to statically linking the DuckDB library, since pg_ducklake relies on DuckDB DuckLake extension.
+DuckDB and its DuckLake extension are always built from the submodules and
+linked statically into the `pg_ducklake` library; there is no build against a
+system DuckDB.
 
 # Build on Ubuntu 24.04
 
@@ -73,13 +74,6 @@ export VCPKG_TARGET_TRIPLET=x64-linux
 Keep these environment variables set when running `make`. For Ubuntu on
 ARM64, use `arm64-linux` instead of `x64-linux`.
 
-### (Optional) Build and Install pg_duckdb
-
-```sh
-make -j$(nproc) pg_duckdb/all
-sudo make pg_duckdb/install
-```
-
 ### Build and Install pg_ducklake
 
 ```sh
@@ -89,8 +83,10 @@ sudo make install
 
 ### Add pg_ducklake to shared_preload_libraries
 
-`pg_ducklake` registers a background maintenance worker in `_PG_init`, so it
-must be listed in `shared_preload_libraries`.
+`pg_ducklake` runs DuckDB in a background worker that shares memory with the
+backends, so it must be listed in `shared_preload_libraries`. Without it,
+`CREATE EXTENSION pg_ducklake` and any use of the extension fail with
+`pg_ducklake needs to be loaded via shared_preload_libraries`.
 
 ```sh
 echo "shared_preload_libraries = 'pg_ducklake'" | sudo tee /etc/postgresql/18/main/conf.d/pg_ducklake.conf
@@ -172,8 +168,8 @@ brew install lz4 openssl croaring libpq
 
 2.  **Configure PostgreSQL:**
 
-    `pg_ducklake` registers a background maintenance worker in `_PG_init`, so it
-    must be added to `shared_preload_libraries`:
+    `pg_ducklake` runs DuckDB in a background worker that shares memory with
+    the backends, so it must be added to `shared_preload_libraries`:
 
 ```bash
 # Find PostgreSQL config directory

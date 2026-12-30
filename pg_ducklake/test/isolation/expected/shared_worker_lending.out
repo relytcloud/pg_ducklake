@@ -1,0 +1,117 @@
+Parsed test spec with 3 sessions
+
+starting permutation: s1_begin s1_declare s1_fetch s3_in_use s3_sort s3_join s1_rest s1_commit s3_free
+pg_reload_conf
+--------------
+t             
+(1 row)
+
+step s1_begin: BEGIN;
+step s1_declare: DECLARE c CURSOR FOR SELECT id, length(t) FROM swl_lake ORDER BY id;
+step s1_fetch: FETCH 2 FROM c;
+id|length
+--+------
+ 1|   100
+ 2|   100
+(2 rows)
+
+step s3_in_use: SELECT free_arena_pages < arena_pages AS pages_in_use FROM ducklake.worker_stats();
+pages_in_use
+------------
+t           
+(1 row)
+
+step s3_sort: SELECT h.id, length(h.t) FROM swl_heap h, swl_lake l WHERE l.id = 1 ORDER BY h.t, h.id DESC LIMIT 2;
+   id|length
+-----+------
+50000|   100
+49999|   100
+(2 rows)
+
+step s3_join: SELECT count(*), sum(a.id) FROM swl_heap a JOIN swl_heap b ON a.id = b.id + 1, swl_lake l WHERE l.id = 1;
+count|       sum
+-----+----------
+49999|1250024999
+(1 row)
+
+step s1_rest: MOVE ALL FROM c;
+step s1_commit: COMMIT;
+step s3_free: SELECT swl_pages_free();
+swl_pages_free
+--------------
+t             
+(1 row)
+
+
+starting permutation: s1_begin s1_declare s1_fetch s2_begin s2_declare s2_fetch s3_sort s3_join s2_sort s1_fetch s2_fetch s3_join s2_commit s1_commit s3_free
+pg_reload_conf
+--------------
+t             
+(1 row)
+
+step s1_begin: BEGIN;
+step s1_declare: DECLARE c CURSOR FOR SELECT id, length(t) FROM swl_lake ORDER BY id;
+step s1_fetch: FETCH 2 FROM c;
+id|length
+--+------
+ 1|   100
+ 2|   100
+(2 rows)
+
+step s2_begin: BEGIN;
+step s2_declare: DECLARE d CURSOR FOR SELECT h.id, length(h.t) FROM swl_heap h, swl_lake l WHERE l.id = 1;
+step s2_fetch: FETCH 2 FROM d;
+id|length
+--+------
+ 1|   100
+ 2|   100
+(2 rows)
+
+step s3_sort: SELECT h.id, length(h.t) FROM swl_heap h, swl_lake l WHERE l.id = 1 ORDER BY h.t, h.id DESC LIMIT 2;
+   id|length
+-----+------
+50000|   100
+49999|   100
+(2 rows)
+
+step s3_join: SELECT count(*), sum(a.id) FROM swl_heap a JOIN swl_heap b ON a.id = b.id + 1, swl_lake l WHERE l.id = 1;
+count|       sum
+-----+----------
+49999|1250024999
+(1 row)
+
+step s2_sort: SELECT h.id, length(h.t) FROM swl_heap h, swl_lake l WHERE l.id = 1 ORDER BY h.t DESC, h.id DESC LIMIT 2;
+   id|length
+-----+------
+50000|   100
+49999|   100
+(2 rows)
+
+step s1_fetch: FETCH 2 FROM c;
+id|length
+--+------
+ 3|   100
+ 4|   100
+(2 rows)
+
+step s2_fetch: FETCH 2 FROM d;
+id|length
+--+------
+ 3|   100
+ 4|   100
+(2 rows)
+
+step s3_join: SELECT count(*), sum(a.id) FROM swl_heap a JOIN swl_heap b ON a.id = b.id + 1, swl_lake l WHERE l.id = 1;
+count|       sum
+-----+----------
+49999|1250024999
+(1 row)
+
+step s2_commit: COMMIT;
+step s1_commit: COMMIT;
+step s3_free: SELECT swl_pages_free();
+swl_pages_free
+--------------
+t             
+(1 row)
+

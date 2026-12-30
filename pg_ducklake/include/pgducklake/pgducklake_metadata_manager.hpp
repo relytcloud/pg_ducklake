@@ -5,6 +5,9 @@
 #include <common/ducklake_encryption.hpp>
 #include <common/ducklake_options.hpp>
 #include <common/ducklake_snapshot.hpp>
+#include <duckdb/common/enums/statement_type.hpp>
+#include <duckdb/common/error_data.hpp>
+#include <duckdb/common/shared_ptr.hpp>
 #include <duckdb/common/unique_ptr.hpp>
 #include <metadata_manager/ducklake_metadata_manager_v1_1.hpp>
 #include <metadata_manager/postgres_native_metadata_manager.hpp>
@@ -13,6 +16,58 @@
 #include <storage/ducklake_transaction.hpp>
 
 namespace pgducklake {
+
+/* Worker RPC request: one kind byte followed by the placeholder-substituted SQL. The rows of an answer are
+ * written into the pages the worker lent with the request, never into the reply. */
+constexpr char WORKER_REQUEST_QUERY = 'Q';       // Query()/Execute(): runs the SQL, first pages of its rows
+constexpr char WORKER_REQUEST_COMMIT = 'C';      // ExecuteCommit(): empty reply, or an error
+constexpr char WORKER_REQUEST_TABLE = 'T';       // SELECT over PostgreSQL relations: opens a cursor, first pages
+constexpr char WORKER_REQUEST_ROWS = 'R';        // like TABLE, with the snapshot and search_path of QUERY
+constexpr char WORKER_REQUEST_FETCH = 'F';       // cursor id: the next pages of a QUERY, TABLE or ROWS
+constexpr char WORKER_REQUEST_DESCRIBE = 'D';    // columns and row estimate of a PostgreSQL relation
+constexpr char WORKER_REQUEST_INDEX_ORDER = 'O'; // whether an index of a PostgreSQL relation yields an order
+
+/* SPI primitives behind Query()/Execute() and ExecuteCommit(); the duckdb
+ * worker's RPC service runs them on the dispatching backend. The SQL
+ * must be fully placeholder-substituted. */
+duckdb::unique_ptr<duckdb::QueryResult> ExecuteMetadataQueryLocally(const duckdb::string &sql);
+
+/* One answer with rows: the pages lent for them, and what the reply tells the worker about them. */
+struct RowsReply {
+	// Written in order (pgddb::PageWriter), as many as there are rows for; a page may hold one part of a row
+	// that takes several.
+	const std::vector<char *> *pages;
+	size_t page_size;
+	uint32_t pages_used = 0;
+	// In: the cursor to read on, for FetchRowsLocally. Out: the cursor to read on for more, 0 if nothing follows.
+	uint64_t cursor = 0;
+	// Set by the call that opens the cursor.
+	duckdb::StatementType statement_type = duckdb::StatementType::SELECT_STATEMENT;
+	duckdb::vector<duckdb::LogicalType> types;
+	duckdb::vector<std::string> names;
+	// The query failed; its cursor is closed. The pages written before it failed hold valid rows.
+	duckdb::ErrorData error;
+};
+
+/*
+ * Opens a cursor over `sql` for `owner` and writes its first pages. A page takes the rows that fit, but always
+ * one row, over several pages if it has to. A pending query cancel stops the writing after the current page.
+ * `table_read`: read PostgreSQL relations as the current user, under the active snapshot and the caller's
+ * search_path; otherwise like ExecuteMetadataQueryLocally. A cursor keeps the snapshot it was opened with and
+ * is closed once exhausted or failed, and with its (sub)transaction at the latest.
+ */
+void OpenCursorLocally(RowsReply &reply, const duckdb::string &sql, bool table_read, uint64_t owner);
+/* Runs `sql` like ExecuteMetadataQueryLocally and writes the first pages of its rows; the rest is kept for `owner`. */
+void OpenQueryLocally(RowsReply &reply, const duckdb::string &sql, uint64_t owner);
+/* The next pages of reply.cursor, opened by either of the above. */
+void FetchRowsLocally(RowsReply &reply, uint64_t owner);
+/* Drops what OpenQueryLocally kept for `owner`. Does not call PostgreSQL. */
+void ForgetQueryRowsLocally(uint64_t owner);
+/* Does not call PostgreSQL. */
+bool HasCursorsLocally(uint64_t owner);
+void CloseCursorsLocally(uint64_t owner);
+/* Throws duckdb::TransactionException on failure, like ExecuteCommit(). */
+duckdb::unique_ptr<duckdb::QueryResult> ExecuteMetadataCommitLocally(const duckdb::string &sql);
 
 class PgDuckLakeMetadataManager : public duckdb::PostgresNativeMetadataManager {
 public:
@@ -33,7 +88,7 @@ public:
 	duckdb::unique_ptr<duckdb::QueryResult> Query(duckdb::string &query) override;
 	duckdb::unique_ptr<duckdb::QueryResult> Query(duckdb::DuckLakeSnapshot snapshot, duckdb::string &query) override;
 
-	// Inlined-data reads are DuckDB-dialect SQL; run them in DuckDB over the PG heap scan.
+	// Inlined-data reads are DuckDB-dialect SQL; run them in DuckDB over rows the backend ships.
 	duckdb::unique_ptr<duckdb::QueryResult> QueryInlinedData(duckdb::DuckLakeSnapshot snapshot,
 	                                                         duckdb::string query) override;
 
@@ -48,7 +103,7 @@ public:
 	duckdb::string GetVersionString() override;
 
 	static bool IsInitialized();
-	// In-process SPI backend has no DuckDB metadata connection: the base AttachMetadata
+	// The SPI backend has no DuckDB metadata connection: the base AttachMetadata
 	// ATTACHes on it (null here) and MetadataExists probes ducklake_metadata in a way that
 	// would abort the PG transaction if absent. Override both seams.
 	duckdb::unique_ptr<duckdb::QueryResult> AttachMetadata(const duckdb::string &attach_query) override;
@@ -57,6 +112,12 @@ public:
 
 private:
 	static void EnsureSnapshotTrigger();
+	// The dispatched connection whose backend answers metadata RPCs; null on
+	// the worker main thread.
+	duckdb::shared_ptr<duckdb::ClientContext> WorkerSessionContext();
+	duckdb::unique_ptr<duckdb::QueryResult> RunMetadataQuery(const duckdb::string &query);
+	duckdb::unique_ptr<duckdb::QueryResult>
+	QueryInlinedDataInWorker(duckdb::ClientContext &session, duckdb::DuckLakeSnapshot snapshot, duckdb::string query);
 	// Source of the v1.1 metadata DDL; null for a v1.0 catalog.
 	duckdb::unique_ptr<duckdb::DuckLakeMetadataManagerV1_1<duckdb::PostgresMetadataManager>> v1_1_statements;
 

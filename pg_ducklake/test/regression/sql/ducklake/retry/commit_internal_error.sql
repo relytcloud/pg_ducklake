@@ -10,7 +10,7 @@ UPDATE ducklake.ducklake_table_stats SET record_count = 0 WHERE table_id = :tid;
 DELETE FROM upstream_commit_internal;
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Failed to commit DuckLake transaction.%Dropped DuckLake file stats exceed current table stats%' AS internal_error;
--- the internal error invalidates the DuckDB instance of this session
+-- the internal error invalidates the worker's DuckDB instance
 \c -
 UPDATE ducklake.ducklake_table_stats SET record_count = 2 WHERE table_id = :tid;
 SELECT count(*) FROM upstream_commit_internal;

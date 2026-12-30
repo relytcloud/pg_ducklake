@@ -1752,7 +1752,6 @@ def source_manifest_hash():
             "-z",
             "--",
             "Makefile",
-            "libpgduckdb",
             "pg_ducklake",
         ]
     ).split("\0")

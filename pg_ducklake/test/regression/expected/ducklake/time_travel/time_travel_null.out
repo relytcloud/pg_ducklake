@@ -5,7 +5,7 @@ INSERT INTO upstream_time_travel_null VALUES (1);
 SELECT max(r['snapshot_id']::bigint) AS vinsert FROM ducklake.snapshots() AS r \gset
 \set VERBOSITY sqlstate
 SELECT count(*) FROM ducklake.time_travel('upstream_time_travel_null'::regclass, NULL::bigint);
-ERROR:  XX000
+ERROR:  42000
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Binder Error: Snapshot identifier cannot be NULL%' AS null_version_rejected;
  null_version_rejected 
 -----------------------
@@ -13,7 +13,7 @@ SELECT :'LAST_ERROR_MESSAGE' LIKE '%Binder Error: Snapshot identifier cannot be 
 (1 row)
 
 SELECT count(*) FROM ducklake.time_travel('upstream_time_travel_null'::regclass, NULL::timestamptz);
-ERROR:  XX000
+ERROR:  42000
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Binder Error: Snapshot identifier cannot be NULL%' AS null_timestamp_rejected;
  null_timestamp_rejected 
 -------------------------
@@ -21,7 +21,7 @@ SELECT :'LAST_ERROR_MESSAGE' LIKE '%Binder Error: Snapshot identifier cannot be 
 (1 row)
 
 SELECT count(*) FROM ducklake.table_insertions('upstream_time_travel_null'::regclass, NULL::bigint, :vinsert);
-ERROR:  XX000
+ERROR:  42000
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Binder Error: Snapshot identifier cannot be NULL%' AS null_bound_rejected;
  null_bound_rejected 
 ---------------------

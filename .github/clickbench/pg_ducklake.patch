@@ -1,72 +1,65 @@
-# Patches applied to a fresh ClickHouse/ClickBench checkout before running the
+# Patch applied to a fresh ClickHouse/ClickBench checkout before running the
 # pg_ducklake benchmark in CI (.github/workflows/docker.yaml clickbench_test).
 #
-# create.sql: pg_ducklake 1.0.0 moved read_csv/read_parquet into the
-# `ducklake` schema, so the unqualified read_parquet call resolves nothing on
-# the default search_path ("function read_parquet(unknown, binary_as_string =>
-# boolean) does not exist"). Qualify it as ducklake.read_parquet.
-#
 # load:
-#   - pg_ducklake 1.0.0 also renamed its GUCs to ducklake.*, so the script's
-#     SET duckdb.memory_limit is an unreserved-placeholder no-op and every
-#     backend's DuckDB instance defaults to 80% of host RAM. Apply the
-#     intended limit for real via ducklake.raw_query(SET memory_limit=...).
+#   - the script's SET duckdb.memory_limit names a GUC pg_ducklake does not
+#     have, and DuckDB's own memory_limit is engine-wide: one worker serves
+#     every backend, so ducklake.raw_query('SET memory_limit=...') is refused.
+#     The limit is the server setting ducklake.worker_memory_limit, read when
+#     the worker starts: set it with ALTER SYSTEM, reload, and stop the worker
+#     so that the next statement starts one with the new limit.
+#   - 80% of host RAM for the load as upstream intends, then 60% for the
+#     queries: at the default 80% a 16 GB GitHub runner starves its agent
+#     (jobs die with "the hosted runner lost communication"). The setting is
+#     kept in postgresql.auto.conf, so it survives the container restarts
+#     between queries.
 #   - the host-side hits.parquet (14.8 GB) was deleted only after the CTAS,
 #     so the runner disk held the host copy, the container copy, and the
 #     freshly written DuckLake data files at once. Delete the host copy
 #     right after docker cp.
 #
-# query: each benchmark query runs in a fresh backend whose DuckDB instance
-# would default to 80% of host RAM; on a 16 GB GitHub runner that starves the
-# runner agent (jobs die with "the hosted runner lost communication"). Cap
-# the session at 60% of host RAM via ducklake.raw_query before the query.
-#
 # TODO: upstream this to ClickHouse/ClickBench, then drop this patch.
-diff --git a/pg_ducklake/create.sql b/pg_ducklake/create.sql
-index a7b15017..0bb7f6d8 100644
---- a/pg_ducklake/create.sql
-+++ b/pg_ducklake/create.sql
-@@ -105,4 +105,4 @@ select
-     r['RefererHash'] AS RefererHash,
-     r['URLHash'] AS URLHash,
-     r['CLID'] AS CLID
--from read_parquet('/tmp/hits.parquet', binary_as_string => true) r;
-+from ducklake.read_parquet('/tmp/hits.parquet', binary_as_string => true) r;
 diff --git a/pg_ducklake/load b/pg_ducklake/load
-index 49a4bfc5..74c7aad2 100755
+index 49a4bfc5..f74c3988 100755
 --- a/pg_ducklake/load
 +++ b/pg_ducklake/load
-@@ -5,6 +5,7 @@ CONTAINER_NAME=${CONTAINER_NAME:-pgduck}
+@@ -5,19 +5,28 @@ CONTAINER_NAME=${CONTAINER_NAME:-pgduck}
  
  # Move parquet file into the container at /tmp/hits.parquet (path used by create.sql).
  sudo docker cp hits.parquet "$CONTAINER_NAME":/tmp/hits.parquet
 +rm -f hits.parquet
++
++# One DuckDB worker serves every backend of the database. Its memory limit
++# (default: 80 % of host RAM) is ducklake.worker_memory_limit, read when the
++# worker starts, so set it and stop the worker; the next statement starts a
++# new one.
++mem_kb=$(grep MemTotal /proc/meminfo | awk '{print $2}')
++set_worker_memory_limit() {
++    psql postgres://postgres:duckdb@localhost:5432/postgres -v ON_ERROR_STOP=1 -q -t \
++        -c "ALTER SYSTEM SET ducklake.worker_memory_limit = '$(( mem_kb * $1 / 100 / 1024 ))MB'" \
++        -c "SELECT pg_reload_conf()" \
++        -c "SELECT pg_terminate_backend(worker_pid) FROM ducklake.worker_stats() WHERE worker_pid IS NOT NULL" \
++        >/dev/null
++}
++
++set_worker_memory_limit 80
  
  psql postgres://postgres:duckdb@localhost:5432/postgres -v ON_ERROR_STOP=1 -t -c "DROP TABLE IF EXISTS hits;" || true
  
-@@ -16,8 +17,7 @@ psql postgres://postgres:duckdb@localhost:5432/postgres -v ON_ERROR_STOP=1 -t -c
- # same session.
- mem_kb=$(grep MemTotal /proc/meminfo | awk '{print $2}')
- duckdb_mem_mb=$(( mem_kb * 8 / 10 / 1024 ))
+-# pgducklake's embedded DuckDB defaults duckdb.memory_limit to 4 GB.
+-# CTAS over the 14 GB hits.parquet then OOMs mid-load with
+-# "failed to allocate data of size 256 KiB (4.0 GiB/4.0 GiB used)",
+-# even on c8g.metal-48xl (384 GB host RAM). Raise the limit to 80 % of
+-# host memory and pass it inline so the SET and the CTAS run in the
+-# same session.
+-mem_kb=$(grep MemTotal /proc/meminfo | awk '{print $2}')
+-duckdb_mem_mb=$(( mem_kb * 8 / 10 / 1024 ))
 -{ printf "SET duckdb.memory_limit = '%sMB';\n" "$duckdb_mem_mb"; cat create.sql; } \
-+{ printf "SELECT ducklake.raw_query(\$\$SET memory_limit='%sMB'\$\$);\n" "$duckdb_mem_mb"; cat create.sql; } \
-     | psql postgres://postgres:duckdb@localhost:5432/postgres -v ON_ERROR_STOP=1
+-    | psql postgres://postgres:duckdb@localhost:5432/postgres -v ON_ERROR_STOP=1
++psql postgres://postgres:duckdb@localhost:5432/postgres -v ON_ERROR_STOP=1 < create.sql
++
++# Leave room for the page cache and the rest of the host while querying.
++set_worker_memory_limit 60
  
 -rm -f hits.parquet
  sync
-diff --git a/pg_ducklake/query b/pg_ducklake/query
-index 54d362e6..4be7f4ca 100755
---- a/pg_ducklake/query
-+++ b/pg_ducklake/query
-@@ -7,7 +7,10 @@ set -e
- 
- query=$(cat)
- 
--out=$(printf '\\timing\n%s\n' "$query" | psql --no-psqlrc --tuples-only postgres://postgres:duckdb@localhost:5432/postgres 2>&1)
-+mem_kb=$(grep MemTotal /proc/meminfo | awk '{print $2}')
-+duckdb_mem_mb=$(( mem_kb * 6 / 10 / 1024 ))
-+
-+out=$(printf "\\\\timing\nSELECT ducklake.raw_query(\$\$SET memory_limit='%sMB'\$\$);\n%s\n" "$duckdb_mem_mb" "$query" | psql --no-psqlrc --tuples-only postgres://postgres:duckdb@localhost:5432/postgres 2>&1)
- status=$?
- 
- if printf '%s\n' "$out" | grep -q '^ERROR\|psql: error'; then

@@ -1,5 +1,9 @@
+#include "pgducklake/duckdb_worker.hpp"
+#include "pgducklake/file_access.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/maintenance_worker.hpp"
+
+#include <climits>
 
 extern "C" {
 #include "postgres.h"
@@ -10,6 +14,7 @@ extern "C" {
 namespace pgducklake {
 
 char *default_table_path = strdup("");
+char *allowed_directories = strdup("");
 char *azure_transport_option_type = strdup("");
 double vacuum_delete_threshold = 0.1;
 bool enable_direct_insert = true;
@@ -37,8 +42,6 @@ static const struct config_enum_entry native_writer_test_fault_options[] = {
 
 bool enable_metadata_sync = true;
 
-int threads = -1;
-
 char *superuser_role = strdup("ducklake_superuser");
 char *writer_role = strdup("ducklake_writer");
 char *reader_role = strdup("ducklake_reader");
@@ -51,12 +54,63 @@ bool maintenance_flush_volatile_buffer = true;
 bool maintenance_expire_snapshots = true;
 bool maintenance_cleanup_old_files = false;
 
+int max_worker_sessions = 8;
+int worker_threads = -1;
+int worker_memory_limit = 0;
+char *worker_temp_directory = strdup("");
+char *worker_oom_score_adj = strdup("");
+char *worker_duckdb_settings = strdup("");
+int worker_page_size = 1024;
+int worker_arena_pages = 64;
+int worker_reserved_pages = 1;
+
+static bool
+CheckWorkerOomScoreAdjHook(char **newval, void **, GucSource) {
+	if ((*newval)[0] == '\0') {
+		return true;
+	}
+	char *end;
+	long value = strtol(*newval, &end, 10);
+	if (*end != '\0' || value < -1000 || value > 1000) {
+		GUC_check_errdetail("The value must be empty or an integer between -1000 and 1000.");
+		return false;
+	}
+	return true;
+}
+
+static bool
+CheckWorkerDuckdbSettingsHook(char **newval, void **, GucSource) {
+	auto problem = CheckWorkerDuckdbSettings(*newval);
+	if (problem.empty()) {
+		return true;
+	}
+	GUC_check_errdetail("%s", problem.c_str());
+	return false;
+}
+
+static bool
+CheckAllowedDirectoriesHook(char **newval, void **, GucSource) {
+	auto problem = CheckAllowedDirectories(*newval);
+	if (problem.empty()) {
+		return true;
+	}
+	GUC_check_errdetail("%s", problem.c_str());
+	return false;
+}
+
 void
 InitGUCs() {
 	DefineCustomStringVariable("ducklake.default_table_path",
 	                           "Default directory path for DuckLake tables. If set, tables will be "
 	                           "created under this path.",
 	                           NULL, &default_table_path, "", PGC_USERSET, 0, NULL, NULL, NULL);
+
+	DefineCustomStringVariable("ducklake.allowed_directories",
+	                           "Server directories, besides the default data directory, that every DuckLake role "
+	                           "may read and write through DuckDB.",
+	                           "Comma-separated absolute paths. Outside them a statement touches local files only if "
+	                           "its role has pg_read_server_files or pg_write_server_files.",
+	                           &allowed_directories, "", PGC_SIGHUP, 0, CheckAllowedDirectoriesHook, NULL, NULL);
 
 	DefineCustomStringVariable("ducklake.azure_transport_option_type",
 	                           "Set the azure_transport_option_type for DuckDB Azure extension. Can be used to "
@@ -116,12 +170,6 @@ InitGUCs() {
 	                         &native_writer_test_fault, NATIVE_WRITER_TEST_FAULT_OFF, native_writer_test_fault_options,
 	                         PGC_SUSET, GUC_NO_SHOW_ALL | GUC_NOT_IN_SAMPLE, NULL, NULL, NULL);
 
-	DefineCustomIntVariable(
-	    "ducklake.threads", "Maximum number of DuckDB threads per Postgres backend (-1 = DuckDB default, all cores).",
-	    "Takes effect when the DuckDB instance initializes; SET before the first DuckLake query in a "
-	    "session, or call ducklake.recycle_ddb() to re-apply.",
-	    &threads, -1, -1, 1024, PGC_USERSET, 0, NULL, NULL, NULL);
-
 	DefineCustomBoolVariable("ducklake.enable_metadata_sync",
 	                         "Enable reverse metadata sync from DuckDB to PostgreSQL. "
 	                         "When enabled (default), a snapshot trigger detects tables "
@@ -173,6 +221,53 @@ InitGUCs() {
 	DefineCustomBoolVariable("ducklake.maintenance_cleanup_old_files",
 	                         "Clean up unreferenced data files during maintenance.", NULL,
 	                         &maintenance_cleanup_old_files, false, PGC_SIGHUP, 0, NULL, NULL, NULL);
+
+	DefineCustomIntVariable("ducklake.max_worker_sessions",
+	                        "Maximum number of dispatched queries the shared DuckDB worker serves concurrently.",
+	                        "Further dispatches wait for a free session.", &max_worker_sessions, 8, 1, 1024, PGC_SIGHUP,
+	                        0, NULL, NULL, NULL);
+
+	DefineCustomIntVariable(
+	    "ducklake.worker_threads", "Number of DuckDB threads of the shared worker's engine (-1 = all cores).",
+	    "Applied when the worker starts.", &worker_threads, -1, -1, 1024, PGC_SIGHUP, 0, NULL, NULL, NULL);
+
+	DefineCustomIntVariable("ducklake.worker_memory_limit",
+	                        "Memory limit of the shared worker's DuckDB engine (0 = a share of the memory that "
+	                        "shared_buffers leaves).",
+	                        "Applied when the worker starts.", &worker_memory_limit, 0, 0, INT_MAX, PGC_SIGHUP,
+	                        GUC_UNIT_MB, NULL, NULL, NULL);
+
+	DefineCustomStringVariable("ducklake.worker_temp_directory",
+	                           "DuckDB temp directory of the shared worker's engine, where it spills under its "
+	                           "memory limit (empty = a directory below base/pgsql_tmp).",
+	                           "Applied when the worker starts.", &worker_temp_directory, "", PGC_SIGHUP, 0, NULL, NULL,
+	                           NULL);
+
+	DefineCustomStringVariable("ducklake.worker_oom_score_adj",
+	                           "Linux oom_score_adj the shared worker gives itself (empty = unchanged).",
+	                           "Applied when the worker starts.", &worker_oom_score_adj, "", PGC_SIGHUP, 0,
+	                           CheckWorkerOomScoreAdjHook, NULL, NULL);
+
+	DefineCustomStringVariable("ducklake.worker_duckdb_settings",
+	                           "Engine-wide DuckDB settings of the shared worker, as \"name = value; ...\".",
+	                           "Usually set per database with ALTER DATABASE. Applied when the worker starts.",
+	                           &worker_duckdb_settings, "", PGC_SUSET, GUC_SUPERUSER_ONLY,
+	                           CheckWorkerDuckdbSettingsHook, NULL, NULL);
+
+	DefineCustomIntVariable("ducklake.worker_page_size", "Size of one page of the shared worker's arena.",
+	                        "Every row that crosses between a backend and the worker is written into an arena "
+	                        "page and read there by the other side. Applied when the worker starts.",
+	                        &worker_page_size, 1024, 64, 1024 * 1024, PGC_SIGHUP, GUC_UNIT_KB, NULL, NULL, NULL);
+
+	DefineCustomIntVariable("ducklake.worker_arena_pages", "Number of pages in the shared worker's arena.",
+	                        "Bounds the memory rows in flight can take; sessions that outrun their backends wait "
+	                        "for a page. Applied when the worker starts.",
+	                        &worker_arena_pages, 64, 1, 1024 * 1024, PGC_SIGHUP, 0, NULL, NULL, NULL);
+
+	DefineCustomIntVariable("ducklake.worker_reserved_pages", "Arena pages reserved for each dispatched query.",
+	                        "A query is admitted only once its reserved pages are free and always makes progress on "
+	                        "them; the remaining pages are a shared overflow.",
+	                        &worker_reserved_pages, 1, 1, 1024, PGC_SIGHUP, 0, NULL, NULL, NULL);
 }
 
 } // namespace pgducklake

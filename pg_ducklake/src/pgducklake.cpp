@@ -19,6 +19,7 @@ extern "C" {
 #include "commands/extension.h"
 #include "executor/spi.h"
 #include "fmgr.h"
+#include "miscadmin.h"
 }
 
 namespace pgducklake {
@@ -26,8 +27,8 @@ namespace pgducklake {
 // Bootstrap entry points wired up by _PG_init; declared here since it is their only caller.
 void InitGUCs();
 void InitMaintenanceWorker();
+void InitDuckdbWorker();
 void InitDirectInsertStatsShmem();
-void InitDuckDBManager();
 void RegisterDirectInsertNode();
 void InitTableAmHook();
 void InitHooks();
@@ -54,21 +55,26 @@ PG_MODULE_MAGIC;
 
 void
 _PG_init(void) {
+	// The shared duckdb worker, which runs every DuckDB statement, needs shared memory.
+	if (!process_shared_preload_libraries_in_progress) {
+		ereport(ERROR, (errmsg("pg_ducklake needs to be loaded via shared_preload_libraries"),
+		                errhint("Add pg_ducklake to shared_preload_libraries and restart the server.")));
+	}
+
 	// Register metadata manager factory in DuckLake's process-global registry.
 	duckdb::DuckLakeMetadataManager::Register(PGDUCKLAKE_DUCKDB_CATALOG, pgducklake::PgDuckLakeMetadataManager::Create);
 	pgducklake::InitGUCs();
 	pgducklake::InitMaintenanceWorker();
+	pgducklake::InitDuckdbWorker();
 	pgducklake::InitDirectInsertStatsShmem();
 	pgducklake::InitNativeWriterStatsShmem();
 	pgducklake::InitNativeWriterQueueShmem();
-	pgducklake::InitDuckDBManager();
 	pgddb::InitNode("DuckLakeScan");
 	pgducklake::RegisterDirectInsertNode();
 	pgducklake::InitTableAmHook();
 	pgducklake::InitHooks();
 	pgducklake::InitRuleutilsHooks();
 	pgducklake::InitTypeHooks();
-	// Mirror PG transaction events to DuckDB's DuckLake transaction.
 	pgducklake::RegisterXactCallback();
 	pgducklake::InitFDW();
 	pgducklake::InitSecrets();
@@ -76,9 +82,9 @@ _PG_init(void) {
 }
 
 /*
- * ducklake_initialize() -- SQL bootstrap run once during CREATE EXTENSION. It
- * forces DuckDB init (whose OnPostInit attaches the pgducklake DuckLake
- * catalog) and, on DROP+CREATE within one backend, re-attaches it.
+ * ducklake_initialize() -- SQL bootstrap run once during CREATE EXTENSION:
+ * attaches this backend's DuckLake catalog in the shared worker, which creates
+ * the DuckLake metadata.
  */
 DECLARE_PG_FUNCTION(ducklake_initialize) {
 	elog(LOG, "ducklake_initialize() called");
@@ -94,17 +100,7 @@ DECLARE_PG_FUNCTION(ducklake_initialize) {
 		        (errcode(ERRCODE_DUPLICATE_SCHEMA), errmsg("DuckLake reserved schema \"ducklake\" is already in use")));
 	}
 
-	// First CREATE: SELECT 1 triggers Initialize() -> OnPostInit() -> attach. On
-	// DROP+CREATE in one backend DuckDB is already alive, so OnPostInit does not
-	// re-run and we must re-attach (the catalog was detached during DROP).
-	bool duckdb_already_initialized = pgducklake::DuckDBManager::IsInitialized();
-
-	pgducklake::DuckDBQueryOrThrow("SELECT 1");
-
-	if (duckdb_already_initialized) {
-		ducklake_attach_catalog();
-	}
-
+	ducklake_attach_catalog();
 	PG_RETURN_VOID();
 }
 
@@ -132,23 +128,7 @@ DECLARE_PG_FUNCTION(ducklake_upgrade_ducklake_1_0_to_1_1) {
 		PG_RETURN_VOID();
 	}
 
-	// The flag makes the attach done by DuckDB initialization migrate; scoped so an error cannot leak it.
-	struct MigrateOnAttachScope {
-		MigrateOnAttachScope() {
-			pgducklake::migrate_catalog_on_attach = true;
-		}
-		~MigrateOnAttachScope() {
-			pgducklake::migrate_catalog_on_attach = false;
-		}
-	} migrate_scope;
-
-	if (pgducklake::DuckDBManager::IsInitialized()) {
-		ducklake_detach_catalog();
-		ducklake_attach_catalog(true);
-	} else {
-		pgducklake::DuckDBQueryOrThrow("SELECT 1");
-	}
-
+	ducklake_attach_catalog(true);
 	PG_RETURN_VOID();
 }
 

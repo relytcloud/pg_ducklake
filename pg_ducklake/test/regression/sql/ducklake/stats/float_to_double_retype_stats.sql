@@ -1,6 +1,6 @@
 -- Upstream: test/sql/stats/float_to_double_retype_stats.test
 -- Skip: PostgreSQL has no anonymous STRUCT or MAP column types, so the struct-field and map-value cases are omitted.
--- Skip: the FileSystem log of the embedded DuckDB is not asserted; the renamed-table read keeps its result check.
+-- Skip: the DuckDB FileSystem log is not asserted; the renamed-table read keeps its result check.
 -- Min/max stats written for a real column keep covering its values after a retype to double precision.
 CALL ducklake.set_option('data_inlining_row_limit', 0);
 CREATE FUNCTION upstream_f2d_bounds(tbl text) RETURNS TABLE (column_name text, min_value text, max_value text)

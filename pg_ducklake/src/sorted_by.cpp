@@ -8,6 +8,7 @@
 
 #include "pgducklake/constants.hpp"
 #include "pgducklake/duckdb_manager.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/ducklake_table.hpp"
 #include "pgducklake/ducklake_types.hpp"
 #include "pgducklake/sorted_by.hpp"
@@ -199,7 +200,7 @@ DECLARE_PG_FUNCTION(ducklake_set_sort) {
 
 	pgducklake::sort_synced_from_pg = true;
 	try {
-		pgducklake::DuckDBQueryOrThrow(query);
+		pgducklake::QueryInWorker(query);
 	} catch (...) {
 		pgducklake::sort_synced_from_pg = false;
 		throw;
@@ -226,7 +227,7 @@ DECLARE_PG_FUNCTION(ducklake_reset_sort) {
 
 	pgducklake::sort_synced_from_pg = true;
 	try {
-		pgducklake::DuckDBQueryOrThrow(query);
+		pgducklake::QueryInWorker(query);
 	} catch (...) {
 		pgducklake::sort_synced_from_pg = false;
 		throw;
@@ -436,11 +437,10 @@ ApplyCreateSortedIndex(const std::string &query) {
 
 	PushActiveSnapshot(GetTransactionSnapshot());
 	try {
-		DuckDBQueryOrThrow(query);
+		QueryInWorker(query);
 	} catch (const std::exception &e) {
 		PopActiveSnapshot();
-		ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-		                errmsg("failed to set sort order: %s", DuckDBErrorMessage(e).c_str())));
+		ereport(ERROR, (DuckDBErrorFields(e), errmsg("failed to set sort order: %s", DuckDBErrorMessage(e).c_str())));
 	}
 	PopActiveSnapshot();
 }
@@ -552,11 +552,11 @@ HandleDropSortedIndex(const std::vector<SortedIndexDrop> &drops) {
 		elog(DEBUG1, "ducklake_sorted drop: %s", query.c_str());
 
 		try {
-			DuckDBQueryOrThrow(query);
+			QueryInWorker(query);
 		} catch (const std::exception &e) {
 			PopActiveSnapshot();
-			ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-			                errmsg("failed to reset sort order: %s", DuckDBErrorMessage(e).c_str())));
+			ereport(ERROR,
+			        (DuckDBErrorFields(e), errmsg("failed to reset sort order: %s", DuckDBErrorMessage(e).c_str())));
 		}
 	}
 	PopActiveSnapshot();

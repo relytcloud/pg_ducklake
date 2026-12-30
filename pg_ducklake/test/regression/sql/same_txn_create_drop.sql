@@ -44,7 +44,7 @@ CREATE TABLE sx_heap (a int);
 DROP TABLE sx_heap;
 SELECT count(*) AS dl_rows FROM ducklake.ducklake_table WHERE table_name = 'sx_heap';
 
--- recycle_ddb reproduces a fresh backend: DuckDB uninitialized, so only the
+-- recycle_ddb reproduces a fresh backend: no worker connection, so only the
 -- metadata lookup can carry this drop.
 CREATE TABLE sx_fresh (a int) USING ducklake;
 CALL ducklake.recycle_ddb();

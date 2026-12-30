@@ -118,7 +118,7 @@ def main():
     conn = psycopg.connect(PG_CONNSTR, autocommit=True)
 
     settings = {}
-    for guc in ("duckdb.memory_limit", "duckdb.threads", "duckdb.worker_threads",
+    for guc in ("ducklake.worker_memory_limit", "ducklake.worker_threads",
                 "ducklake.enable_direct_insert"):
         try:
             settings[guc] = conn.execute(

@@ -69,6 +69,12 @@ makes that impossible. Port behavior and invariants, not DuckDB syntax:
   `test/regression/sql/ducklake/<path>.sql`, or use an isolation spec for real
   concurrency;
 - preserve the exact upstream path in the first line;
+- note a deliberate local deviation from the upstream statements in an
+  `-- Adapted: <reason>` line after the marker (like `-- Skip:` for omitted
+  cases), and carry it over when the upstream test changes; for example, an
+  engine-wide DuckDB setting cannot be set from a backend, so it is set with
+  `ALTER DATABASE ... SET ducklake.worker_duckdb_settings`, the worker is
+  restarted, and both are undone at the end of the test;
 - create and review the matching expected output;
 - use unique objects, deterministic ordering, dynamic IDs, and complete cleanup;
 - do not bless accidental errors or weaken physical/conflict invariants;

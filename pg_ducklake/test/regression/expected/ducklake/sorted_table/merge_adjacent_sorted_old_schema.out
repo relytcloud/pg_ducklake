@@ -237,7 +237,7 @@ SELECT ducklake.raw_query($$ ALTER TABLE pgducklake.public.upstream_mso_sq SET S
 \set VERBOSITY sqlstate
 SELECT r['files_processed']::bigint AS files_processed, r['files_created']::bigint AS files_created
 FROM ducklake.merge_adjacent_files('upstream_mso_sq'::regclass) AS r;
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%subqueries are not allowed in ORDER_BY%' AS subquery_rejected;
  subquery_rejected 
@@ -265,7 +265,7 @@ SELECT ducklake.raw_query($$ ALTER TABLE pgducklake.public.upstream_mso_nq SET S
 \set VERBOSITY sqlstate
 SELECT r['files_processed']::bigint AS files_processed, r['files_created']::bigint AS files_created
 FROM ducklake.merge_adjacent_files('upstream_mso_nq'::regclass) AS r;
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%subqueries are not allowed in ORDER_BY%' AS subquery_rejected;
  subquery_rejected 
@@ -292,7 +292,7 @@ SELECT ducklake.raw_query($$ ALTER TABLE pgducklake.public.upstream_mso_uq SET S
 \set VERBOSITY sqlstate
 SELECT r['files_processed']::bigint AS files_processed, r['files_created']::bigint AS files_created
 FROM ducklake.merge_adjacent_files('upstream_mso_uq'::regclass) AS r;
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%subqueries are not allowed in ORDER_BY%' AS subquery_rejected;
  subquery_rejected 
@@ -346,7 +346,7 @@ ALTER TABLE upstream_mso_o DROP COLUMN v;
 \set VERBOSITY sqlstate
 SELECT r['files_processed']::bigint AS files_processed, r['files_created']::bigint AS files_created
 FROM ducklake.merge_adjacent_files('upstream_mso_o'::regclass) AS r;
-ERROR:  XX000
+ERROR:  42000
 \set VERBOSITY default
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Positional reference 2 out of range%' AS positional_rejected;
  positional_rejected 

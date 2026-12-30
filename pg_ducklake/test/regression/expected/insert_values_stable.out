@@ -97,7 +97,7 @@ FROM ivs WHERE n IS NOT NULL ORDER BY n;
 
 -- ============================================================
 -- Test 5: VOLATILE function inside VALUES is rejected.  random()
--- is VOLATILE; the planner falls back to the pg_duckdb path, which
+-- is VOLATILE; the planner falls back to the DuckDB path, which
 -- is observable as an unmatched counter bump.  We use EXPLAIN so
 -- the test does not depend on the fall-back path executing
 -- successfully (and on it not interacting with subsequent tests'

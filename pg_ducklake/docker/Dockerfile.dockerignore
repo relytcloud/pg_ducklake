@@ -6,8 +6,6 @@
 # ducklake's full gitdir: the in-image build runs git checkout/clean/apply.
 !.git/modules/pg_ducklake/third_party/ducklake
 
-pg_duckdb
-examples
 pg-*
 duckdb/.git
 .venv

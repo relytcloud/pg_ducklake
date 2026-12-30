@@ -42,7 +42,7 @@ SELECT ducklake.raw_query($$
 SELECT ducklake.raw_query($$
   CALL ducklake_add_data_files('pgducklake', 'upstream_add_legacy_times',
     '/tmp/pg_ducklake_testdata/upstream_add_legacy_types/timetz.parquet', schema => 'public') $$);
-ERROR:  XX000
+ERROR:  22023
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Expected VARCHAR, found type TIME%' AS time_as_text_rejected;
  time_as_text_rejected 
 -----------------------
@@ -62,7 +62,7 @@ CREATE TABLE upstream_add_legacy_decimals (d numeric(10, 2)) USING ducklake;
 SELECT ducklake.raw_query($$
   CALL ducklake_add_data_files('pgducklake', 'upstream_add_legacy_decimals',
     '/tmp/pg_ducklake_testdata/upstream_add_legacy_types/integer.parquet', schema => 'public') $$);
-ERROR:  XX000
+ERROR:  22023
 SELECT :'LAST_ERROR_MESSAGE' LIKE '%Expected type "DECIMAL" but found type "INTEGER"%' AS integer_as_decimal_rejected;
  integer_as_decimal_rejected 
 -----------------------------

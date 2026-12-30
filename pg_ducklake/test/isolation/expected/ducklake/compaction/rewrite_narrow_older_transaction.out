@@ -3,7 +3,7 @@ older: NOTICE:  identifier "isolation/ducklake/compaction/rewrite_narrow_older_t
 newer: NOTICE:  identifier "isolation/ducklake/compaction/rewrite_narrow_older_transaction/newer" will be truncated to "isolation/ducklake/compaction/rewrite_narrow_older_transaction/"
 
 starting permutation: older_begin older_pin newer_delete_1 newer_delete_2 newer_delete_3 newer_delete_4 newer_delete_5 newer_files newer_rewrite newer_stats newer_high older_count older_high older_commit
-step older_begin: BEGIN;
+step older_begin: BEGIN ISOLATION LEVEL REPEATABLE READ;
 step older_pin: SELECT count(*) FROM upstream_iso_rnot_t;
 count
 -----

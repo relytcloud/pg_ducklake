@@ -9,7 +9,6 @@ SHOW ducklake.native_writer_reservation_queue_wait_ms;
 SHOW ducklake.native_writer_max_retry_count;
 SHOW ducklake.native_writer_retry_wait_ms;
 SHOW ducklake.native_writer_retry_backoff;
-SHOW ducklake.threads;
 
 -- Test setting GUCs
 SET ducklake.azure_transport_option_type = 'curl';
@@ -47,11 +46,6 @@ SHOW ducklake.native_writer_retry_backoff;
 RESET ducklake.native_writer_max_retry_count;
 RESET ducklake.native_writer_retry_wait_ms;
 RESET ducklake.native_writer_retry_backoff;
-
-SET ducklake.threads = 4;
-SHOW ducklake.threads;
-RESET ducklake.threads;
-SHOW ducklake.threads;
 
 SHOW ducklake.enable_metadata_sync;
 SET ducklake.enable_metadata_sync = false;

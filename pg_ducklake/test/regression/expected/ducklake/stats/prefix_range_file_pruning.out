@@ -1,20 +1,18 @@
 -- Upstream: test/sql/stats/prefix_range_file_pruning.test
 -- Skip: PostgreSQL text cannot hold chr(0), so the case with a maximum truncated at an embedded NUL byte is omitted.
+-- Adapted: threads and disabled_optimizers are engine-wide, so they are set for the database and the worker is restarted.
 -- Join filters prune probe-side files by their stats.
 CALL ducklake.set_option('data_inlining_row_limit', 0);
-SELECT ducklake.raw_query('SET threads = 1');
- raw_query 
------------
- 
-(1 row)
-
+CREATE PROCEDURE upstream_prefix_range_restart_worker() LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_terminate_backend(worker_pid) FROM ducklake.worker_stats();
+  WHILE EXISTS (SELECT 1 FROM ducklake.worker_stats() WHERE worker_pid IS NOT NULL) LOOP
+    PERFORM pg_sleep(0.01);
+  END LOOP;
+END $$;
+ALTER DATABASE :"DBNAME" SET ducklake.worker_duckdb_settings = $$threads = 1; disabled_optimizers = 'join_order,build_side_probe_side,compressed_materialization'$$;
+CALL upstream_prefix_range_restart_worker();
 SELECT ducklake.raw_query('SET dynamic_or_filter_threshold = 0');
- raw_query 
------------
- 
-(1 row)
-
-SELECT ducklake.raw_query($$SET disabled_optimizers = 'join_order,build_side_probe_side,compressed_materialization'$$);
  raw_query 
 -----------
  
@@ -183,3 +181,6 @@ DROP TABLE upstream_prefix_range_num, upstream_prefix_range_num_build, upstream_
   upstream_prefix_range_str_build, upstream_prefix_range_empty, upstream_prefix_range_empty_build,
   upstream_prefix_range_null, upstream_prefix_range_null_build, upstream_prefix_range_cast,
   upstream_prefix_range_cast_build;
+ALTER DATABASE :"DBNAME" RESET ducklake.worker_duckdb_settings;
+CALL upstream_prefix_range_restart_worker();
+DROP PROCEDURE upstream_prefix_range_restart_worker;

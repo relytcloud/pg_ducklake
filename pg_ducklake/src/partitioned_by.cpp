@@ -1,4 +1,5 @@
 #include "pgducklake/duckdb_manager.hpp"
+#include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/ducklake_table.hpp"
 
 #include <string>
@@ -51,7 +52,7 @@ DECLARE_PG_FUNCTION(ducklake_set_partition) {
 
 	std::string query = std::string("ALTER TABLE ") + pgddb_relation_name(relid) + " SET PARTITIONED BY (" + spec + ")";
 
-	pgducklake::DuckDBQueryOrThrow(query);
+	pgducklake::QueryInWorker(query);
 
 	PG_RETURN_VOID();
 }
@@ -65,7 +66,7 @@ DECLARE_PG_FUNCTION(ducklake_reset_partition) {
 
 	std::string query = std::string("ALTER TABLE ") + pgddb_relation_name(relid) + " RESET PARTITIONED BY";
 
-	pgducklake::DuckDBQueryOrThrow(query);
+	pgducklake::QueryInWorker(query);
 
 	PG_RETURN_VOID();
 }

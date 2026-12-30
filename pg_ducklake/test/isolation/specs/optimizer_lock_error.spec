@@ -1,8 +1,7 @@
-# The ORDER BY pushdown optimizer opens indexes from inside a DuckDB
-# OptimizerExtension callback, which runs under the ClientContextLock held by
-# ClientContext::Prepare. A Postgres error there must unwind as a C++ exception:
-# a longjmp skips that lock's destructor and deadlocks the backend's own DuckDB
-# connection, so s_after, not s_query, is the real assertion here.
+# For the ORDER BY pushdown optimizer the backend opens a table's indexes while
+# it answers a worker request. A Postgres error there must unwind as a C++
+# exception and leave the backend usable, so s_after, not s_query, is the real
+# assertion here.
 #
 # A regression does not show up as a diff. s_after never returns, isolationtester
 # cancels it after 360s, and the run takes ~10 minutes and leaves a backend that

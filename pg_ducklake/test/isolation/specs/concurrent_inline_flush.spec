@@ -32,7 +32,8 @@ setup
 
 session s1
 step s1_begin  { BEGIN; }
-step s1_pin    { SELECT count(*) FROM iso_inline_flush_t; }
+# A ducklake function opens the transaction in the worker, which pins its DuckLake snapshot.
+step s1_pin    { SELECT count(*) > 0 AS pinned FROM ducklake.snapshots(); }
 step s1_flush  { SELECT * FROM ducklake.flush_inlined_data('iso_inline_flush_t'::regclass); }
 step s1_commit { COMMIT; }
 step s1_count  { SELECT count(*) FROM iso_inline_flush_t; }

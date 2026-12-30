@@ -1,7 +1,6 @@
 -- Upstream: test/sql/partitioning/epoch_timestamptz.test
 -- Epoch partition transforms on timestamptz do not depend on the session TimeZone.
 -- The TIMESTAMPTZ_NS table is omitted: PostgreSQL has no nanosecond timestamptz type.
--- DuckDB picks up the session TimeZone when its instance starts, hence the recycle after each SET.
 CREATE TABLE upstream_epoch_tstz (id integer, ts timestamptz) USING ducklake;
 CALL ducklake.set_partition('upstream_epoch_tstz'::regclass, 'epoch_year(ts)');
 CALL ducklake.set_option('data_inlining_row_limit', 0);
