@@ -210,10 +210,8 @@ ERROR:  table and path must not be NULL
 SELECT ducklake.add_data_files('adf', ARRAY['/tmp/pg_ducklake_test_add_data_files/f1.parquet', NULL]);
 ERROR:  paths must not contain NULL
 SELECT ducklake.add_data_files('adf', '/tmp/pg_ducklake_test_add_data_files/none.parquet');
-ERROR:  IO Error: Failed to add data files to DuckLake: No files found that match the pattern "/tmp/pg_ducklake_test_add_data_files/none.parquet"
-
-LINE 31: FROM parquet_full_metadata('/tmp/pg_ducklake_test_add_data_files...
-              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ERROR:  no file matches "/tmp/pg_ducklake_test_add_data_files/none.parquet"
+DETAIL:  A path names a file or is a glob; a directory is not read.
 -- The name of the catalog inside a path
 SELECT ducklake.add_data_files('adf', '/tmp/pg_ducklake_test_add_data_files/pgducklake/p.parquet');
  add_data_files 
@@ -231,6 +229,16 @@ DETAIL:  A file stays with its table until its snapshots are expired and it is c
 SELECT ducklake.add_data_files('adf', '/tmp/pg_ducklake_test_add_data_files/copy/g1.parquet');
 ERROR:  file "/tmp/pg_ducklake_test_add_data_files/copy/g1.parquet" already belongs to a DuckLake table
 DETAIL:  A file stays with its table until its snapshots are expired and it is cleaned up.
+-- A directory is not expanded: DuckLake would add the known files below it again.
+SELECT ducklake.add_data_files('adf', '/tmp/pg_ducklake_test_add_data_files/copy');
+ERROR:  no file matches "/tmp/pg_ducklake_test_add_data_files/copy"
+DETAIL:  A path names a file or is a glob; a directory is not read.
+SELECT ducklake.add_data_files('adf', ARRAY['/tmp/pg_ducklake_test_add_data_files/copy/s2.parquet', '/tmp/pg_ducklake_test_add_data_files/copy/']);
+ERROR:  no file matches "/tmp/pg_ducklake_test_add_data_files/copy/"
+DETAIL:  A path names a file or is a glob; a directory is not read.
+SELECT ducklake.add_data_files('adf', '');
+ERROR:  no file matches ""
+DETAIL:  A path names a file or is a glob; a directory is not read.
 CREATE TABLE adf_native (id int, name text) USING ducklake;
 CALL ducklake.set_option('data_inlining_row_limit', 0, 'adf_native'::regclass);
 INSERT INTO adf_native VALUES (1, 'a');
@@ -268,8 +276,8 @@ SET ROLE adf_writer;
 SELECT ducklake.add_data_files('adf', '/tmp/pg_ducklake_test_add_data_files/copy/s2.parquet');
 ERROR:  Permission Error: permission denied to read a server file: only roles with privileges of the "pg_read_server_files" role may read files outside the DuckLake data directories (see "ducklake.allowed_directories")
 
-LINE 1: SELECT file FROM glob(['/tmp/pg_ducklake_test_add_data_files/copy/s2.parquet...
-                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LINE 1: SELECT file FROM glob('/tmp/pg_ducklake_test_add_data_files/copy/s2.parquet...
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 RESET ROLE;
 GRANT pg_read_server_files TO adf_writer;
 SET ROLE adf_writer;

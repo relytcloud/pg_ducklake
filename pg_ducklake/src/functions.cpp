@@ -172,9 +172,10 @@ AddDataFiles(FunctionCallInfo fcinfo, bool is_list) {
 		aclcheck_error(acl, OBJECT_TABLE, RelationGetRelationName(rel));
 	RejectUnsupportedInsertTarget(rel);
 
+	std::vector<std::string> patterns = DataFilePaths(fcinfo, is_list);
 	std::string paths;
-	for (auto &path : DataFilePaths(fcinfo, is_list))
-		paths += (paths.empty() ? "" : ", ") + KeywordHelper::WriteQuoted(path);
+	for (auto &pattern : patterns)
+		paths += (paths.empty() ? "" : ", ") + KeywordHelper::WriteQuoted(pattern);
 	paths = "[" + paths + "]::VARCHAR[]";
 
 	std::string query = "CALL ducklake_add_data_files(";
@@ -190,13 +191,22 @@ AddDataFiles(FunctionCallInfo fcinfo, bool is_list) {
 	query += ")";
 	table_close(rel, NoLock);
 
+	// DuckLake reads every Parquet file below a path that is a directory, which glob() does not list: such
+	// files would skip the check below, so a path has to match files itself.
 	std::vector<std::string> files;
-	try {
-		auto result = QueryInWorker("SELECT file FROM glob(" + paths + ")", false, false, false);
-		for (auto &row : *result)
-			files.push_back(row.GetValue<std::string>(0));
-	} catch (const std::exception &e) {
-		ereport(ERROR, (DuckDBErrorFields(e), errmsg("%s", DuckDBErrorMessage(e).c_str())));
+	for (auto &pattern : patterns) {
+		size_t matched = files.size();
+		try {
+			auto result =
+			    QueryInWorker("SELECT file FROM glob(" + KeywordHelper::WriteQuoted(pattern) + ")", false, false, false);
+			for (auto &row : *result)
+				files.push_back(row.GetValue<std::string>(0));
+		} catch (const std::exception &e) {
+			ereport(ERROR, (DuckDBErrorFields(e), errmsg("%s", DuckDBErrorMessage(e).c_str())));
+		}
+		if (files.size() == matched)
+			ereport(ERROR, (errcode(ERRCODE_UNDEFINED_FILE), errmsg("no file matches \"%s\"", pattern.c_str()),
+			                errdetail("A path names a file or is a glob; a directory is not read.")));
 	}
 	RejectKnownDataFiles(files);
 	try {

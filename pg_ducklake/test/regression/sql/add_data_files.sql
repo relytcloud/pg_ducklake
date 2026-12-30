@@ -79,6 +79,10 @@ SELECT ducklake.add_data_files('adf', '/tmp/pg_ducklake_test_add_data_files/pgdu
 SELECT ducklake.add_data_files('adf', '/tmp/pg_ducklake_test_add_data_files/copy/../pgducklake/p.parquet');
 SELECT ducklake.add_data_files('adf_new', '/tmp/pg_ducklake_test_add_data_files/pgducklake/*.parquet');
 SELECT ducklake.add_data_files('adf', '/tmp/pg_ducklake_test_add_data_files/copy/g1.parquet');
+-- A directory is not expanded: DuckLake would add the known files below it again.
+SELECT ducklake.add_data_files('adf', '/tmp/pg_ducklake_test_add_data_files/copy');
+SELECT ducklake.add_data_files('adf', ARRAY['/tmp/pg_ducklake_test_add_data_files/copy/s2.parquet', '/tmp/pg_ducklake_test_add_data_files/copy/']);
+SELECT ducklake.add_data_files('adf', '');
 CREATE TABLE adf_native (id int, name text) USING ducklake;
 CALL ducklake.set_option('data_inlining_row_limit', 0, 'adf_native'::regclass);
 INSERT INTO adf_native VALUES (1, 'a');
