@@ -98,4 +98,9 @@ typedef struct FunctionCallInfoBaseData *FunctionCallInfo;
 struct ExplainState;
 
 struct CustomScanMethods;
+
+struct dsm_segment;
+typedef uint32_t dsm_handle;
+struct shm_mq;
+struct shm_mq_handle;
 }

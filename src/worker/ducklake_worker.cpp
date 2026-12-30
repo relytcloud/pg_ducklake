@@ -918,7 +918,7 @@ SessionFileAccess(duckdb::ClientContext &context) {
 }
 
 void
-DuckLakeWorker::ConfigureSession(duckdb::Connection &con, const pgducklake::QueryFrame &frame) {
+ConfigureSession(duckdb::Connection &con, const pgducklake::QueryFrame &frame) {
 	auto tag = ParseBackendTag(frame.backend_tag);
 	RegisterSessionConnection(*con.context, tag.catalog, frame.privileges);
 	EnsureBackendCatalog(con, tag);
@@ -930,7 +930,9 @@ DuckLakeWorker::ConfigureSession(duckdb::Connection &con, const pgducklake::Quer
 	if (!has_table_path) {
 		DuckDBQueryOrThrow(*con.context, "RESET SESSION ducklake_default_table_path");
 	}
-	pgducklake::DuckdbWorker::ConfigureSession(con, frame);
+	for (auto &setting : frame.settings) {
+		DuckDBQueryOrThrow(*con.context, "SET " + setting.first + " = " + setting.second.ToSQLString());
+	}
 }
 
 namespace {
@@ -1133,8 +1135,7 @@ CheckWorkerDuckdbSettings(const char *value) {
  * that may read and write server files (see file_access.hpp).
  */
 void
-DuckLakeWorker::VetStatement(duckdb::Connection &con, const pgducklake::QueryFrame &frame,
-                             duckdb::SQLStatement &statement) {
+VetStatement(duckdb::Connection &con, const pgducklake::QueryFrame &frame, duckdb::SQLStatement &statement) {
 	if (statement.type == duckdb::StatementType::PREPARE_STATEMENT) {
 		VetStatement(con, frame, *statement.Cast<duckdb::PrepareStatement>().statement);
 		return;
@@ -1208,7 +1209,7 @@ DuckLakeWorker::VetStatement(duckdb::Connection &con, const pgducklake::QueryFra
 
 /* Messages name the DuckLake as backends do; both names have the same length, so error carets stay put. */
 void
-DuckLakeWorker::RewriteText(const pgducklake::QueryFrame &frame, std::string &message) {
+RewriteText(const pgducklake::QueryFrame &frame, std::string &message) {
 	const std::string catalog = ParseBackendTag(frame.backend_tag).catalog;
 	const std::string name = PGDUCKLAKE_DUCKDB_CATALOG;
 	message = duckdb::StringUtil::Replace(message, catalog, name);
@@ -1262,12 +1263,6 @@ BackendRows::TableExpression() const {
 	return "pgducklake_backend_rows(" + std::to_string(token_) + ")";
 }
 
-DuckLakeWorker::DuckLakeWorker()
-    : pgducklake::DuckdbWorker(Settings {"pg_ducklake duckdb worker", "pg_ducklake", "pgducklake_duckdb_worker_main",
-                                         &max_worker_sessions, &worker_page_size, &worker_arena_pages,
-                                         &worker_reserved_pages}) {
-}
-
 /* The kernel lets a process raise its score, and lower it as far as a privileged process lowered it for an
  * ancestor (the postmaster started with a negative score), not further. */
 static void
@@ -1317,14 +1312,8 @@ LogEngineLimits(duckdb::Connection &con) {
 	                value(0).c_str(), value(1).c_str(), value(2).c_str(), value(3).c_str(), oom_score_adj.c_str())));
 }
 
-DuckLakeWorker &
-DuckLakeWorker::Get() {
-	static DuckLakeWorker instance;
-	return instance;
-}
-
 duckdb::DuckDB &
-DuckLakeWorker::Prime() {
+PrimeWorkerEngine() {
 	// GetConnection runs RefreshConnectionState, which loads the secrets.
 	auto &manager = DuckDBManager::Get();
 	manager.GetConnection();
@@ -1357,7 +1346,7 @@ RefreshWorkerConnection() {
  * TODO: scope secrets per backend with a SecretStorage (SecretManager::LoadSecretStorage) that
  * resolves the caller's user mapping from the transaction's ClientContext, or DuckDB's "connection" storage. */
 void
-DuckLakeWorker::BeforeSession() {
+BeforeWorkerSession() {
 	StartTransactionCommand();
 	PushActiveSnapshot(GetTransactionSnapshot());
 	AcceptInvalidationMessages();
@@ -1413,7 +1402,7 @@ CloseDroppedCursors() {
 }
 
 void
-DuckLakeWorker::DispatchEnded(uint64_t dispatch, bool in_statement) {
+DispatchEnded(uint64_t dispatch, bool in_statement) {
 	ForgetQueryRowsLocally(dispatch);
 	if (in_statement) {
 		CloseCursorsLocally(dispatch);
@@ -1446,8 +1435,8 @@ EncodeRowsReply(const RowsReply &rows, bool opens) {
 /* Backend, inside the dispatching statement: run the worker's metadata SQL and cursors over SPI. Rows go
  * into `pages`; the reply says what happened and `pages_used` how many were written. */
 std::string
-DuckLakeWorker::ServeRequest(uint64_t dispatch, const std::string &request, const std::vector<char *> &pages,
-                             size_t page_size, uint32_t &pages_used) {
+ServeRequest(uint64_t dispatch, const std::string &request, const std::vector<char *> &pages, size_t page_size,
+             uint32_t &pages_used) {
 	if (request.empty()) {
 		pgducklake::pg::ThrowProtocolError("empty duckdb worker request");
 	}
@@ -1633,7 +1622,7 @@ QueryInWorker(const std::string &sql, bool user_sql, bool force_transaction, con
 	frame.begins_transaction = begins;
 	frame.user_sql = user_sql;
 
-	auto remote = DuckLakeWorker::Get().Dispatch(std::move(frame));
+	auto remote = DispatchQuery(std::move(frame));
 	auto &schema = remote->Schema();
 	duckdb::vector<duckdb::Identifier> names;
 	for (auto &column : schema.names) {
@@ -1676,7 +1665,7 @@ ReattachWorkerCatalog(const std::string &attach_options) {
 /* The worker commits; DuckLake's metadata writes come back and join this transaction. */
 void
 CommitWorkerTransaction() {
-	auto result = DuckLakeWorker::Get().Dispatch(WorkerFrame("COMMIT", false, true));
+	auto result = DispatchQuery(WorkerFrame("COMMIT", false, true));
 	worker_transaction_open = false;
 	result->Schema();
 	while (result->Fetch()) {
@@ -1686,7 +1675,7 @@ CommitWorkerTransaction() {
 
 void
 RollbackWorkerTransaction() {
-	auto result = DuckLakeWorker::Get().Dispatch(WorkerFrame("ROLLBACK", false, true));
+	auto result = DispatchQuery(WorkerFrame("ROLLBACK", false, true));
 	worker_transaction_open = false;
 	result->Schema();
 	while (result->Fetch()) {
@@ -1767,12 +1756,12 @@ DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefi
 	frame.rewrite_output = explains;
 	frame.describe_only = describe_only;
 	frame.params = pgducklake::DispatchParameters(params);
-	return DuckLakeWorker::Get().Dispatch(std::move(frame));
+	return DispatchQuery(std::move(frame));
 }
 
 void
 InitDuckdbWorker() {
-	DuckLakeWorker::Get().Init();
+	InitWorkerRegistry();
 	RegisterXactCallback(BackendCatalogXactCallback, nullptr);
 	RegisterSubXactCallback(BackendCatalogSubXactCallback, nullptr);
 }
@@ -1780,26 +1769,6 @@ InitDuckdbWorker() {
 } // namespace pgducklake
 
 extern "C" {
-
-PGDLLEXPORT void
-pgducklake_duckdb_worker_main(Datum main_arg) {
-	pqsignal(SIGHUP, SignalHandlerForConfigReload);
-	pqsignal(SIGTERM, die);
-	// A cancel belongs to a statement, and those are cancelled through their backends.
-#if PG_VERSION_NUM >= 190000
-	pqsignal(SIGINT, PG_SIG_IGN);
-#else
-	pqsignal(SIGINT, SIG_IGN);
-#endif
-	BackgroundWorkerUnblockSignals();
-
-	// Main connects to the database itself and never returns.
-	try {
-		pgducklake::DuckLakeWorker::Get().Main(DatumGetObjectId(main_arg));
-	} catch (const std::exception &e) {
-		elog(FATAL, "pg_ducklake duckdb worker: %s", pgducklake::DuckDBErrorMessage(e).c_str());
-	}
-}
 
 /* ducklake.worker_stats(): one row; the columns are NULL while no worker is registered for this database. */
 DECLARE_PG_FUNCTION(ducklake_worker_stats) {
@@ -1821,8 +1790,8 @@ DECLARE_PG_FUNCTION(ducklake_worker_stats) {
 	rsinfo->setDesc = BlessTupleDesc(tupdesc);
 	MemoryContextSwitchTo(old_context);
 
-	pgducklake::DuckdbWorker::Stats stats = {};
-	bool registered = pgducklake::DuckLakeWorker::Get().GetStats(stats);
+	pgducklake::WorkerStats stats = {};
+	bool registered = pgducklake::GetWorkerStats(stats);
 	Datum values[7] = {Int32GetDatum(stats.pid),
 	                   Int32GetDatum(stats.active_sessions),
 	                   Int64GetDatum((int64)stats.total_sessions),

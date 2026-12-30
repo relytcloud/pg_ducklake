@@ -82,13 +82,13 @@ dsm handle reuse after a segment is destroyed.
 
 | Action | Code |
 |---|---|
-| `SpawnWorker`, `WorkerStart` | `BackendSession::EnsureWorker`, `WorkerMainLoop` publishing `WORKER_RUNNING` |
-| `CreateSeg`, `Post` | `BackendSession::Open`: `dsm_create`, nonce, `Post` |
+| `SpawnWorker`, `WorkerStart` | `RemoteResult::EnsureWorker`, `WorkerMainLoop` publishing `WORKER_RUNNING` |
+| `CreateSeg`, `Post` | `RemoteResult::Open`: `dsm_create`, nonce, `Post` |
 | `Pick` | `AdmitSessions`: `dsm_attach`, nonce check, `shm_mq_attach` |
 | `ThreadBlock`, `ThreadUnblock` | `WorkerSessionRequest` and the backend's `ServeRequest` reply |
 | `ThreadDone`, `Reap` | `SessionThreadMain` finishing, `ReapSessions` |
 | `WakeOnDetach` | `DetachSession` failing the pending RPC |
-| `Finish`, `WorkerLost`, `WorkerGone`, `Abort` | `BackendSession::Fetch` on DONE, `WaitForWorker` liveness check, `Release` from the xact callbacks |
+| `Finish`, `WorkerLost`, `WorkerGone`, `Abort` | `RemoteResult::Fetch` on DONE, `WaitForWorker` liveness check, `Release` from the xact callbacks |
 | `ExitBegin`, `ExitInterrupt`, `ExitFinish` | `WorkerExitCallback` and `DrainSessions` |
 | `Crash` | postmaster crash restart |
 
@@ -125,7 +125,7 @@ loop resets it before scanning.
 | `Interrupted` | the session thread unwinding after `Interrupt()` |
 | `MainWake`, `MainScanEmpty`, `MainSleep` | the `WaitLatch` / `ResetLatch` loop in `WorkerMainLoop` |
 | `Send`, `Recv`, `ObserveDetach`, `Reap` | `PumpSession` (RPC replies and `CHUNK_FREE` both arrive on the request ring; an RPC frame may name a lent page), `DetachSession`, `ReapSessions` |
-| `Pull`, `Reply`, `FinishDetach`, `Abort` | `BackendSession::ReceiveOne`, `ServeRequest`, `Release` |
+| `Pull`, `Reply`, `FinishDetach`, `Abort` | `RemoteResult::ReceiveOne`, `ServeRequest`, `Release` |
 
 Invariants: queues stay bounded, at most one RPC per session is in flight
 (`OneMetaInFlight`, which is why replies carry no request id), a reply on the
@@ -173,10 +173,10 @@ arena lock:
 | Action | Code |
 |---|---|
 | `Produce`, `Block`, `Unblock` | `AcquirePage` and the arena condition variable |
-| `Pull`, `Done` | `BackendSession::ReceiveOne` on `CHUNK_REF`, `FreeHeldPage` at the top of `Fetch` |
+| `Pull`, `Done` | `RemoteResult::ReceiveOne` on `CHUNK_REF`, `FreeHeldPage` at the top of `Fetch` |
 | `ScanBegin` | `WorkerSessionRequest` taking the session's request slot (`RPC_ACQUIRING`) |
 | `ScanTake` | `AcquireLentPages` |
-| `Serve` | `BackendSession::ReceiveOne` on `RPC` and the extension's `ServeRequest`, which reports the pages it wrote |
+| `Serve` | `RemoteResult::ReceiveOne` on `RPC` and the extension's `ServeRequest`, which reports the pages it wrote |
 | `ScanRead` | `WorkerSessionRequest` dropping the unwritten pages, `BackendCursor::Request`: rows of a page that is not `InPlace()` are copied out and the page released; the others stay referenced by the vectors |
 | `Unpin` | the last vector that references the page goes away (`SessionPage::~SessionPage`, `ReturnLentPage`) |
 | `BackendFinish`, `Abort` | `Release`, `ReclaimPages` after the thread is joined |

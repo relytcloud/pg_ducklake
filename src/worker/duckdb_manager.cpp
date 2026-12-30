@@ -323,7 +323,7 @@ AutomaticMemoryLimit() {
 	}
 	uint64_t shared_buffers = (uint64_t)NBuffers * BLCKSZ;
 	uint64_t budget = available > shared_buffers ? available - shared_buffers : 0;
-	int workers = std::min(std::max(DuckLakeWorker::Get().WorkerCount(), 1), 32);
+	int workers = std::min(std::max(WorkerCount(), 1), 32);
 	return (int)std::min<uint64_t>(std::max((budget >> workers) / MiB, minimum), INT_MAX);
 }
 

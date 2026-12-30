@@ -47,97 +47,125 @@ namespace pgducklake {
 // Backend-side handle on a dispatched query. Destroying it releases the session.
 class RemoteResult {
 public:
-	virtual ~RemoteResult() = default;
+	~RemoteResult();
+	RemoteResult(const RemoteResult &) = delete;
+	RemoteResult &operator=(const RemoteResult &) = delete;
+
 	// What the worker's prepare reported; blocks until it does. A worker-side
 	// failure is rethrown as a duckdb exception of the same type.
-	virtual const ResultSchema &Schema() = 0;
+	const ResultSchema &Schema();
 	// Next chunk, or nullptr once the result is complete; throws like Schema().
 	// The chunk references memory owned by the result: it dies at the next
 	// Fetch or when the result is destroyed.
-	virtual duckdb::unique_ptr<duckdb::DataChunk> Fetch() = 0;
+	duckdb::unique_ptr<duckdb::DataChunk> Fetch();
 	// True once the worker reported that the query itself failed, as opposed to
 	// the dispatch (cancel, worker exit).
-	virtual bool QueryFailed() const = 0;
-};
-
-class DuckdbWorker {
-public:
-	struct Settings {
-		const char *name;          // shared memory segment name and bgw_type
-		const char *library_name;  // bgw_library_name
-		const char *function_name; // bgw_function_name; that function calls Main()
-		int *max_sessions;         // worker capacity, read each time a session is admitted
-		// Page arena, read when the worker starts: page size in kB, total pages,
-		// and pages reserved for each admitted session (the rest is a shared
-		// overflow). Admission also waits for the reserved pages.
-		int *page_size_kb;
-		int *arena_pages;
-		int *reserved_pages;
-	};
-
-	explicit DuckdbWorker(Settings settings);
-	virtual ~DuckdbWorker() = default;
-
-	// _PG_init: shared memory hooks and backend cleanup callbacks.
-	void Init();
-
-	// Backend: ship a query to this database's worker, spawning it if needed.
-	// Returns once the query is posted; waiting happens in RemoteResult.
-	duckdb::unique_ptr<RemoteResult> Dispatch(QueryFrame frame);
-
-	// Worker process body; the bgworker entry point calls it.
-	void Main(Oid database_oid);
-
-	struct Stats {
-		int pid;
-		int active_sessions;
-		uint64_t total_sessions;
-		int arena_pages;
-		int free_arena_pages;
-		uint64_t page_requests; // requests that lent pages to a backend
-		uint64_t lent_pages;    // pages lent with them
-	};
-	// Registry entry for the current database; false while no worker is registered.
-	bool GetStats(Stats &stats);
-	// Workers of the cluster that run or start, the calling one included.
-	int WorkerCount();
-
-protected:
-	// Worker main thread, once at startup, inside a transaction: create and
-	// configure the engine.
-	virtual duckdb::DuckDB &Prime() = 0;
-	// Worker main thread, outside any transaction, before a session is admitted.
-	virtual void
-	BeforeSession() {
-	}
-	// Worker session thread: apply the shipped settings to the session's connection.
-	virtual void ConfigureSession(duckdb::Connection &con, const QueryFrame &frame);
-	// Worker session thread: each statement of the frame before it runs; may change it or throw to refuse it.
-	virtual void
-	VetStatement(duckdb::Connection &, const QueryFrame &, duckdb::SQLStatement &) {
-	}
-	// Worker session thread: an error message, or result text of a frame with rewrite_output, before it is sent.
-	virtual void
-	RewriteText(const QueryFrame &, std::string &) {
-	}
-	// Backend, inside the dispatching statement: answer an RPC from the worker.
-	// `dispatch` identifies the dispatched query within this backend. Rows of
-	// the answer go into `pages` (empty if the worker lent none), each written
-	// with a PageWriter, in order; `pages_used` says how many were written. The
-	// returned reply is control data only.
-	virtual std::string ServeRequest(uint64_t dispatch, const std::string &request, const std::vector<char *> &pages,
-	                                 size_t page_size, uint32_t &pages_used) = 0;
-	// Backend: a dispatched query ended, so what was kept to answer its requests
-	// can go. `in_statement` is false when the dispatch was dropped instead
-	// (cancel, end of its transaction, exit); PostgreSQL must not be called then.
-	virtual void
-	DispatchEnded(uint64_t /*dispatch*/, bool /*in_statement*/) {
+	bool
+	QueryFailed() const {
+		return query_failed_;
 	}
 
 private:
-	friend struct WorkerInternals;
-	Settings settings_;
+	friend duckdb::unique_ptr<RemoteResult> DispatchQuery(QueryFrame frame);
+	friend void ReleaseDispatchedQueries();
+	friend void EndSubTransactionDispatches(bool committed, SubTransactionId subid, SubTransactionId parent_subid);
+
+	RemoteResult();
+	void Open(QueryFrame &frame);
+	void Release();
+	void EnsureWorker();
+	void Post();
+	void Send(const std::string &frame);
+	void WaitForWorker();
+	// Raises a pending cancel or termination as a C++ exception, after detaching.
+	void CheckInterrupts();
+	bool WorkerAttached();
+	// Receives one frame; returns a chunk, or nullptr for SCHEMA/RPC/DONE.
+	duckdb::unique_ptr<duckdb::DataChunk> ReceiveOne(bool &received);
+	// Reports the page of the chunk just consumed; must run before any wait.
+	void FreeHeldPage();
+	void FreePage(uint32_t page);
+	char *PageAddress(uint32_t page);
+	// Calls DispatchEnded, once: no more requests of this dispatch follow.
+	void End(bool in_statement);
+
+	SubTransactionId subxid_;
+	uint64_t id_;
+	bool ended_ = false;
+
+	dsm_handle arena_handle_ = 0;
+	dsm_segment *arena_seg_ = nullptr;
+	char *arena_base_ = nullptr;
+	uint32_t arena_page_size_ = 0;
+	uint32_t arena_page_count_ = 0;
+	uint32_t held_page_ = NO_ARENA_PAGE;
+	PageReader reader_;
+
+	Oid dboid_;
+	uint32_t worker_gen_ = 0;
+	dsm_segment *seg_ = nullptr;
+	shm_mq *req_mq_ = nullptr;
+	shm_mq *resp_mq_ = nullptr;
+	shm_mq_handle *req_ = nullptr;
+	shm_mq_handle *resp_ = nullptr;
+	bool posted_ = false;
+	bool released_ = false;
+	bool done_ = false;
+	bool have_schema_ = false;
+	bool query_failed_ = false;
+	ResultSchema schema_;
 };
+
+// Backend: ship a query to this database's worker, spawning it if needed.
+// Returns once the query is posted; waiting happens in RemoteResult.
+duckdb::unique_ptr<RemoteResult> DispatchQuery(QueryFrame frame);
+
+// Backend, end of a transaction or process exit: detach every dispatched query.
+void ReleaseDispatchedQueries();
+// Backend: the dispatched queries of a subtransaction that ended are detached
+// (abort) or become its parent's (commit).
+void EndSubTransactionDispatches(bool committed, SubTransactionId subid, SubTransactionId parent_subid);
+
+struct WorkerStats {
+	int pid;
+	int active_sessions;
+	uint64_t total_sessions;
+	int arena_pages;
+	int free_arena_pages;
+	uint64_t page_requests; // requests that lent pages to a backend
+	uint64_t lent_pages;    // pages lent with them
+};
+// Registry entry for the current database; false while no worker is registered.
+bool GetWorkerStats(WorkerStats &stats);
+// Workers of the cluster that run or start, the calling one included.
+int WorkerCount();
+
+// The DuckLake side of the worker (ducklake_worker.cpp), called by the
+// transport and process side (duckdb_worker.cpp).
+
+// Worker main thread, once at startup, inside a transaction: create and
+// configure the engine.
+duckdb::DuckDB &PrimeWorkerEngine();
+// Worker main thread, outside any transaction, before a session is admitted.
+void BeforeWorkerSession();
+// Worker session thread: attach the backend's DuckLake and apply the shipped
+// settings to the session's connection.
+void ConfigureSession(duckdb::Connection &con, const QueryFrame &frame);
+// Worker session thread: each statement of the frame before it runs; may change it or throw to refuse it.
+void VetStatement(duckdb::Connection &con, const QueryFrame &frame, duckdb::SQLStatement &statement);
+// Worker session thread: an error message, or result text of a frame with rewrite_output, before it is sent.
+void RewriteText(const QueryFrame &frame, std::string &message);
+// Backend, inside the dispatching statement: answer an RPC from the worker.
+// `dispatch` identifies the dispatched query within this backend. Rows of
+// the answer go into `pages` (empty if the worker lent none), each written
+// with a PageWriter, in order; `pages_used` says how many were written. The
+// returned reply is control data only.
+std::string ServeRequest(uint64_t dispatch, const std::string &request, const std::vector<char *> &pages,
+                         size_t page_size, uint32_t &pages_used);
+// Backend: a dispatched query ended, so what was kept to answer its requests
+// can go. `in_statement` is false when the dispatch was dropped instead
+// (cancel, end of its transaction, exit); PostgreSQL must not be called then.
+void DispatchEnded(uint64_t dispatch, bool in_statement);
 
 // PG $n parameters as DuckDB values named "n", for a QueryFrame.
 std::vector<std::pair<std::string, duckdb::Value>> DispatchParameters(ParamListInfo params);
@@ -152,6 +180,7 @@ bool HasWorkerSession(duckdb::ClientContext &context);
 // goes back to the arena with the last reference to it.
 class SessionPage {
 public:
+	SessionPage(uint64_t session, uint32_t page, char *data, size_t size, bool reserved, bool in_place);
 	~SessionPage();
 	SessionPage(const SessionPage &) = delete;
 	SessionPage &operator=(const SessionPage &) = delete;
@@ -177,9 +206,6 @@ public:
 	}
 
 private:
-	friend struct WorkerInternals;
-	SessionPage(uint64_t session, uint32_t page, char *data, size_t size, bool reserved, bool in_place);
-
 	uint64_t session_;
 	uint32_t page_;
 	char *data_;
@@ -203,26 +229,6 @@ constexpr uint32_t MAX_LENT_PAGES = 8;
 // is gone.
 std::string WorkerSessionRequest(duckdb::ClientContext &context, const std::string &request, uint32_t want_pages = 0,
                                  SessionPages *pages = nullptr);
-
-// pg_ducklake's worker: the DuckLake engine, per-backend connections and attaches, statement vetting.
-class DuckLakeWorker final : public DuckdbWorker {
-public:
-	static DuckLakeWorker &Get();
-
-protected:
-	duckdb::DuckDB &Prime() override;
-	void BeforeSession() override;
-	void ConfigureSession(duckdb::Connection &con, const pgducklake::QueryFrame &frame) override;
-	void VetStatement(duckdb::Connection &con, const pgducklake::QueryFrame &frame,
-	                  duckdb::SQLStatement &statement) override;
-	void RewriteText(const pgducklake::QueryFrame &frame, std::string &message) override;
-	std::string ServeRequest(uint64_t dispatch, const std::string &request, const std::vector<char *> &pages,
-	                         size_t page_size, uint32_t &pages_used) override;
-	void DispatchEnded(uint64_t dispatch, bool in_statement) override;
-
-private:
-	DuckLakeWorker();
-};
 
 // Worker session: the rows of a metadata SELECT that its backend runs, scannable
 // in the worker's engine as TableExpression() for as long as this object lives.
@@ -272,8 +278,8 @@ duckdb::unique_ptr<duckdb::QueryResult> QueryInWorker(const std::string &sql, bo
 
 // Backend: run a query the planner routed to DuckDB in the worker, for the planner (describe_only) or the
 // CustomScan node. `sql_prefix` is prepended to the deparsed query (the node's EXPLAIN prefix).
-duckdb::unique_ptr<pgducklake::RemoteResult> DispatchToWorker(const Query *query, ParamListInfo params,
-                                                              const char *sql_prefix, bool describe_only);
+duckdb::unique_ptr<RemoteResult> DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefix,
+                                                  bool describe_only);
 
 // Backend: attach this backend's DuckLake in the worker again, once with these extra ATTACH options.
 void ReattachWorkerCatalog(const std::string &attach_options);
@@ -286,5 +292,7 @@ std::string CheckWorkerDuckdbSettings(const char *value);
 
 // _PG_init: the worker's shared memory hooks and the backend's transaction callbacks.
 void InitDuckdbWorker();
+// The part of InitDuckdbWorker in duckdb_worker.cpp: shared memory hooks and backend cleanup callbacks.
+void InitWorkerRegistry();
 
 } // namespace pgducklake

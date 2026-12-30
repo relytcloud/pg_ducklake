@@ -1,4 +1,5 @@
 #include "pgducklake/worker/duckdb_worker.hpp"
+#include "pgducklake/guc.hpp"
 #include "pgducklake/pg/error_data.hpp"
 #include "pgducklake/pg/guards.hpp"
 #include "pgducklake/pg/wrappers.hpp"
@@ -46,6 +47,7 @@ extern "C" {
 #include "storage/shm_mq.h"
 #include "storage/shmem.h"
 #include "storage/spin.h"
+#include "tcop/tcopprot.h"
 #include "utils/guc.h"
 #include "utils/memutils.h"
 #include "utils/snapmgr.h"
@@ -57,51 +59,11 @@ extern "C" {
 
 namespace pgducklake {
 
-// Lets the file-local worker and backend code reach DuckdbWorker's protected virtuals.
-struct WorkerInternals {
-	static const DuckdbWorker::Settings &
-	SettingsOf(DuckdbWorker &w) {
-		return w.settings_;
-	}
-	static duckdb::DuckDB &
-	Prime(DuckdbWorker &w) {
-		return w.Prime();
-	}
-	static void
-	BeforeSession(DuckdbWorker &w) {
-		w.BeforeSession();
-	}
-	static void
-	ConfigureSession(DuckdbWorker &w, duckdb::Connection &con, const QueryFrame &frame) {
-		w.ConfigureSession(con, frame);
-	}
-	static void
-	VetStatement(DuckdbWorker &w, duckdb::Connection &con, const QueryFrame &frame, duckdb::SQLStatement &statement) {
-		w.VetStatement(con, frame, statement);
-	}
-	static void
-	RewriteText(DuckdbWorker &w, const QueryFrame &frame, std::string &message) {
-		w.RewriteText(frame, message);
-	}
-	static std::string
-	ServeRequest(DuckdbWorker &w, uint64_t dispatch, const std::string &request, const std::vector<char *> &pages,
-	             size_t page_size, uint32_t &pages_used) {
-		return w.ServeRequest(dispatch, request, pages, page_size, pages_used);
-	}
-	static duckdb::shared_ptr<SessionPage>
-	MakeSessionPage(uint64_t session, uint32_t page, char *data, size_t size, bool reserved, bool in_place) {
-		return duckdb::shared_ptr<SessionPage>(new SessionPage(session, page, data, size, reserved, in_place));
-	}
-	static void
-	DispatchEnded(DuckdbWorker &w, uint64_t dispatch, bool in_statement) {
-		w.DispatchEnded(dispatch, in_statement);
-	}
-};
-
 namespace {
 
-constexpr int MAX_WORKERS = 16;  // databases with a live worker
-constexpr int MAILBOX_CAP = 256; // posted sessions a worker has not admitted yet
+constexpr const char *WORKER_NAME = "pg_ducklake duckdb worker"; // shared memory segment name and bgw_type
+constexpr int MAX_WORKERS = 16;                                  // databases with a live worker
+constexpr int MAILBOX_CAP = 256;                                 // posted sessions a worker has not admitted yet
 // The rings carry control frames only and a segment is created per dispatch,
 // so they are sized for the usual query text, schema or request; shm_mq
 // streams a larger frame through the ring while the other side reads.
@@ -167,10 +129,8 @@ struct ArenaHeader {
 };
 
 constexpr Size ARENA_PAGES_OFFSET = 64;
-constexpr uint32 NO_PAGE = NO_ARENA_PAGE;
 
 WorkerShmem *g_shmem = nullptr;
-DuckdbWorker *g_worker = nullptr;
 #if PG_VERSION_NUM >= 150000
 shmem_request_hook_type prev_shmem_request_hook = nullptr;
 #endif
@@ -216,7 +176,7 @@ ShmemStartup() {
 	}
 	bool found;
 	LWLockAcquire(AddinShmemInitLock, LW_EXCLUSIVE);
-	g_shmem = (WorkerShmem *)ShmemInitStruct(WorkerInternals::SettingsOf(*g_worker).name, sizeof(WorkerShmem), &found);
+	g_shmem = (WorkerShmem *)ShmemInitStruct(WORKER_NAME, sizeof(WorkerShmem), &found);
 	if (!found) {
 		MemSet(g_shmem, 0, sizeof(WorkerShmem));
 		SpinLockInit(&g_shmem->lock);
@@ -230,69 +190,9 @@ ShmemStartup() {
  * Backend side
  * ------------------------------------------------------------------------ */
 
-class BackendSession final : public RemoteResult {
-public:
-	explicit BackendSession(DuckdbWorker &worker);
-	~BackendSession() override;
-
-	void Open(QueryFrame &frame);
-	const ResultSchema &Schema() override;
-	bool
-	QueryFailed() const override {
-		return query_failed_;
-	}
-	duckdb::unique_ptr<duckdb::DataChunk> Fetch() override;
-
-	void Release();
-	SubTransactionId subxid;
-
-private:
-	void EnsureWorker();
-	void Post();
-	void Send(const std::string &frame);
-	void WaitForWorker();
-	// Raises a pending cancel or termination as a C++ exception, after detaching.
-	void CheckInterrupts();
-	bool WorkerAttached();
-	// Receives one frame; returns a chunk, or nullptr for SCHEMA/RPC/DONE.
-	duckdb::unique_ptr<duckdb::DataChunk> ReceiveOne(bool &received);
-	// Reports the page of the chunk just consumed; must run before any wait.
-	void FreeHeldPage();
-	void FreePage(uint32 page);
-	char *PageAddress(uint32 page);
-	// Tells DuckLakeWorker, once, that no more requests of this dispatch follow.
-	void End(bool in_statement);
-
-	uint64_t id_;
-	bool ended_ = false;
-
-	dsm_handle arena_handle_ = 0;
-	dsm_segment *arena_seg_ = nullptr;
-	char *arena_base_ = nullptr;
-	uint32 arena_page_size_ = 0;
-	uint32 arena_page_count_ = 0;
-	uint32 held_page_ = NO_PAGE;
-	PageReader reader_;
-
-	DuckdbWorker &worker_;
-	Oid dboid_;
-	uint32 worker_gen_ = 0;
-	dsm_segment *seg_ = nullptr;
-	shm_mq *req_mq_ = nullptr;
-	shm_mq *resp_mq_ = nullptr;
-	shm_mq_handle *req_ = nullptr;
-	shm_mq_handle *resp_ = nullptr;
-	bool posted_ = false;
-	bool released_ = false;
-	bool done_ = false;
-	bool have_schema_ = false;
-	bool query_failed_ = false;
-	ResultSchema schema_;
-};
-
 namespace {
 
-std::vector<BackendSession *> g_backend_sessions;
+std::vector<RemoteResult *> g_backend_sessions;
 bool g_backend_exit_hook = false;
 uint64_t g_next_dispatch = 0;
 
@@ -333,15 +233,6 @@ DetachArena(dsm_handle handle) {
 	}
 }
 
-// Transaction end and process exit only detach: a session belongs to its
-// scan state or planner frame, which may be destroyed later.
-void
-ReleaseAllSessions() {
-	for (auto *s : g_backend_sessions) {
-		s->Release();
-	}
-}
-
 void
 BackendXactCallback(XactEvent event, void *) {
 	switch (event) {
@@ -349,7 +240,7 @@ BackendXactCallback(XactEvent event, void *) {
 	case XACT_EVENT_PARALLEL_ABORT:
 	case XACT_EVENT_COMMIT:
 	case XACT_EVENT_PARALLEL_COMMIT:
-		ReleaseAllSessions();
+		ReleaseDispatchedQueries();
 		break;
 	default:
 		break;
@@ -358,30 +249,42 @@ BackendXactCallback(XactEvent event, void *) {
 
 void
 BackendSubXactCallback(SubXactEvent event, SubTransactionId my_subid, SubTransactionId parent_subid, void *) {
-	if (event == SUBXACT_EVENT_ABORT_SUB) {
-		for (auto *s : g_backend_sessions) {
-			if (s->subxid == my_subid) {
-				s->Release();
-			}
-		}
-	} else if (event == SUBXACT_EVENT_COMMIT_SUB) {
-		for (auto *s : g_backend_sessions) {
-			if (s->subxid == my_subid) {
-				s->subxid = parent_subid;
-			}
-		}
+	if (event == SUBXACT_EVENT_ABORT_SUB || event == SUBXACT_EVENT_COMMIT_SUB) {
+		EndSubTransactionDispatches(event == SUBXACT_EVENT_COMMIT_SUB, my_subid, parent_subid);
 	}
 }
 
 void
 BackendExitCallback(int, Datum) {
-	ReleaseAllSessions();
+	ReleaseDispatchedQueries();
 }
 
 } // namespace
 
-BackendSession::BackendSession(DuckdbWorker &worker)
-    : subxid(GetCurrentSubTransactionId()), id_(++g_next_dispatch), worker_(worker), dboid_(MyDatabaseId) {
+// Transaction end and process exit only detach: a session belongs to its
+// scan state or planner frame, which may be destroyed later.
+void
+ReleaseDispatchedQueries() {
+	for (auto *s : g_backend_sessions) {
+		s->Release();
+	}
+}
+
+void
+EndSubTransactionDispatches(bool committed, SubTransactionId subid, SubTransactionId parent_subid) {
+	for (auto *s : g_backend_sessions) {
+		if (s->subxid_ != subid) {
+			continue;
+		}
+		if (committed) {
+			s->subxid_ = parent_subid;
+		} else {
+			s->Release();
+		}
+	}
+}
+
+RemoteResult::RemoteResult() : subxid_(GetCurrentSubTransactionId()), id_(++g_next_dispatch), dboid_(MyDatabaseId) {
 	if (!g_backend_exit_hook) {
 		before_shmem_exit(BackendExitCallback, 0);
 		g_backend_exit_hook = true;
@@ -389,7 +292,7 @@ BackendSession::BackendSession(DuckdbWorker &worker)
 	g_backend_sessions.push_back(this);
 }
 
-BackendSession::~BackendSession() {
+RemoteResult::~RemoteResult() {
 	Release();
 	for (auto it = g_backend_sessions.begin(); it != g_backend_sessions.end(); ++it) {
 		if (*it == this) {
@@ -401,7 +304,7 @@ BackendSession::~BackendSession() {
 
 // Detaches both rings and the segment; the worker sees SHM_MQ_DETACHED.
 void
-BackendSession::Release() {
+RemoteResult::Release() {
 	if (released_) {
 		return;
 	}
@@ -440,8 +343,7 @@ ThrowWorkerNotStarted(const std::string &message) {
 
 // Finds the database's worker or spawns one; waits until it is running.
 void
-BackendSession::EnsureWorker() {
-	auto &settings = WorkerInternals::SettingsOf(*g_worker);
+RemoteResult::EnsureWorker() {
 	for (int waited_ms = 0;;) {
 		WorkerEntry *entry;
 		SpinLockAcquire(&g_shmem->lock);
@@ -497,10 +399,10 @@ BackendSession::EnsureWorker() {
 		bgw.bgw_flags = BGWORKER_SHMEM_ACCESS | BGWORKER_BACKEND_DATABASE_CONNECTION;
 		bgw.bgw_start_time = BgWorkerStart_RecoveryFinished;
 		bgw.bgw_restart_time = BGW_NEVER_RESTART;
-		snprintf(bgw.bgw_library_name, BGW_MAXLEN, "%s", settings.library_name);
-		snprintf(bgw.bgw_function_name, BGW_MAXLEN, "%s", settings.function_name);
-		snprintf(bgw.bgw_name, BGW_MAXLEN, "%s (db %u)", settings.name, dboid_);
-		snprintf(bgw.bgw_type, BGW_MAXLEN, "%s", settings.name);
+		snprintf(bgw.bgw_library_name, BGW_MAXLEN, "pg_ducklake");
+		snprintf(bgw.bgw_function_name, BGW_MAXLEN, "pgducklake_duckdb_worker_main");
+		snprintf(bgw.bgw_name, BGW_MAXLEN, "%s (db %u)", WORKER_NAME, dboid_);
+		snprintf(bgw.bgw_type, BGW_MAXLEN, "%s", WORKER_NAME);
 		bgw.bgw_main_arg = ObjectIdGetDatum(dboid_);
 		memcpy(bgw.bgw_extra, &claim, sizeof(claim)); // the worker must find this claim
 		bgw.bgw_notify_pid = MyProcPid;
@@ -567,7 +469,7 @@ BackendSession::EnsureWorker() {
 
 // Posts {handle, nonce} on the worker's mailbox and wakes it.
 void
-BackendSession::Post() {
+RemoteResult::Post() {
 	auto *hdr = (SessionHeader *)dsm_segment_address(seg_);
 	for (;;) {
 		Latch *latch = nullptr;
@@ -597,7 +499,7 @@ BackendSession::Post() {
 }
 
 void
-BackendSession::CheckInterrupts() {
+RemoteResult::CheckInterrupts() {
 	// Callers may hold cancel interrupts off, like the CustomScan node does.
 	if (pg::QueryInterruptPending(true)) {
 		Release();
@@ -606,13 +508,13 @@ BackendSession::CheckInterrupts() {
 }
 
 bool
-BackendSession::WorkerAttached() {
+RemoteResult::WorkerAttached() {
 	return shm_mq_get_sender(resp_mq_) != nullptr;
 }
 
 // Sends a frame on the request ring, waiting for room.
 void
-BackendSession::Send(const std::string &frame) {
+RemoteResult::Send(const std::string &frame) {
 	for (;;) {
 		shm_mq_result res = SendNowait(req_, frame);
 		if (res == SHM_MQ_SUCCESS) {
@@ -627,7 +529,7 @@ BackendSession::Send(const std::string &frame) {
 
 // One wait step of the service loop: interrupts, worker liveness, latch.
 void
-BackendSession::WaitForWorker() {
+RemoteResult::WaitForWorker() {
 	CheckInterrupts();
 	SpinLockAcquire(&g_shmem->lock);
 	WorkerEntry *entry = FindEntry(dboid_);
@@ -642,7 +544,7 @@ BackendSession::WaitForWorker() {
 
 // TODO: one segment per backend, reused across statements, instead of one per dispatch.
 void
-BackendSession::Open(QueryFrame &frame) {
+RemoteResult::Open(QueryFrame &frame) {
 	EnsureWorker();
 
 	// Handles live in TopMemoryContext: a longjmp must not free them before Release.
@@ -680,26 +582,26 @@ BackendSession::Open(QueryFrame &frame) {
 }
 
 void
-BackendSession::End(bool in_statement) {
+RemoteResult::End(bool in_statement) {
 	if (ended_) {
 		return;
 	}
 	ended_ = true;
-	WorkerInternals::DispatchEnded(worker_, id_, in_statement);
+	DispatchEnded(id_, in_statement);
 }
 
 void
-BackendSession::FreeHeldPage() {
-	if (held_page_ == NO_PAGE || released_) {
+RemoteResult::FreeHeldPage() {
+	if (held_page_ == NO_ARENA_PAGE || released_) {
 		return;
 	}
 	uint32 page = held_page_;
-	held_page_ = NO_PAGE;
+	held_page_ = NO_ARENA_PAGE;
 	FreePage(page);
 }
 
 void
-BackendSession::FreePage(uint32 page) {
+RemoteResult::FreePage(uint32 page) {
 	std::string frame = EncodeChunkFreeFrame(page);
 	for (;;) {
 		shm_mq_result res = SendNowait(req_, frame);
@@ -711,7 +613,7 @@ BackendSession::FreePage(uint32 page) {
 }
 
 char *
-BackendSession::PageAddress(uint32 page) {
+RemoteResult::PageAddress(uint32 page) {
 	if (page >= arena_page_count_) {
 		pg::ThrowProtocolError("duckdb worker referenced an invalid arena page");
 	}
@@ -719,7 +621,7 @@ BackendSession::PageAddress(uint32 page) {
 }
 
 duckdb::unique_ptr<duckdb::DataChunk>
-BackendSession::ReceiveOne(bool &received) {
+RemoteResult::ReceiveOne(bool &received) {
 	Size len;
 	void *data;
 	received = false;
@@ -775,8 +677,7 @@ BackendSession::ReceiveOne(bool &received) {
 			addresses.push_back(PageAddress(page));
 		}
 		uint32_t pages_used = 0;
-		std::string reply =
-		    WorkerInternals::ServeRequest(worker_, id_, request, addresses, arena_page_size_, pages_used);
+		std::string reply = ServeRequest(id_, request, addresses, arena_page_size_, pages_used);
 		Send(EncodeRpcReplyFrame(reply, pages_used));
 		// A request can take long, and the worker may have the next frame ready already.
 		CheckInterrupts();
@@ -788,7 +689,7 @@ BackendSession::ReceiveOne(bool &received) {
 }
 
 const ResultSchema &
-BackendSession::Schema() {
+RemoteResult::Schema() {
 	while (!have_schema_ && !done_) {
 		bool received;
 		auto chunk = ReceiveOne(received);
@@ -800,7 +701,7 @@ BackendSession::Schema() {
 }
 
 duckdb::unique_ptr<duckdb::DataChunk>
-BackendSession::Fetch() {
+RemoteResult::Fetch() {
 	FreeHeldPage();
 	while (!done_) {
 		bool received;
@@ -1126,7 +1027,7 @@ AcquireLentPages(WorkerSession &s, uint32 want) {
 		uint32 page = g_arena.free_pages.back();
 		g_arena.free_pages.pop_back();
 		s.lent.push_back(page);
-		pages.push_back(WorkerInternals::MakeSessionPage(
+		pages.push_back(duckdb::make_shared_ptr<SessionPage>(
 		    s.serial, page, g_arena.base + (size_t)page * g_arena.page_size, g_arena.page_size, reserved, in_place));
 	}
 	pg_atomic_fetch_add_u64(&g_arena.entry->page_requests, 1);
@@ -1270,7 +1171,7 @@ RewriteChunkText(WorkerSession &s, duckdb::DataChunk &chunk) {
 				continue;
 			}
 			std::string text = duckdb::StringValue::Get(value);
-			WorkerInternals::RewriteText(*g_worker, s.frame, text);
+			RewriteText(s.frame, text);
 			chunk.SetValue(col, row, duckdb::Value(text));
 		}
 	}
@@ -1281,7 +1182,7 @@ RewriteChunkText(WorkerSession &s, duckdb::DataChunk &chunk) {
 std::vector<std::string>
 RunSessionQuery(WorkerSession &s) {
 	auto &con = *s.con;
-	WorkerInternals::ConfigureSession(*g_worker, con, s.frame);
+	ConfigureSession(con, s.frame);
 	if (s.in_transaction) {
 		std::lock_guard<std::mutex> lock(g_transactions_mu);
 		g_transactions.find(s.backend_pid)->second.runner = &s;
@@ -1290,7 +1191,7 @@ RunSessionQuery(WorkerSession &s) {
 	// Of several statements, the last one produces the session's result.
 	auto statements = con.ExtractStatements(s.frame.sql);
 	for (auto &statement : statements) {
-		WorkerInternals::VetStatement(*g_worker, con, s.frame, *statement);
+		VetStatement(con, s.frame, *statement);
 	}
 	for (idx_t i = 0; i + 1 < statements.size(); i++) {
 		auto result = con.Query(std::move(statements[i]));
@@ -1364,7 +1265,7 @@ SessionThreadMain(WorkerSession *s) {
 	} catch (std::exception &ex) {
 		duckdb::ErrorData error(ex);
 		std::string message = error.RawMessage().empty() ? error.Message() : error.RawMessage();
-		WorkerInternals::RewriteText(*g_worker, s->frame, message);
+		RewriteText(s->frame, message);
 		last_frames = {EncodeErrorFrame(ErrorWithMessage(error, message))};
 	}
 	if (duckdb::ValidChecker::IsInvalidated(*g_db->instance)) {
@@ -1596,10 +1497,9 @@ UndoAdmission() {
 // reserve their pages: attach, validate, connect.
 void
 AdmitSessions() {
-	auto &settings = WorkerInternals::SettingsOf(*g_worker);
 	for (;;) {
-		uint32 max_sessions = (uint32)std::max(*settings.max_sessions, 1);
-		uint32 reserved = std::min((uint32)std::max(*settings.reserved_pages, 1), g_arena.page_count);
+		uint32 max_sessions = (uint32)std::max(max_worker_sessions, 1);
+		uint32 reserved = std::min((uint32)std::max(worker_reserved_pages, 1), g_arena.page_count);
 		uint32 admitted = (uint32)g_sessions.size();
 		// An equal part of the overflow for each session the worker can serve.
 		uint64 promised = (uint64)max_sessions * reserved;
@@ -1622,7 +1522,7 @@ AdmitSessions() {
 			UnreservePages(reserved);
 			continue;
 		}
-		WorkerInternals::BeforeSession(*g_worker);
+		BeforeWorkerSession();
 		dsm_segment *seg = dsm_attach(entry.handle);
 		if (!seg) {
 			UndoAdmission(); // the backend is gone; the segment with it
@@ -1695,7 +1595,7 @@ WorkerExitCallback(int, Datum) {
 }
 
 void
-WorkerMainLoop(DuckdbWorker &worker, Oid dboid) {
+WorkerMainLoop(Oid dboid) {
 	g_in_worker = true;
 	g_main_thread = std::this_thread::get_id();
 	g_worker_dboid = dboid;
@@ -1719,7 +1619,7 @@ WorkerMainLoop(DuckdbWorker &worker, Oid dboid) {
 	StartTransactionCommand();
 	PushActiveSnapshot(GetTransactionSnapshot());
 	try {
-		g_db = &WorkerInternals::Prime(worker);
+		g_db = &PrimeWorkerEngine();
 	} catch (std::exception &ex) {
 		duckdb::ErrorData error(ex);
 		auto message = error.Message();
@@ -1734,9 +1634,8 @@ WorkerMainLoop(DuckdbWorker &worker, Oid dboid) {
 	PopActiveSnapshot();
 	CommitTransactionCommand();
 
-	auto &settings = WorkerInternals::SettingsOf(worker);
-	g_arena.page_size = (uint32)std::max(*settings.page_size_kb, 64) * 1024;
-	g_arena.page_count = (uint32)std::max(*settings.arena_pages, 1);
+	g_arena.page_size = (uint32)std::max(worker_page_size, 64) * 1024;
+	g_arena.page_count = (uint32)std::max(worker_arena_pages, 1);
 	g_arena.seg = dsm_create(ARENA_PAGES_OFFSET + (Size)g_arena.page_size * g_arena.page_count, 0);
 	dsm_pin_mapping(g_arena.seg);
 	auto *arena = (ArenaHeader *)dsm_segment_address(g_arena.seg);
@@ -1791,12 +1690,8 @@ WorkerMainLoop(DuckdbWorker &worker, Oid dboid) {
  * Public API
  * ------------------------------------------------------------------------ */
 
-DuckdbWorker::DuckdbWorker(Settings settings) : settings_(settings) {
-	g_worker = this;
-}
-
 void
-DuckdbWorker::Init() {
+InitWorkerRegistry() {
 #if PG_VERSION_NUM >= 150000
 	prev_shmem_request_hook = shmem_request_hook;
 	shmem_request_hook = ShmemRequest;
@@ -1810,7 +1705,7 @@ DuckdbWorker::Init() {
 }
 
 duckdb::unique_ptr<RemoteResult>
-DuckdbWorker::Dispatch(QueryFrame frame) {
+DispatchQuery(QueryFrame frame) {
 	if (!g_shmem) {
 		pg::ThrowWithSqlState(duckdb::ExceptionType::IO, "55000",
 		                      "the duckdb worker needs the extension in shared_preload_libraries");
@@ -1823,22 +1718,13 @@ DuckdbWorker::Dispatch(QueryFrame frame) {
 		frame.local_transaction_id = MyProc->lxid;
 #endif
 	}
-	auto session = duckdb::make_uniq<BackendSession>(*this);
+	duckdb::unique_ptr<RemoteResult> session(new RemoteResult());
 	session->Open(frame);
-	return duckdb::unique_ptr<RemoteResult>(session.release());
-}
-
-void
-DuckdbWorker::Main(Oid database_oid) {
-	try {
-		WorkerMainLoop(*this, database_oid);
-	} catch (std::exception &ex) {
-		ereport(FATAL, (errmsg("duckdb worker: %s", duckdb::ErrorData(ex).Message().c_str())));
-	}
+	return session;
 }
 
 int
-DuckdbWorker::WorkerCount() {
+WorkerCount() {
 	if (!g_shmem) {
 		return 0;
 	}
@@ -1852,7 +1738,7 @@ DuckdbWorker::WorkerCount() {
 }
 
 bool
-DuckdbWorker::GetStats(Stats &stats) {
+GetWorkerStats(WorkerStats &stats) {
 	if (!g_shmem) {
 		return false;
 	}
@@ -1870,13 +1756,6 @@ DuckdbWorker::GetStats(Stats &stats) {
 	}
 	SpinLockRelease(&g_shmem->lock);
 	return found;
-}
-
-void
-DuckdbWorker::ConfigureSession(duckdb::Connection &con, const QueryFrame &frame) {
-	for (auto &setting : frame.settings) {
-		DuckDBQueryOrThrow(*con.context, "SET " + setting.first + " = " + setting.second.ToSQLString());
-	}
 }
 
 std::vector<std::pair<std::string, duckdb::Value>>
@@ -1999,3 +1878,27 @@ WorkerSessionRequest(duckdb::ClientContext &context, const std::string &request,
 }
 
 } // namespace pgducklake
+
+extern "C" {
+
+PGDLLEXPORT void
+pgducklake_duckdb_worker_main(Datum main_arg) {
+	pqsignal(SIGHUP, SignalHandlerForConfigReload);
+	pqsignal(SIGTERM, die);
+	// A cancel belongs to a statement, and those are cancelled through their backends.
+#if PG_VERSION_NUM >= 190000
+	pqsignal(SIGINT, PG_SIG_IGN);
+#else
+	pqsignal(SIGINT, SIG_IGN);
+#endif
+	BackgroundWorkerUnblockSignals();
+
+	// The loop connects to the database itself and never returns.
+	try {
+		pgducklake::WorkerMainLoop(DatumGetObjectId(main_arg));
+	} catch (std::exception &ex) {
+		ereport(FATAL, (errmsg("duckdb worker: %s", duckdb::ErrorData(ex).Message().c_str())));
+	}
+}
+
+} // extern "C"

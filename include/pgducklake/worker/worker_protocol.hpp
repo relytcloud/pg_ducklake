@@ -41,14 +41,14 @@ struct QueryFrame {
 	bool describe_only = false;
 	// Opaque to the transport: names the state the worker keeps for the dispatching backend.
 	std::string backend_tag;
-	// Pass the result's text through DuckdbWorker::RewriteText (EXPLAIN output).
+	// Pass the result's text through RewriteText (EXPLAIN output).
 	bool rewrite_output = false;
 	// Run on the DuckDB transaction the worker keeps open for the backend's
 	// transaction; `begins_transaction` opens it. A COMMIT sent this way ends
 	// it, and the worker rolls it back once the backend's transaction is gone.
 	bool in_transaction = false;
 	bool begins_transaction = false;
-	// The text was written by a user: every statement goes through DuckdbWorker::VetStatement.
+	// The text was written by a user: every statement goes through VetStatement.
 	bool user_sql = false;
 	// The worker keeps one connection per backend, with its session-local
 	// settings, variables and temporary objects; a new epoch asks for a fresh one.
