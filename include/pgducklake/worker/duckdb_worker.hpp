@@ -85,7 +85,7 @@ public:
 	// Returns once the query is posted; waiting happens in RemoteResult.
 	duckdb::unique_ptr<RemoteResult> Dispatch(QueryFrame frame);
 
-	// Worker process body; the extension's bgworker entry point calls it.
+	// Worker process body; the bgworker entry point calls it.
 	void Main(Oid database_oid);
 
 	struct Stats {

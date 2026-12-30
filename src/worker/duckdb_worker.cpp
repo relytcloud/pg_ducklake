@@ -57,7 +57,7 @@ extern "C" {
 
 namespace pgducklake {
 
-// Lets the file-local worker and backend code reach the extension's virtuals.
+// Lets the file-local worker and backend code reach DuckdbWorker's protected virtuals.
 struct WorkerInternals {
 	static const DuckdbWorker::Settings &
 	SettingsOf(DuckdbWorker &w) {
@@ -260,7 +260,7 @@ private:
 	void FreeHeldPage();
 	void FreePage(uint32 page);
 	char *PageAddress(uint32 page);
-	// Tells the extension, once, that no more requests of this dispatch follow.
+	// Tells DuckLakeWorker, once, that no more requests of this dispatch follow.
 	void End(bool in_statement);
 
 	uint64_t id_;

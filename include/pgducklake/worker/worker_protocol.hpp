@@ -17,8 +17,9 @@ namespace pgducklake {
 
 enum class FrameTag : uint8_t {
 	// backend -> worker
-	QUERY = 1,      // the query to run or describe: sql, parameters, session settings
-	RPC_REPLY = 2,  // reply to an RPC frame: how many lent pages were written, then an extension-defined payload
+	QUERY = 1, // the query to run or describe: sql, parameters, session settings
+	RPC_REPLY =
+	    2, // reply to an RPC frame: how many lent pages were written, then a payload the transport does not read
 	CHUNK_FREE = 3, // the backend is done with a result page
 	// worker -> backend
 	SCHEMA = 10,      // result columns, sent once before any page
@@ -38,7 +39,7 @@ struct QueryFrame {
 	std::vector<std::pair<std::string, duckdb::Value>> settings;
 	// Prepare only: the worker replies SCHEMA then DONE without running the query.
 	bool describe_only = false;
-	// Extension-defined: names the state the worker keeps for the dispatching backend.
+	// Opaque to the transport: names the state the worker keeps for the dispatching backend.
 	std::string backend_tag;
 	// Pass the result's text through DuckdbWorker::RewriteText (EXPLAIN output).
 	bool rewrite_output = false;
@@ -52,7 +53,7 @@ struct QueryFrame {
 	// The worker keeps one connection per backend, with its session-local
 	// settings, variables and temporary objects; a new epoch asks for a fresh one.
 	uint32_t connection_epoch = 0;
-	// Extension-defined: what the dispatching role may do in the worker.
+	// Opaque to the transport: what the dispatching role may do in the worker.
 	uint32_t privileges = 0;
 	// Filled in by Dispatch: identify the backend's transaction.
 	int64_t backend_start = 0;

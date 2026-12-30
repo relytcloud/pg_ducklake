@@ -48,7 +48,7 @@ using PostgresToDuckValueFn = void (*)(duckdb::Vector &result, Datum value, duck
 PostgresToDuckValueFn GetPostgresToDuckValueFn(Oid attr_type, duckdb::Vector &result);
 
 // Type extension hooks. Built-in PG types are handled first, then each registered hook is
-// tried in registration order until one returns true; pg_ducklake registers them in _PG_init.
+// tried in registration order until one returns true; ducklake_types.cpp registers them in _PG_init.
 
 // PG Oid -> DuckDB base (non-array) type. Fill out and return true if handled.
 typedef bool (*ConvertPostgresToBaseDuckColumnType_hook_t)(Oid pg_oid, duckdb::LogicalType &out);
