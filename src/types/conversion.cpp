@@ -519,7 +519,8 @@ static std::string
 DatumGetBitString(Datum value) {
 	// Rely on PG conversion: BIT padding differs between duckdb and PG. varbit_out works for both BIT and VARBIT
 	// since PG stores BIT internally as VARBIT.
-	return DatumGetCString(PostgresFunctionGuard(DirectFunctionCall1Coll, varbit_out, InvalidOid, value));
+	Datum bits = PostgresFunctionGuard(DirectFunctionCall1Coll, varbit_out, InvalidOid, value);
+	return DatumGetCString(bits);
 }
 
 template <>

@@ -334,10 +334,19 @@ CastExternParams(Node *node, void *context) {
 		                               COERCE_EXPLICIT_CAST);
 	}
 
-	if (IsA(node, Query))
+	if (IsA(node, Query)) {
+#if PG_VERSION_NUM >= 160000
 		return (Node *)query_tree_mutator((Query *)node, CastExternParams, context, 0);
+#else
+		return (Node *)query_tree_mutator((Query *)node, (Node * (*)())((void *)CastExternParams), context, 0);
+#endif
+	}
 
+#if PG_VERSION_NUM >= 160000
 	return expression_tree_mutator(node, CastExternParams, context);
+#else
+	return expression_tree_mutator(node, (Node * (*)())((void *)CastExternParams), context);
+#endif
 }
 
 static Plan *
