@@ -89,6 +89,12 @@ INSERT INTO adf_native VALUES (1, 'a');
 SELECT f['data_file']::text AS native_file FROM ducklake.list_files('adf_native'::regclass) f \gset
 \set VERBOSITY sqlstate
 SELECT ducklake.add_data_files('adf', :'native_file');
+-- A delete file is known too: as data of another table it would be cleaned up with that table.
+INSERT INTO adf_native VALUES (2, 'b'), (3, 'c');
+DELETE FROM adf_native WHERE id = 2;
+CREATE TABLE adf_deletes (file_path text, pos bigint) USING ducklake;
+SELECT regexp_replace(:'native_file', '[^/]*$', '') || path AS native_delete_file FROM ducklake.ducklake_delete_file ORDER BY delete_file_id DESC LIMIT 1 \gset
+SELECT ducklake.add_data_files('adf_deletes', :'native_delete_file');
 \set VERBOSITY default
 SELECT * FROM ducklake.merge_adjacent_files('"Add Files"."it''s"'::regclass);
 SELECT ducklake.add_data_files('adf', '/tmp/pg_ducklake_test_add_data_files/f1.parquet');
@@ -119,7 +125,7 @@ CREATE FUNCTION adf_trigger() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN 
 CREATE TRIGGER adf_trigger BEFORE INSERT ON adf FOR EACH ROW EXECUTE FUNCTION adf_trigger();
 SELECT ducklake.add_data_files('adf', '/tmp/pg_ducklake_test_add_data_files/copy/s2.parquet');
 
-DROP TABLE adf, adf_new, adf_native, adf_hive, "Add Files"."it's";
+DROP TABLE adf, adf_new, adf_native, adf_deletes, adf_hive, "Add Files"."it's";
 DROP SCHEMA "Add Files";
 DELETE FROM ducklake.ducklake_metadata WHERE key = 'data_inlining_row_limit' AND scope = 'table';
 DROP FUNCTION adf_trigger();

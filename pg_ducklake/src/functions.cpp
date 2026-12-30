@@ -140,6 +140,9 @@ WITH root AS (
     SELECT CASE WHEN f.path_is_relative THEN t.path ELSE '' END || f.path AS path
     FROM ducklake.ducklake_data_file f JOIN tables t USING (table_id)
     UNION ALL
+    SELECT CASE WHEN f.path_is_relative THEN t.path ELSE '' END || f.path
+    FROM ducklake.ducklake_delete_file f JOIN tables t USING (table_id)
+    UNION ALL
     SELECT CASE WHEN f.path_is_relative THEN root.path ELSE '' END || f.path
     FROM ducklake.ducklake_files_scheduled_for_deletion f, root
 )
