@@ -7,65 +7,17 @@
 
 namespace pgducklake {
 
-/* The engine of the shared duckdb worker. Backends have none: they dispatch to the worker. */
-class DuckDBManager {
-public:
-	DuckDBManager()
-	    : database(nullptr), connection(nullptr), duckdb_temp_directory(nullptr), duckdb_maximum_memory(0),
-	      duckdb_threads(1) {
-	}
+/* The engine of the shared duckdb worker and its base connection, which runs no backend's statement. Backends
+ * have neither: they dispatch to the worker. */
 
-	// Worker only.
-	static DuckDBManager &Get();
-
-	inline duckdb::DuckDB &
-	GetDatabase() {
-		return *database;
-	}
-
-	duckdb::Connection *GetConnection();
-
-	// Mark cached secrets stale (next GetConnection reloads them). No-op if the
-	// instance is not yet initialized. Called from syscache invalidation.
-	static void InvalidateSecretsIfInitialized();
-
-	// Attach the worker's own "pgducklake" catalog.
-	void AttachDuckLake();
-	// Its data path; empty while it is not attached.
-	std::string BaseCatalogDataPath();
-
-	static duckdb::unique_ptr<duckdb::QueryResult> QueryOrThrow(duckdb::ClientContext &context,
-	                                                            const std::string &query);
-
-private:
-	DuckDBManager(const DuckDBManager &) = delete;
-	DuckDBManager &operator=(const DuckDBManager &) = delete;
-
-	void Initialize();
-	void InitializeDatabase();
-	// Before the instance is created.
-	void ConfigureDatabase(duckdb::DBConfig &config);
-	void OnPostInit(duckdb::ClientContext &context);
-	// Reloads S3/Azure secrets per GetConnection so a catalog change reaches the
-	// next session; OnPostInit runs once per instance and would miss it.
-	void RefreshConnectionState(duckdb::ClientContext &context);
-
-	void DropSecrets(duckdb::ClientContext &context);
-	void LoadSecrets(duckdb::ClientContext &context);
-
-	// Raw pointer: deleted only when initialization fails, never at process exit.
-	duckdb::DuckDB *database;
-	duckdb::unique_ptr<duckdb::Connection> connection;
-
-	char *duckdb_temp_directory;
-	// Max memory DuckDB can use in MB (e.g., 4096 for 4GB)
-	int duckdb_maximum_memory;
-	// Max DuckDB threads. -1 leaves DuckDB's default (all cores).
-	int duckdb_threads;
-
-	bool secrets_valid_ = false;
-	static duckdb::unique_ptr<DuckDBManager> instance_;
-};
+// Worker main thread: the engine; the first call creates and configures it.
+duckdb::DuckDB &WorkerDatabase();
+// Worker main thread: the base connection, once the secrets of a changed SERVER or USER MAPPING are loaded again.
+duckdb::Connection &WorkerConnection();
+// Worker main thread: attach the worker's own "pgducklake" catalog.
+void AttachWorkerDuckLake();
+// Syscache invalidation, in any process: the next WorkerConnection() loads the secrets again.
+void InvalidateWorkerSecrets();
 
 /* Throws a duckdb exception on error (the DECLARE_PG_FUNCTION guard turns it into a PG error). */
 duckdb::unique_ptr<duckdb::QueryResult> DuckDBQueryOrThrow(duckdb::ClientContext &context, const std::string &query);
@@ -75,10 +27,6 @@ std::string DuckDBErrorMessage(const std::exception &e);
 
 /* Inside ereport(): gives the error the SQLSTATE, detail and hint of the DuckDB exception. */
 int DuckDBErrorFields(const std::exception &e);
-
-/* Backend: attach its DuckLake catalog in the worker again (CREATE EXTENSION, ALTER EXTENSION UPDATE). */
-// migrate: upgrade a 1.0-format catalog to format 1.1 while attaching.
-void AttachCatalog(bool migrate = false);
 
 /* _PG_init: transaction callbacks that keep SAVEPOINT away from a worker transaction. */
 void InitXactCallbacks();

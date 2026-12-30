@@ -8,11 +8,14 @@
 #include "pgducklake/guc.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
+#include "pgducklake/worker/file_access.hpp"
 #include "pgducklake/worker/metadata_manager.hpp"
 #include "pgducklake/write/direct_insert.hpp"
 #include "pgducklake/write/native_inline_writer.hpp"
 #include "pgducklake/write/native_writer_queue.hpp"
 #include "pgducklake/write/volatile_buffer.hpp"
+
+#include <filesystem>
 
 #include <storage/ducklake_metadata_manager.hpp>
 
@@ -35,6 +38,36 @@ void InitMaintenanceWorker();
 void InitHooks();
 
 } // namespace pgducklake
+
+/* Attaches this backend's DuckLake catalog in the worker again. `migrate`: upgrade a 1.0-format catalog to
+ * format 1.1 while attaching. */
+static void
+AttachCatalog(bool migrate = false) {
+	duckdb::string options;
+	if (migrate) {
+		options += ", DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION true";
+	} else if (creating_extension) {
+		/* First-time init: pass DATA_PATH so DuckLake stores it in catalog metadata. */
+		auto data_path = pgducklake::DatabaseDataDirectory();
+		try {
+			std::filesystem::create_directories(data_path);
+		} catch (const std::filesystem::filesystem_error &e) {
+			ereport(ERROR, (errcode(ERRCODE_IO_ERROR), errmsg("failed to create DuckLake data directory \"%s\": %s",
+			                                                  data_path.c_str(), e.what())));
+		}
+		options += ", DATA_PATH '" + data_path + "'";
+		/* The base install script creates a 1.0-format lake; the 1.1.0 upgrade script migrates it. */
+		options += ", DUCKLAKE_VERSION '1.0'";
+	}
+	/* Other attaches omit DATA_PATH so DuckLake reads it from stored
+	 * metadata, avoiding mismatch if the path was changed (e.g. to an S3 bucket). */
+	try {
+		pgducklake::ReattachWorkerCatalog(options);
+	} catch (const std::exception &e) {
+		ereport(ERROR, (pgducklake::DuckDBErrorFields(e),
+		                errmsg("Failed to attach DuckLake catalog: %s", pgducklake::DuckDBErrorMessage(e).c_str())));
+	}
+}
 
 extern "C" {
 
@@ -92,7 +125,7 @@ DECLARE_PG_FUNCTION(ducklake_initialize) {
 		        (errcode(ERRCODE_DUPLICATE_SCHEMA), errmsg("DuckLake reserved schema \"ducklake\" is already in use")));
 	}
 
-	pgducklake::AttachCatalog();
+	AttachCatalog();
 	PG_RETURN_VOID();
 }
 
@@ -120,7 +153,7 @@ DECLARE_PG_FUNCTION(ducklake_upgrade_ducklake_1_0_to_1_1) {
 		PG_RETURN_VOID();
 	}
 
-	pgducklake::AttachCatalog(true);
+	AttachCatalog(true);
 	PG_RETURN_VOID();
 }
 

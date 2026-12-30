@@ -5,7 +5,7 @@
 namespace pgducklake {
 
 // CREATE SECRET statements for every server on the ducklake_secret FDW, applied
-// to the worker's engine by DuckDBManager::RefreshConnectionState.
+// to the worker's engine by WorkerConnection().
 List *ListCreateSecretQueries();
 
 // Validate a secret defined by a SERVER (type + options) and an optional USER

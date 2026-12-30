@@ -90,6 +90,7 @@ extern "C" {
 #include "postmaster/interrupt.h"
 #include "storage/procarray.h"
 #include "tcop/tcopprot.h"
+#include "utils/builtins.h"
 #include "utils/elog.h"
 #include "utils/inval.h"
 #include "utils/memutils.h"
@@ -875,7 +876,7 @@ DetachDeadBackendCatalogs() {
 	if (dead.empty()) {
 		return;
 	}
-	duckdb::Connection con(DuckDBManager::Get().GetDatabase());
+	duckdb::Connection con(WorkerDatabase());
 	for (auto &catalog : dead) {
 		DuckDBQueryOrThrow(*con.context, "DETACH DATABASE IF EXISTS " + duckdb::SQLIdentifier::ToString(catalog));
 	}
@@ -1314,29 +1315,28 @@ LogEngineLimits(duckdb::Connection &con) {
 
 duckdb::DuckDB &
 PrimeWorkerEngine() {
-	// GetConnection runs RefreshConnectionState, which loads the secrets.
-	auto &manager = DuckDBManager::Get();
-	manager.GetConnection();
-	RegisterBackendRowsFunction(*manager.GetDatabase().instance);
-	SetConnectionId(*manager.GetConnection()->context, WORKER_CONNECTION_ID);
-	OverrideQueryFunction(*manager.GetDatabase().instance);
-	OverrideEnableLogging(*manager.GetDatabase().instance);
-	OverrideDeleteOrphanedFiles(*manager.GetDatabase().instance);
-	ApplyWorkerDuckdbSettings(*manager.GetConnection());
+	auto &database = WorkerDatabase();
+	// Each WorkerConnection() applies what changed since the last one; the first loads the secrets.
+	WorkerConnection();
+	RegisterBackendRowsFunction(*database.instance);
+	SetConnectionId(*WorkerConnection().context, WORKER_CONNECTION_ID);
+	OverrideQueryFunction(*database.instance);
+	OverrideEnableLogging(*database.instance);
+	OverrideDeleteOrphanedFiles(*database.instance);
+	ApplyWorkerDuckdbSettings(WorkerConnection());
 	ApplyOomScoreAdj();
-	LogEngineLimits(*manager.GetConnection());
-	WorkerEngineStarted(*manager.GetDatabase().instance);
-	return manager.GetDatabase();
+	LogEngineLimits(WorkerConnection());
+	WorkerEngineStarted(*database.instance);
+	return database;
 }
 
 static void
 RefreshWorkerConnection() {
-	auto &manager = DuckDBManager::Get();
-	manager.GetConnection();
+	WorkerConnection();
 	// The worker may have started before its database had a DuckLake.
-	if (!duckdb::DatabaseManager::Get(*manager.GetDatabase().instance).GetDatabase(PGDUCKLAKE_DUCKDB_CATALOG) &&
+	if (!duckdb::DatabaseManager::Get(*WorkerDatabase().instance).GetDatabase(PGDUCKLAKE_DUCKDB_CATALOG) &&
 	    PgDuckLakeMetadataManager::IsInitialized()) {
-		manager.AttachDuckLake();
+		AttachWorkerDuckLake();
 	}
 	DetachDeadBackendCatalogs();
 }
@@ -1769,6 +1769,35 @@ InitDuckdbWorker() {
 } // namespace pgducklake
 
 extern "C" {
+
+/*
+ * DuckDB admin UDFs in the ducklake schema. ducklake.query(text) has no C
+ * entry point: it is a ducklake_only_function SQL stub the planner rewrites
+ * (DucklakeFunctionName) to DuckDB's query() table function.
+ */
+PG_FUNCTION_INFO_V1(ducklake_recycle_ddb);
+Datum
+ducklake_recycle_ddb(PG_FUNCTION_ARGS) {
+	// The worker connection may hold a DuckDB transaction tied to the current PG transaction.
+	PreventInTransactionBlock(true, "ducklake.recycle_ddb()");
+	pgducklake::ResetWorkerSession();
+	pgducklake::ResetDirectInsertCaches();
+	PG_RETURN_VOID();
+}
+
+PG_FUNCTION_INFO_V1(ducklake_duckdb_raw_query);
+Datum
+ducklake_duckdb_raw_query(PG_FUNCTION_ARGS) {
+	if (PG_ARGISNULL(0))
+		ereport(ERROR, (errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED), errmsg("query must not be NULL")));
+	const char *query = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	try {
+		pgducklake::QueryInWorker(query, true);
+	} catch (const std::exception &e) {
+		ereport(ERROR, (pgducklake::DuckDBErrorFields(e), errmsg("%s", pgducklake::DuckDBErrorMessage(e).c_str())));
+	}
+	PG_RETURN_VOID();
+}
 
 /* ducklake.worker_stats(): one row; the columns are NULL while no worker is registered for this database. */
 DECLARE_PG_FUNCTION(ducklake_worker_stats) {

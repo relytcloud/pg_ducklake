@@ -378,7 +378,7 @@ RegisterBindOperatorSet(DatabaseInstance &db, const string &pg_name, table_funct
 }
 
 /* Register all DuckLake-function bridges on a fresh DuckDB instance (called
- * from DuckDBManager::OnPostInit). */
+ * while the worker creates its engine). */
 void
 RegisterDucklakeFunctions(DatabaseInstance &db) {
 	auto &catalog = Catalog::GetSystemCatalog(db);

@@ -4,7 +4,7 @@
  * Credentials live in the PostgreSQL catalog as a FOREIGN SERVER (public
  * options, e.g. endpoint/region) plus a USER MAPPING (secret options, hidden
  * from other roles by PG ACLs) on the dedicated "ducklake_secret" FDW. Before
- * a session, the shared worker's DuckDBManager drops and re-emits matching DuckDB
+ * a session, the shared worker drops and re-emits matching DuckDB
  * CREATE SECRET statements when they changed. This mirrors pg_duckdb's secret model, kept separate
  * from the unrelated "ducklake_fdw" (which attaches DuckLake databases).
  */
@@ -277,7 +277,7 @@ InvalidateSecretsCallback(Datum, SysCacheIdentifier, uint32) {
 #else
 InvalidateSecretsCallback(Datum, int, uint32) {
 #endif
-	InvokeCPPFunc(pgducklake::DuckDBManager::InvalidateSecretsIfInitialized);
+	InvokeCPPFunc(pgducklake::InvalidateWorkerSecrets);
 }
 
 } // namespace
