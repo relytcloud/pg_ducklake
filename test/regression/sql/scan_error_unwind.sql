@@ -1,11 +1,12 @@
 -- A Postgres error raised while the backend reads a heap table for the shared
--- worker must leave the backend's stack base where it was: the read runs under
--- a PostgresScopedStackReset, which a longjmp past it would skip.
+-- worker is caught in the read's subtransaction and comes back as the error of
+-- the DuckDB query; the backend must be left as it was.
 --
--- The error text is identical either way, so it proves nothing here. The
--- max_stack_depth probes around the failed scan are the assertion. They run at
--- 100kB because an abandoned base lands a variable distance away per run and
--- is not always far enough off to trip the default limit.
+-- The max_stack_depth probes around the failed scan check that the backend's
+-- stack base did not move. Nothing moves it now; they guard against a read
+-- that switches the base and loses the restore to the error's longjmp. They
+-- run at 100kB because an abandoned base lands a variable distance away per
+-- run and is not always far enough off to trip the default limit.
 
 CREATE TABLE scan_err_heap(a int);
 INSERT INTO scan_err_heap VALUES (5), (2), (0);
