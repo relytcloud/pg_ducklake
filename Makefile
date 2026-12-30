@@ -113,7 +113,7 @@ $(FULL_DUCKDB_LIB): $(REPO_DIR)/.git/modules/duckdb/HEAD $(EXTENSION_CONFIGS)
 		find . -name '*.a' -exec mkdir -p {}.objects \; -exec mv {} {}.objects \; && \
 		find . -name '*.a' -execdir $(AR) -x {} \;
 	# duckdb_register_static_extensions() for the capabilities and extensions the
-	# config statically links; DuckDBManager::Initialize calls it.
+	# config statically links; the worker calls it when it creates its engine.
 	mkdir -p $(DUCKDB_BUILD_DIR)/bundle/static_extension_loader.objects
 	cp $(DUCKDB_BUILD_DIR)/src/CMakeFiles/duckdb.dir/duckdb_static_extension_loader.c.o \
 		$(DUCKDB_BUILD_DIR)/bundle/static_extension_loader.objects/.
