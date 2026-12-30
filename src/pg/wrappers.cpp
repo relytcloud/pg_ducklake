@@ -31,11 +31,6 @@ extern "C" {
 
 namespace pgducklake::pg {
 
-const char *
-GetConfigOption(const char *name, bool missing_ok, bool restrict_privileged) {
-	return PostgresFunctionGuard(::GetConfigOption, name, missing_ok, restrict_privileged);
-}
-
 bool
 IsCLocale(Oid collation_id) {
 #if PG_VERSION_NUM >= 180000
@@ -74,19 +69,7 @@ GetArgString(PG_FUNCTION_ARGS, int argno) {
 		throw duckdb::InvalidInputException("argument %d cannot be NULL", argno);
 	}
 
-	return DatumToString(PG_GETARG_DATUM(argno));
-}
-
-namespace {
-char *
-DatumToCstring(Datum datum) {
-	return text_to_cstring(DatumGetTextPP(datum));
-}
-} // namespace
-
-std::string
-DatumToString(Datum datum) {
-	return std::string(PostgresFunctionGuard(DatumToCstring, datum));
+	return text_to_cstring(PG_GETARG_TEXT_PP(argno));
 }
 
 void

@@ -7,7 +7,6 @@ extern "C" {
 #include "postgres.h"
 #include "access/htup_details.h" // GETSTRUCT
 #include "access/relation.h"     // relation_open and relation_close
-#include "catalog/namespace.h"   // makeRangeVarFromNameList, RangeVarGetRelid
 #include "optimizer/plancat.h"   // estimate_rel_size
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
@@ -19,8 +18,6 @@ extern "C" {
 }
 
 namespace pgducklake {
-
-#undef RelationGetDescr
 
 #if PG_VERSION_NUM < 150000
 // clang-format off
@@ -39,31 +36,6 @@ namespace pgducklake {
 
 // clang-format on
 #endif
-
-TupleDesc
-RelationGetDescr(Relation rel) {
-	return rel->rd_att;
-}
-
-int
-GetTupleDescNatts(const TupleDesc tupleDesc) {
-	return tupleDesc->natts;
-}
-
-const char *
-GetAttName(const Form_pg_attribute att) {
-	return NameStr(att->attname);
-}
-
-bool
-AttIsDropped(const Form_pg_attribute att) {
-	return att->attisdropped;
-}
-
-Form_pg_attribute
-GetAttr(const TupleDesc tupleDesc, int i) {
-	return TupleDescAttr(tupleDesc, i);
-}
 
 Relation
 OpenRelation(Oid relationId) {
@@ -100,56 +72,14 @@ EstimateRelSize(Relation rel) {
 	return cardinality;
 }
 
-static Oid
-PGGetRelidFromSchemaAndTable(const char *schema_name, const char *entry_name) {
-	List *name_list = NIL;
-	name_list = lappend(name_list, makeString(pstrdup(schema_name)));
-	name_list = lappend(name_list, makeString(pstrdup(entry_name)));
-	RangeVar *table_range_var = makeRangeVarFromNameList(name_list);
-	return RangeVarGetRelid(table_range_var, AccessShareLock, true);
-}
-
-Oid
-GetRelidFromSchemaAndTable(const char *schema_name, const char *entry_name) {
-	return PostgresFunctionGuard(PGGetRelidFromSchemaAndTable, schema_name, entry_name);
-}
-
-bool
-IsValidOid(Oid oid) {
-	return oid != InvalidOid;
-}
-
-namespace pg {
-
-Form_pg_attribute
-GetAttributeByName(TupleDesc tupdesc, const char *colname) {
-	for (int i = 0; i < tupdesc->natts; i++) {
-		Form_pg_attribute attr = TupleDescAttr(tupdesc, i);
-		if (strcmp(NameStr(attr->attname), colname) == 0) {
-			return attr;
-		}
-	}
-	return NULL;
-}
-
-} // namespace pg
-
-Relation
-PostgresTable::OpenRelation(Oid relid) {
-	std::lock_guard<std::recursive_mutex> lock(GlobalProcessLock::GetLock());
-	return pgducklake::OpenRelation(relid);
-}
-
 void
-PostgresTable::SetTableInfo(duckdb::CreateTableInfo &info, Relation rel) {
-	auto tupleDesc = pgducklake::RelationGetDescr(rel);
-
-	const auto n = pgducklake::GetTupleDescNatts(tupleDesc);
-	for (int i = 0; i < n; ++i) {
-		Form_pg_attribute attr = pgducklake::GetAttr(tupleDesc, i);
-		if (pgducklake::AttIsDropped(attr))
+SetTableInfo(duckdb::CreateTableInfo &info, Relation rel) {
+	TupleDesc tupdesc = RelationGetDescr(rel);
+	for (int i = 0; i < tupdesc->natts; ++i) {
+		Form_pg_attribute attr = TupleDescAttr(tupdesc, i);
+		if (attr->attisdropped)
 			continue;
-		auto col_name = duckdb::string(pgducklake::GetAttName(attr));
+		auto col_name = duckdb::string(NameStr(attr->attname));
 		auto duck_type = ConvertPostgresToDuckColumnType(attr);
 		info.columns.AddColumn(duckdb::ColumnDefinition(duckdb::Identifier(col_name), duck_type));
 		pd_log(DEBUG2, "(DuckDB/SetTableInfo) Column name: '%s', Type: %s", col_name.c_str(),

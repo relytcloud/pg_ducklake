@@ -80,8 +80,10 @@ extern "C" {
 
 #include "access/xact.h"
 #include "access/xlog.h"
+#include "catalog/namespace.h"
 #include "funcapi.h"
 #include "miscadmin.h"
+#include "nodes/makefuncs.h"
 #include "nodes/parsenodes.h"
 #include "commands/extension.h"
 #include "postmaster/bgworker.h"
@@ -533,13 +535,15 @@ struct RequestedRelation {
 		std::string schema = request.substr(0, schema_end);
 		std::string table = request.substr(schema_end + 1, table_end - schema_end - 1);
 		rest = request.substr(table_end + 1);
-		Oid relid = pgducklake::GetRelidFromSchemaAndTable(schema.c_str(), table.c_str());
-		if (!pgducklake::IsValidOid(relid)) {
+		RangeVar *range_var = makeRangeVar(pstrdup(schema.c_str()), pstrdup(table.c_str()), -1);
+		Oid relid = PostgresFunctionGuard(RangeVarGetRelidExtended, range_var, AccessShareLock, RVR_MISSING_OK, nullptr,
+		                                  nullptr);
+		if (!OidIsValid(relid)) {
 			pgducklake::pg::ThrowWithSqlState(
 			    duckdb::ExceptionType::CATALOG, "42P01",
 			    duckdb::StringUtil::Format("relation \"%s.%s\" does not exist", schema, table));
 		}
-		rel = pgducklake::PostgresTable::OpenRelation(relid);
+		rel = pgducklake::OpenRelation(relid);
 	}
 	~RequestedRelation() {
 		pgducklake::CloseRelation(rel);
@@ -560,7 +564,7 @@ DescribeTable(const std::string &request) {
 		std::string rest;
 		RequestedRelation relation(request, rest);
 		duckdb::CreateTableInfo info;
-		pgducklake::PostgresTable::SetTableInfo(info, relation.rel);
+		pgducklake::SetTableInfo(info, relation.rel);
 		cardinality = (uint64_t)pgducklake::EstimateRelSize(relation.rel);
 
 		pgducklake::ResultSchema columns;
@@ -1614,7 +1618,7 @@ WorkerFrame(std::string sql, bool check_table_path = false, bool ends_transactio
 	    (unsigned long long)backend_catalog_generation, backend_attach_options);
 	frame.in_transaction = worker_transaction_open;
 	frame.connection_epoch = worker_connection_epoch;
-	frame.settings.emplace_back("TimeZone", duckdb::Value(pgducklake::pg::GetConfigOption("TimeZone")));
+	frame.settings.emplace_back("TimeZone", duckdb::Value(GetConfigOption("TimeZone", false, true)));
 	if (!ends_transaction) {
 		transaction_file_access = RoleFileAccess();
 		auto permitted_path = PermittedTablePath(table_path, check_table_path);

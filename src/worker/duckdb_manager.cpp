@@ -159,7 +159,7 @@ DuckDBManager::InitializeDatabase() {
 
 	ConfigureDatabase(config);
 
-	std::string pg_time_zone(pgducklake::pg::GetConfigOption("TimeZone"));
+	std::string pg_time_zone(GetConfigOption("TimeZone", false, true));
 
 	{
 		// Block signals before initializing DuckDB to ensure signal is handled by the Postgres main thread only

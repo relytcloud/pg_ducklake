@@ -9,7 +9,6 @@
 
 #include "pgducklake/types/conversion.hpp"
 #include "pgducklake/pg/guards.hpp"
-#include "pgducklake/pg/types.hpp"
 
 extern "C" {
 
@@ -177,7 +176,8 @@ ConvertVarbitDatum(const duckdb::Value &value) {
 	const std::string value_str = value.ToString();
 
 	// Rely on PG conversion: BIT padding differs between duckdb and PG, so memcpy-ing the bits is non-trivial.
-	return pgducklake::pg::StringToVarbit(value_str.c_str());
+	return PostgresFunctionGuard(DirectFunctionCall3Coll, varbit_in, InvalidOid, CStringGetDatum(value_str.c_str()),
+	                             ObjectIdGetDatum(VARBITOID), Int32GetDatum(-1));
 }
 
 static inline bool
@@ -432,8 +432,9 @@ ConvertNumericDatum(const duckdb::Value &value) {
 	if (value.type().id() == duckdb::LogicalTypeId::BIGNUM) {
 		// Round-trip via string for simplicity rather than parsing BIGNUM directly.
 		const std::string value_str = value.ToString();
-		Datum pg_numeric = pgducklake::pg::StringToNumeric(value_str.c_str());
-		return pg_numeric;
+		return PostgresFunctionGuard(DirectFunctionCall3Coll, numeric_in, InvalidOid,
+		                             CStringGetDatum(value_str.c_str()), ObjectIdGetDatum(InvalidOid),
+		                             Int32GetDatum(-1));
 	}
 
 	if (value_type_id == duckdb::LogicalTypeId::DOUBLE) {
@@ -517,9 +518,9 @@ DatumGet<duckdb::interval_t>(Datum value) {
 
 static std::string
 DatumGetBitString(Datum value) {
-	// Rely on PG conversion: BIT padding differs between duckdb and PG. VarbitToString works for both BIT and VARBIT
+	// Rely on PG conversion: BIT padding differs between duckdb and PG. varbit_out works for both BIT and VARBIT
 	// since PG stores BIT internally as VARBIT.
-	return std::string(pgducklake::pg::VarbitToString(value));
+	return DatumGetCString(PostgresFunctionGuard(DirectFunctionCall1Coll, varbit_out, InvalidOid, value));
 }
 
 template <>
@@ -1049,10 +1050,34 @@ numeric_typmod_scale(int32 typmod) {
 	return (((typmod - VARHDRSZ) & 0x7ff) ^ 1024) - 1024;
 }
 
+/*
+ * The base type and type modifier of a domain, the array type of the base type of an array of a domain (its
+ * type modifier unchanged), any other type as it is.
+ */
+static Oid
+BaseTypeAndTypmod(Oid type_oid, int32 *type_modifier) {
+	if (get_typtype(type_oid) == TYPTYPE_DOMAIN) {
+		return getBaseTypeAndTypmod(type_oid, type_modifier);
+	}
+	if (type_is_array(type_oid)) {
+		Oid element_type = get_base_element_type(type_oid);
+		if (OidIsValid(element_type) && get_typtype(element_type) == TYPTYPE_DOMAIN) {
+			return get_array_type(getBaseType(element_type));
+		}
+	}
+	return type_oid;
+}
+
+static bool
+IsArrayOrArrayDomain(Oid type_oid) {
+	return OidIsValid(get_element_type(type_oid)) ||
+	       (get_typtype(type_oid) == TYPTYPE_DOMAIN && OidIsValid(get_base_element_type(type_oid)));
+}
+
 static duckdb::LogicalType
 ConvertPostgresToBaseDuckColumnType(Form_pg_attribute &attribute) {
 	int32 type_modifier = attribute->atttypmod;
-	Oid typoid = pgducklake::pg::GetBaseTypeAndTypmod(attribute->atttypid, &type_modifier);
+	Oid typoid = PostgresFunctionGuard(BaseTypeAndTypmod, attribute->atttypid, &type_modifier);
 	switch (typoid) {
 	case BOOLOID:
 	case BOOLARRAYOID:
@@ -1148,10 +1173,8 @@ ConvertPostgresToDuckColumnType(Form_pg_attribute &attribute) {
 		return base_type;
 	}
 
-	if (!pgducklake::pg::IsArrayType(attribute->atttypid)) {
-		if (!pgducklake::pg::IsArrayDomainType(attribute->atttypid)) {
-			return base_type;
-		}
+	if (!PostgresFunctionGuard(IsArrayOrArrayDomain, attribute->atttypid)) {
+		return base_type;
 	}
 
 	auto dimensions = attribute->attndims;

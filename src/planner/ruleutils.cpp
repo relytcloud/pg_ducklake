@@ -7,7 +7,6 @@
 #include "pgducklake/catalog/ducklake_table.hpp"
 #include "pgducklake/catalog/functions.hpp"
 #include "pgducklake/constants.hpp"
-#include "pgducklake/pg/relations.hpp"
 #include "pgducklake/pg/wrappers.hpp"
 #include "pgducklake/planner/ddl_ruleutils.hpp"
 #include "pgducklake/planner/planner.hpp"
@@ -291,19 +290,19 @@ pg_duckdb_get_oper_expr_make_ctx(const char *op_name, Node **, Node **arg2) {
 	ctx->is_negated = false;
 	ctx->escape_pattern = "'\\'";
 
-	if (AreStringEqual(op_name, "~~")) {
+	if (strcmp(op_name, "~~") == 0) {
 		ctx->duckdb_op_name = "LIKE";
 		ctx->is_likeish_op = true;
 		ctx->is_negated = false;
-	} else if (AreStringEqual(op_name, "~~*")) {
+	} else if (strcmp(op_name, "~~*") == 0) {
 		ctx->duckdb_op_name = "ILIKE";
 		ctx->is_likeish_op = true;
 		ctx->is_negated = false;
-	} else if (AreStringEqual(op_name, "!~~")) {
+	} else if (strcmp(op_name, "!~~") == 0) {
 		ctx->duckdb_op_name = "LIKE";
 		ctx->is_likeish_op = true;
 		ctx->is_negated = true;
-	} else if (AreStringEqual(op_name, "!~~*")) {
+	} else if (strcmp(op_name, "!~~*") == 0) {
 		ctx->duckdb_op_name = "ILIKE";
 		ctx->is_likeish_op = true;
 		ctx->is_negated = true;
@@ -312,7 +311,7 @@ pg_duckdb_get_oper_expr_make_ctx(const char *op_name, Node **, Node **arg2) {
 	if (ctx->is_likeish_op && IsA(*arg2, FuncExpr)) {
 		auto arg2_func = (FuncExpr *)*arg2;
 		auto func_name = get_func_name(arg2_func->funcid);
-		if (!AreStringEqual(func_name, "like_escape") && !AreStringEqual(func_name, "ilike_escape")) {
+		if (!func_name || (strcmp(func_name, "like_escape") != 0 && strcmp(func_name, "ilike_escape") != 0)) {
 			elog(ERROR, "Unexpected function in LIKE expression: '%s'", func_name);
 		}
 
@@ -649,12 +648,12 @@ Ruleutils::get_alter_tabledef(Oid relation_oid, AlterTableStmt *alter_stmt) {
 
 		case AT_ColumnDefault: {
 			const char *column_name = cmd->name;
-			TupleDesc tupdesc = RelationGetDescr(relation);
-			Form_pg_attribute attribute = pgducklake::pg::GetAttributeByName(tupdesc, column_name);
-			if (!attribute) {
+			AttrNumber attnum = get_attnum(relation_oid, column_name);
+			if (attnum <= 0) {
 				elog(ERROR, "Column \"%s\" not found in relation \"%s\"", column_name,
 				     RelationGetRelationName(relation));
 			}
+			Form_pg_attribute attribute = TupleDescAttr(RelationGetDescr(relation), attnum - 1);
 
 			if (cmd->def) {
 				auto expr = cookDefault(pstate, cmd->def, attribute->atttypid, attribute->atttypmod, column_name,
