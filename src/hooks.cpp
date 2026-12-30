@@ -38,6 +38,7 @@ extern "C" {
 #include "tcop/tcopprot.h"
 #include "tcop/utility.h"
 #include "utils/builtins.h"
+#include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/snapmgr.h"
@@ -78,7 +79,11 @@ EnsureVariantFuncOids(Oid variant_type_oid) {
 }
 
 static void
-InvalidateVariantCaches() {
+#if PG_VERSION_NUM >= 190000
+InvalidateVariantCaches(Datum, SysCacheIdentifier, uint32) {
+#else
+InvalidateVariantCaches(Datum, int, uint32) {
+#endif
 	for (int i = 0; i < 4; i++)
 		variant_funcoids[i] = InvalidOid;
 }
@@ -605,24 +610,6 @@ IsCommitUtilityStmt(PlannedStmt *pstmt) {
 	return stmt->kind == TRANS_STMT_COMMIT;
 }
 
-bool
-IsDropDucklakeExtensionStmt(PlannedStmt *pstmt) {
-	if (!pstmt || !pstmt->utilityStmt || !IsA(pstmt->utilityStmt, DropStmt))
-		return false;
-
-	auto *drop = castNode(DropStmt, pstmt->utilityStmt);
-	if (drop->removeType != OBJECT_EXTENSION)
-		return false;
-
-	ListCell *lc;
-	foreach (lc, drop->objects) {
-		char *extname = strVal(lfirst(lc));
-		if (strcmp(extname, PGDUCKLAKE_PG_EXTENSION) == 0)
-			return true;
-	}
-	return false;
-}
-
 /* CREATE VIEW over a duckdb_row-returning function would store a single
  * duckdb_row column, losing the schema. Plan the body via DuckDB to learn
  * the real columns and rewrite it to typed subscripts over duckdb_query(). */
@@ -792,8 +779,6 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 	if (IsA(parsetree, DropStmt))
 		sorted_drops = pgducklake::FindSortedIndexDrops(castNode(DropStmt, parsetree));
 
-	bool dropping_extension = IsDropDucklakeExtensionStmt(pstmt);
-
 	/* CREATE TABLE ... USING ducklake WITH (ducklake.*) -- strip the
 	 * ducklake.* DefElems before standard_ProcessUtility validates the
 	 * remaining options. The create-table event trigger drains the stash.
@@ -877,9 +862,6 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 	}
 
 	pgducklake::HandleDropSortedIndex(sorted_drops);
-
-	if (dropping_extension)
-		InvalidateVariantCaches();
 }
 
 } // namespace
@@ -898,6 +880,8 @@ InitHooks() {
 	// Chain ProcessUtility so we can observe COMMIT utility statements.
 	prev_process_utility_hook = ProcessUtility_hook ? ProcessUtility_hook : standard_ProcessUtility;
 	ProcessUtility_hook = DucklakeUtilityHook;
+
+	CacheRegisterSyscacheCallback(PROCOID, InvalidateVariantCaches, (Datum)0);
 }
 
 } // namespace pgducklake

@@ -46,6 +46,7 @@ extern "C" {
 #include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
+#include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
@@ -55,7 +56,8 @@ extern "C" {
 namespace pgducklake {
 
 /* Session-level metadata caches, stable across EXECUTE calls; cleared on
- * ducklake.recycle_ddb() and worker transaction commit via ResetDirectInsertCaches(). */
+ * ducklake.recycle_ddb() and worker transaction commit via ResetDirectInsertCaches(),
+ * and before the next lookup once any relation was invalidated. */
 struct InliningInfoCache {
 	uint64_t table_id;
 	uint64_t schema_version;
@@ -85,6 +87,14 @@ struct TableSchemaKeyHash {
 };
 static std::unordered_map<TableSchemaKey, InlinedColumnTypesCache, TableSchemaKeyHash> inlined_col_types_cache;
 
+/* A planner may still hold a cached list while invalidations arrive, so the callback only marks. */
+static bool direct_insert_caches_stale = false;
+
+static void
+MarkDirectInsertCachesStale(Datum, Oid) {
+	direct_insert_caches_stale = true;
+}
+
 void
 ResetDirectInsertCaches() {
 	inlining_info_cache.clear();
@@ -92,6 +102,20 @@ ResetDirectInsertCaches() {
 		list_free(entry.second.col_types);
 	}
 	inlined_col_types_cache.clear();
+	direct_insert_caches_stale = false;
+}
+
+/* Where planning of an INSERT first uses the caches: the target is locked and no cached list is in use. */
+static void
+ResetStaleDirectInsertCaches() {
+	static bool callback_registered = false;
+	if (!callback_registered) {
+		CacheRegisterRelcacheCallback(MarkDirectInsertCachesStale, (Datum)0);
+		callback_registered = true;
+	}
+	if (direct_insert_caches_stale) {
+		ResetDirectInsertCaches();
+	}
 }
 
 enum DirectInsertMode {
@@ -548,6 +572,7 @@ CheckInsertPreconditions(Query *parse, InsertPreconditionResult *result_out, Dir
 	uint64_t schema_version = 0;
 	int64_t row_limit = 0;
 
+	ResetStaleDirectInsertCaches();
 	auto cache_it = inlining_info_cache.find(target_oid);
 	if (cache_it != inlining_info_cache.end()) {
 		table_id = cache_it->second.table_id;

@@ -43,6 +43,7 @@ extern "C" {
 #include "optimizer/restrictinfo.h"
 #include "tcop/utility.h"
 #include "utils/builtins.h"
+#include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
@@ -91,18 +92,33 @@ GetOptionValue(List *options, const char *name) {
 
 static const char *FDW_NAME = "ducklake_fdw";
 
+static Oid cached_fdw_oid = InvalidOid;
+
+static void
+#if PG_VERSION_NUM >= 190000
+ResetCachedFdwOid(Datum, SysCacheIdentifier, uint32) {
+#else
+ResetCachedFdwOid(Datum, int, uint32) {
+#endif
+	cached_fdw_oid = InvalidOid;
+}
+
 static Oid
 GetDucklakeFdwOid() {
-	static Oid cached_oid = InvalidOid;
-	if (cached_oid != InvalidOid)
-		return cached_oid;
+	static bool callback_registered = false;
+	if (!callback_registered) {
+		CacheRegisterSyscacheCallback(FOREIGNDATAWRAPPEROID, ResetCachedFdwOid, (Datum)0);
+		callback_registered = true;
+	}
+	if (cached_fdw_oid != InvalidOid)
+		return cached_fdw_oid;
 	HeapTuple tup = SearchSysCache1(FOREIGNDATAWRAPPERNAME, CStringGetDatum(FDW_NAME));
 	if (!HeapTupleIsValid(tup))
 		return InvalidOid;
 	Form_pg_foreign_data_wrapper fdw = (Form_pg_foreign_data_wrapper)GETSTRUCT(tup);
-	cached_oid = fdw->oid;
+	cached_fdw_oid = fdw->oid;
 	ReleaseSysCache(tup);
-	return cached_oid;
+	return cached_fdw_oid;
 }
 
 static bool

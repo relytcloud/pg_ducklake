@@ -19,6 +19,7 @@
 #include "pgducklake/pg/guards.hpp"
 #include "pgducklake/pg/relations.hpp"
 #include "pgducklake/planner/planner.hpp"
+#include "pgducklake/types/ducklake_types.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/worker/file_access.hpp"
@@ -1542,6 +1543,14 @@ ResetWorkerSession() {
 	worker_catalog_stale = true;
 }
 
+/* The extension may have been dropped; an open worker transaction keeps its attach until it ends. */
+static bool worker_catalog_dropped = false;
+
+void
+InvalidateWorkerCatalog() {
+	worker_catalog_dropped = true;
+}
+
 static std::string backend_attach_options;
 
 /* The role's file access with the last statement; its transaction ends with it. */
@@ -1551,6 +1560,14 @@ static uint32_t transaction_file_access = 0;
 static pgducklake::QueryFrame
 WorkerFrame(std::string sql, bool check_table_path = false, bool ends_transaction = false,
             const char *table_path = default_table_path) {
+	if (!worker_transaction_open && !ends_transaction) {
+		// Resolves the schema, so that its invalidation is recognized from here on.
+		DucklakeNamespaceOid();
+		if (worker_catalog_dropped) {
+			worker_catalog_dropped = false;
+			worker_catalog_stale = true;
+		}
+	}
 	if (worker_catalog_stale) {
 		worker_catalog_stale = false;
 		backend_catalog_generation++;

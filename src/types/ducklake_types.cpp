@@ -2,6 +2,7 @@
 #include "pgducklake/constants.hpp"
 #include "pgducklake/planner/ddl_ruleutils.hpp"
 #include "pgducklake/types/conversion.hpp"
+#include "pgducklake/worker/duckdb_worker.hpp"
 
 #include <string>
 #include <vector>
@@ -41,12 +42,19 @@ static struct {
 	Oid pg_duckdb_unresolved_type;
 } cached_oids;
 
+// Syscache hash of the `ducklake` schema this backend last resolved; outlives cached_oids.
+static uint32 ducklake_namespace_hash = 0;
+
 static void
 #if PG_VERSION_NUM >= 190000
-ResetCachedOids(Datum, SysCacheIdentifier, uint32) {
+ResetCachedOids(Datum, SysCacheIdentifier, uint32 hashvalue) {
 #else
-ResetCachedOids(Datum, int, uint32) {
+ResetCachedOids(Datum, int, uint32 hashvalue) {
 #endif
+	// The extension may be gone: its next incarnation numbers snapshots and tables from the start again.
+	if (hashvalue == 0 || hashvalue == ducklake_namespace_hash) {
+		InvalidateWorkerCatalog();
+	}
 	cached_oids = {};
 }
 
@@ -72,7 +80,11 @@ LookupType(Oid nsp, const char *type_name, Oid *cache) {
 // OID of the `ducklake` schema; InvalidOid before CREATE EXTENSION.
 Oid
 DucklakeNamespaceOid() {
-	return LookupNamespace(PGDUCKLAKE_PG_SCHEMA, &cached_oids.ducklake_namespace);
+	if (!OidIsValid(cached_oids.ducklake_namespace) &&
+	    OidIsValid(LookupNamespace(PGDUCKLAKE_PG_SCHEMA, &cached_oids.ducklake_namespace))) {
+		ducklake_namespace_hash = GetSysCacheHashValue1(NAMESPACEOID, ObjectIdGetDatum(cached_oids.ducklake_namespace));
+	}
+	return cached_oids.ducklake_namespace;
 }
 
 // pg_duckdb's `duckdb.row` / `duckdb.unresolved_type` (what its read_parquet() & co. return). Statements

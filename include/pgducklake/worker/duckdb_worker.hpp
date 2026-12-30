@@ -293,6 +293,8 @@ void ReattachWorkerCatalog(const std::string &attach_options);
 
 // Backend: start over with a fresh connection and DuckLake attach in the worker.
 void ResetWorkerSession();
+// Backend: the worker replaces this backend's DuckLake attach before its next statement.
+void InvalidateWorkerCatalog();
 
 // Why `value` cannot be ducklake.worker_duckdb_settings, as far as that shows without an engine; empty if it can.
 std::string CheckWorkerDuckdbSettings(const char *value);
