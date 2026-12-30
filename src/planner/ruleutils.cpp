@@ -623,7 +623,7 @@ Ruleutils::get_tabledef(Oid relation_oid) {
 	appendStringInfoString(&buffer, ")");
 
 	if (pgducklake::TableAmGetName(relation->rd_tableam) == nullptr) {
-		elog(ERROR, "Relation %u uses a table AM not registered with pgddb", relation_oid);
+		elog(ERROR, "Relation %u uses a table AM not registered with pg_ducklake", relation_oid);
 	}
 
 	if (relation->rd_options) {
