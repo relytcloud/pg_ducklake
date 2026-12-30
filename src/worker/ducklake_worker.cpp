@@ -1521,6 +1521,13 @@ WorkerTransactionOpen() {
 	return worker_transaction_open;
 }
 
+/*
+ * Gate flipped on only around DuckLake's metadata-commit
+ * BeginInternalSubTransaction (its retry loop catches unique-violations); any
+ * other SAVEPOINT while the worker holds this transaction's writes is rejected below.
+ */
+bool allow_subtransaction = false;
+
 /* The transaction's connection in the worker is busy with the statement this backend is answering. */
 static void
 CheckWorkerTransactionFree() {
@@ -1682,8 +1689,13 @@ RollbackWorkerTransaction() {
 	}
 }
 
+/* The backend's one transaction callback; the order of its parts is the order they ran in as separate callbacks. */
 static void
-BackendCatalogXactCallback(XactEvent event, void *) {
+WorkerXactCallback(XactEvent event, void *) {
+	// An error that skips the restore of the gate ends in an abort.
+	if (event == XACT_EVENT_ABORT || event == XACT_EVENT_PARALLEL_ABORT) {
+		allow_subtransaction = false;
+	}
 	if (event == XACT_EVENT_PRE_COMMIT && worker_transaction_open) {
 		InvokeCPPFunc(CommitWorkerTransaction);
 	}
@@ -1697,15 +1709,32 @@ BackendCatalogXactCallback(XactEvent event, void *) {
 		dispatched_after_write = false;
 		worker_transaction_open = false;
 	}
+	if (event == XACT_EVENT_ABORT || event == XACT_EVENT_PARALLEL_ABORT || event == XACT_EVENT_COMMIT ||
+	    event == XACT_EVENT_PARALLEL_COMMIT) {
+		ReleaseDispatchedQueries();
+	}
+}
+
+/* The worker's DuckDB transaction cannot roll back to a savepoint. */
+static void
+DuckLakeSubXactCallback_Cpp(SubXactEvent event) {
+	if (event == SUBXACT_EVENT_START_SUB && !allow_subtransaction && worker_transaction_open) {
+		throw duckdb::NotImplementedException("SAVEPOINT is not supported in DuckDB");
+	}
 }
 
 static void
-BackendCatalogSubXactCallback(SubXactEvent event, SubTransactionId, SubTransactionId, void *) {
+WorkerSubXactCallback(SubXactEvent event, SubTransactionId my_subid, SubTransactionId parent_subid, void *) {
+	// C boundary: the throw must become a PG ERROR, not an uncaught C++ exception in a C frame.
+	InvokeCPPFunc(DuckLakeSubXactCallback_Cpp, event);
 	if (event == SUBXACT_EVENT_ABORT_SUB) {
 		serving_request = false;
 		if (dispatched_after_write) {
 			backend_catalog_generation++;
 		}
+	}
+	if (event == SUBXACT_EVENT_ABORT_SUB || event == SUBXACT_EVENT_COMMIT_SUB) {
+		EndSubTransactionDispatches(event == SUBXACT_EVENT_COMMIT_SUB, my_subid, parent_subid);
 	}
 }
 
@@ -1761,9 +1790,8 @@ DispatchToWorker(const Query *query, ParamListInfo params, const char *sql_prefi
 
 void
 InitDuckdbWorker() {
-	InitWorkerRegistry();
-	RegisterXactCallback(BackendCatalogXactCallback, nullptr);
-	RegisterSubXactCallback(BackendCatalogSubXactCallback, nullptr);
+	RegisterXactCallback(WorkerXactCallback, nullptr);
+	RegisterSubXactCallback(WorkerSubXactCallback, nullptr);
 }
 
 } // namespace pgducklake

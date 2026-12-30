@@ -28,11 +28,4 @@ std::string DuckDBErrorMessage(const std::exception &e);
 /* Inside ereport(): gives the error the SQLSTATE, detail and hint of the DuckDB exception. */
 int DuckDBErrorFields(const std::exception &e);
 
-/* _PG_init: transaction callbacks that keep SAVEPOINT away from a worker transaction. */
-void InitXactCallbacks();
-
-/* While set, a PG subtransaction may start although the worker holds this transaction's writes
- * (DuckLake's commit retry loop). Save, set and restore around BeginInternalSubTransaction. */
-extern bool allow_subtransaction;
-
 } // namespace pgducklake

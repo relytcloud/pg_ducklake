@@ -336,43 +336,6 @@ InvalidateWorkerSecrets() {
 	g_secrets_valid = false;
 }
 
-/*
- * Gate flipped on only around DuckLake's metadata-commit
- * BeginInternalSubTransaction (its retry loop catches unique-violations); any
- * other SAVEPOINT while the worker holds this transaction's writes is rejected below.
- */
-bool allow_subtransaction = false;
-
-static void
-DuckLakeXactCallback(XactEvent event, void * /*arg*/) {
-	// An error that skips the restore of the gate ends in an abort.
-	if (event == XACT_EVENT_ABORT || event == XACT_EVENT_PARALLEL_ABORT) {
-		allow_subtransaction = false;
-	}
-}
-
-/* The worker's DuckDB transaction cannot roll back to a savepoint. */
-static void
-DuckLakeSubXactCallback_Cpp(SubXactEvent event) {
-	if (event == SUBXACT_EVENT_START_SUB && !allow_subtransaction && WorkerTransactionOpen()) {
-		throw duckdb::NotImplementedException("SAVEPOINT is not supported in DuckDB");
-	}
-}
-
-/* C boundary: the throw above must become a PG ERROR, not an uncaught C++
- * exception in a C frame. */
-static void
-DuckLakeSubXactCallback(SubXactEvent event, SubTransactionId /*my_subid*/, SubTransactionId /*parent_subid*/,
-                        void * /*arg*/) {
-	InvokeCPPFunc(DuckLakeSubXactCallback_Cpp, event);
-}
-
-void
-InitXactCallbacks() {
-	RegisterXactCallback(DuckLakeXactCallback, nullptr);
-	RegisterSubXactCallback(DuckLakeSubXactCallback, nullptr);
-}
-
 duckdb::unique_ptr<duckdb::QueryResult>
 DuckDBQueryOrThrow(duckdb::ClientContext &context, const std::string &query) {
 	auto res = context.Query(query, duckdb::QueryParameters());

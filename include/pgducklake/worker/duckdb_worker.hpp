@@ -120,7 +120,8 @@ private:
 // Returns once the query is posted; waiting happens in RemoteResult.
 duckdb::unique_ptr<RemoteResult> DispatchQuery(QueryFrame frame);
 
-// Backend, end of a transaction or process exit: detach every dispatched query.
+// Backend, end of a transaction or process exit: detach every dispatched query. A query belongs to its
+// scan state or planner frame, which may be destroyed later.
 void ReleaseDispatchedQueries();
 // Backend: the dispatched queries of a subtransaction that ended are detached
 // (abort) or become its parent's (commit).
@@ -263,6 +264,9 @@ uint32_t SessionFileAccess(duckdb::ClientContext &context);
 
 // Backend: the worker holds a DuckDB transaction with this transaction's DuckLake writes.
 bool WorkerTransactionOpen();
+// Backend: while set, a PG subtransaction may start although the worker holds this transaction's writes
+// (DuckLake's commit retry loop). Save, set and restore around BeginInternalSubTransaction.
+extern bool allow_subtransaction;
 // Backend: answering a request of the worker, which runs this backend's statement meanwhile.
 bool ServingWorkerRequest();
 void CommitWorkerTransaction();
@@ -292,8 +296,6 @@ std::string CheckWorkerDuckdbSettings(const char *value);
 
 // _PG_init: the backend's transaction callbacks.
 void InitDuckdbWorker();
-// The part of InitDuckdbWorker in duckdb_worker.cpp: backend cleanup callbacks.
-void InitWorkerRegistry();
 
 // The worker registry in shared memory. Init runs with AddinShmemInitLock held.
 size_t DuckdbWorkerShmemSize();

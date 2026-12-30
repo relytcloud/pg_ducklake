@@ -142,7 +142,6 @@ _PG_init(void) {
 	pgducklake::RegisterScanNode();
 	pgducklake::RegisterDirectInsertNode();
 	pgducklake::InitHooks();
-	pgducklake::InitXactCallbacks();
 	pgducklake::InitSecrets();
 	pgducklake::InitVolatileBuffer();
 }

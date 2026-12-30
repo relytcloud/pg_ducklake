@@ -219,35 +219,12 @@ DetachArena(dsm_handle handle) {
 }
 
 void
-BackendXactCallback(XactEvent event, void *) {
-	switch (event) {
-	case XACT_EVENT_ABORT:
-	case XACT_EVENT_PARALLEL_ABORT:
-	case XACT_EVENT_COMMIT:
-	case XACT_EVENT_PARALLEL_COMMIT:
-		ReleaseDispatchedQueries();
-		break;
-	default:
-		break;
-	}
-}
-
-void
-BackendSubXactCallback(SubXactEvent event, SubTransactionId my_subid, SubTransactionId parent_subid, void *) {
-	if (event == SUBXACT_EVENT_ABORT_SUB || event == SUBXACT_EVENT_COMMIT_SUB) {
-		EndSubTransactionDispatches(event == SUBXACT_EVENT_COMMIT_SUB, my_subid, parent_subid);
-	}
-}
-
-void
 BackendExitCallback(int, Datum) {
 	ReleaseDispatchedQueries();
 }
 
 } // namespace
 
-// Transaction end and process exit only detach: a session belongs to its
-// scan state or planner frame, which may be destroyed later.
 void
 ReleaseDispatchedQueries() {
 	for (auto *s : g_backend_sessions) {
@@ -1674,12 +1651,6 @@ WorkerMainLoop(Oid dboid) {
 /* ------------------------------------------------------------------------
  * Public API
  * ------------------------------------------------------------------------ */
-
-void
-InitWorkerRegistry() {
-	RegisterXactCallback(BackendXactCallback, nullptr);
-	RegisterSubXactCallback(BackendSubXactCallback, nullptr);
-}
 
 duckdb::unique_ptr<RemoteResult>
 DispatchQuery(QueryFrame frame) {
