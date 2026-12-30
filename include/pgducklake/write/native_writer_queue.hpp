@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace pgducklake {
@@ -29,7 +30,9 @@ struct NativeWriterReservationResult {
 	uint64_t candidate_row_id;
 };
 
-void InitNativeWriterQueueShmem();
+// The reservation queue in shared memory. Init runs with AddinShmemInitLock held.
+size_t NativeWriterQueueShmemSize();
+void NativeWriterQueueShmemInit();
 
 bool ReserveNativeWriterPublication(uint64_t table_id, uint64_t observed_snapshot_id, uint64_t observed_next_row_id,
                                     uint32_t owner_xid, uint32_t owner_command_id, bool row_count_known,

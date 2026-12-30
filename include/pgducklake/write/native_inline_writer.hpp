@@ -37,7 +37,9 @@ enum NativeWriterCounter {
 	NW_COUNTER_NUM,
 };
 
-void InitNativeWriterStatsShmem();
+// Counters in shared memory. Init runs with AddinShmemInitLock held.
+size_t NativeWriterStatsShmemSize();
+void NativeWriterStatsShmemInit();
 void NativeWriterStatsAdd(NativeWriterCounter counter, uint64_t amount = 1);
 void NativeWriterStatsReset();
 void NativeWriterStatsReadAll(uint64_t out[NW_COUNTER_NUM]);

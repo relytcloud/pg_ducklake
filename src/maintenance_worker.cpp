@@ -54,36 +54,6 @@ struct MaintenanceShmemStruct {
 
 MaintenanceShmemStruct *MaintShmem = nullptr;
 
-#if PG_VERSION_NUM >= 150000
-shmem_request_hook_type prev_shmem_request_hook = nullptr;
-#endif
-shmem_startup_hook_type prev_shmem_startup_hook = nullptr;
-
-void
-ShmemRequest() {
-#if PG_VERSION_NUM >= 150000
-	if (prev_shmem_request_hook)
-		prev_shmem_request_hook();
-#endif
-	RequestAddinShmemSpace(sizeof(MaintenanceShmemStruct));
-}
-
-void
-ShmemStartup() {
-	if (prev_shmem_startup_hook)
-		prev_shmem_startup_hook();
-
-	bool found;
-	LWLockAcquire(AddinShmemInitLock, LW_EXCLUSIVE);
-	MaintShmem =
-	    (MaintenanceShmemStruct *)ShmemInitStruct("DuckLakeMaintenance Data", sizeof(MaintenanceShmemStruct), &found);
-	if (!found) {
-		MemSet(MaintShmem, 0, sizeof(MaintenanceShmemStruct));
-		SpinLockInit(&MaintShmem->lock);
-	}
-	LWLockRelease(AddinShmemInitLock);
-}
-
 /* Slot helpers: caller must hold MaintShmem->lock. */
 
 bool
@@ -596,18 +566,24 @@ ducklake_maintenance_launcher_main(Datum main_arg) {
 
 namespace pgducklake {
 
+size_t
+MaintenanceShmemSize() {
+	return sizeof(MaintenanceShmemStruct);
+}
+
+void
+MaintenanceShmemInit() {
+	bool found;
+	MaintShmem =
+	    (MaintenanceShmemStruct *)ShmemInitStruct("DuckLakeMaintenance Data", sizeof(MaintenanceShmemStruct), &found);
+	if (!found) {
+		MemSet(MaintShmem, 0, sizeof(MaintenanceShmemStruct));
+		SpinLockInit(&MaintShmem->lock);
+	}
+}
+
 void
 InitMaintenanceWorker() {
-#if PG_VERSION_NUM >= 150000
-	prev_shmem_request_hook = shmem_request_hook;
-	shmem_request_hook = ShmemRequest;
-#else
-	ShmemRequest();
-#endif
-
-	prev_shmem_startup_hook = shmem_startup_hook;
-	shmem_startup_hook = ShmemStartup;
-
 	BackgroundWorker worker;
 	MemSet(&worker, 0, sizeof(BackgroundWorker));
 	worker.bgw_flags = BGWORKER_SHMEM_ACCESS | BGWORKER_BACKEND_DATABASE_CONNECTION;

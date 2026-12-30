@@ -290,9 +290,13 @@ void ResetWorkerSession();
 // Why `value` cannot be ducklake.worker_duckdb_settings, as far as that shows without an engine; empty if it can.
 std::string CheckWorkerDuckdbSettings(const char *value);
 
-// _PG_init: the worker's shared memory hooks and the backend's transaction callbacks.
+// _PG_init: the backend's transaction callbacks.
 void InitDuckdbWorker();
-// The part of InitDuckdbWorker in duckdb_worker.cpp: shared memory hooks and backend cleanup callbacks.
+// The part of InitDuckdbWorker in duckdb_worker.cpp: backend cleanup callbacks.
 void InitWorkerRegistry();
+
+// The worker registry in shared memory. Init runs with AddinShmemInitLock held.
+size_t DuckdbWorkerShmemSize();
+void DuckdbWorkerShmemInit();
 
 } // namespace pgducklake

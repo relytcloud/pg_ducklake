@@ -131,11 +131,6 @@ struct ArenaHeader {
 constexpr Size ARENA_PAGES_OFFSET = 64;
 
 WorkerShmem *g_shmem = nullptr;
-#if PG_VERSION_NUM >= 150000
-shmem_request_hook_type prev_shmem_request_hook = nullptr;
-#endif
-shmem_startup_hook_type prev_shmem_startup_hook = nullptr;
-
 bool g_in_worker = false;
 std::thread::id g_main_thread;
 
@@ -159,32 +154,22 @@ SendNowait(shm_mq_handle *mqh, const std::string &frame) {
 #endif
 }
 
-void
-ShmemRequest() {
-#if PG_VERSION_NUM >= 150000
-	if (prev_shmem_request_hook) {
-		prev_shmem_request_hook();
-	}
-#endif
-	RequestAddinShmemSpace(sizeof(WorkerShmem));
+} // namespace
+
+size_t
+DuckdbWorkerShmemSize() {
+	return sizeof(WorkerShmem);
 }
 
 void
-ShmemStartup() {
-	if (prev_shmem_startup_hook) {
-		prev_shmem_startup_hook();
-	}
+DuckdbWorkerShmemInit() {
 	bool found;
-	LWLockAcquire(AddinShmemInitLock, LW_EXCLUSIVE);
 	g_shmem = (WorkerShmem *)ShmemInitStruct(WORKER_NAME, sizeof(WorkerShmem), &found);
 	if (!found) {
 		MemSet(g_shmem, 0, sizeof(WorkerShmem));
 		SpinLockInit(&g_shmem->lock);
 	}
-	LWLockRelease(AddinShmemInitLock);
 }
-
-} // namespace
 
 /* ------------------------------------------------------------------------
  * Backend side
@@ -1692,14 +1677,6 @@ WorkerMainLoop(Oid dboid) {
 
 void
 InitWorkerRegistry() {
-#if PG_VERSION_NUM >= 150000
-	prev_shmem_request_hook = shmem_request_hook;
-	shmem_request_hook = ShmemRequest;
-#else
-	ShmemRequest();
-#endif
-	prev_shmem_startup_hook = shmem_startup_hook;
-	shmem_startup_hook = ShmemStartup;
 	RegisterXactCallback(BackendXactCallback, nullptr);
 	RegisterSubXactCallback(BackendSubXactCallback, nullptr);
 }

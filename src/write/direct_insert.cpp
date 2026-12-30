@@ -1831,48 +1831,22 @@ struct DirectInsertStatsShmemStruct {
 
 DirectInsertStatsShmemStruct *StatsShmem = nullptr;
 
-#if PG_VERSION_NUM >= 150000
-shmem_request_hook_type prev_shmem_request_hook = nullptr;
-#endif
-shmem_startup_hook_type prev_shmem_startup_hook = nullptr;
+} // namespace
 
-void
-ShmemRequest() {
-#if PG_VERSION_NUM >= 150000
-	if (prev_shmem_request_hook)
-		prev_shmem_request_hook();
-#endif
-	RequestAddinShmemSpace(sizeof(DirectInsertStatsShmemStruct));
+size_t
+DirectInsertStatsShmemSize() {
+	return sizeof(DirectInsertStatsShmemStruct);
 }
 
 void
-ShmemStartup() {
-	if (prev_shmem_startup_hook)
-		prev_shmem_startup_hook();
-
+DirectInsertStatsShmemInit() {
 	bool found;
-	LWLockAcquire(AddinShmemInitLock, LW_EXCLUSIVE);
 	StatsShmem = (DirectInsertStatsShmemStruct *)ShmemInitStruct("DuckLakeDirectInsertStats",
 	                                                             sizeof(DirectInsertStatsShmemStruct), &found);
 	if (!found) {
 		MemSet(StatsShmem, 0, sizeof(DirectInsertStatsShmemStruct));
 		SpinLockInit(&StatsShmem->lock);
 	}
-	LWLockRelease(AddinShmemInitLock);
-}
-
-} // namespace
-
-void
-InitDirectInsertStatsShmem() {
-#if PG_VERSION_NUM >= 150000
-	prev_shmem_request_hook = shmem_request_hook;
-	shmem_request_hook = ShmemRequest;
-#else
-	ShmemRequest();
-#endif
-	prev_shmem_startup_hook = shmem_startup_hook;
-	shmem_startup_hook = ShmemStartup;
 }
 
 void

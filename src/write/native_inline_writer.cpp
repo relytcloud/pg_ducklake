@@ -65,38 +65,6 @@ struct NativeWriterStatsShmemStruct {
 
 NativeWriterStatsShmemStruct *WriterStatsShmem = nullptr;
 
-#if PG_VERSION_NUM >= 150000
-shmem_request_hook_type prev_native_writer_shmem_request_hook = nullptr;
-#endif
-shmem_startup_hook_type prev_native_writer_shmem_startup_hook = nullptr;
-
-void
-NativeWriterShmemRequest() {
-#if PG_VERSION_NUM >= 150000
-	if (prev_native_writer_shmem_request_hook) {
-		prev_native_writer_shmem_request_hook();
-	}
-#endif
-	RequestAddinShmemSpace(sizeof(NativeWriterStatsShmemStruct));
-}
-
-void
-NativeWriterShmemStartup() {
-	if (prev_native_writer_shmem_startup_hook) {
-		prev_native_writer_shmem_startup_hook();
-	}
-
-	bool found;
-	LWLockAcquire(AddinShmemInitLock, LW_EXCLUSIVE);
-	WriterStatsShmem = (NativeWriterStatsShmemStruct *)ShmemInitStruct("DuckLakeNativeWriterStats",
-	                                                                   sizeof(NativeWriterStatsShmemStruct), &found);
-	if (!found) {
-		MemSet(WriterStatsShmem, 0, sizeof(NativeWriterStatsShmemStruct));
-		SpinLockInit(&WriterStatsShmem->lock);
-	}
-	LWLockRelease(AddinShmemInitLock);
-}
-
 struct PublicationState {
 	uint64_t snapshot_id;
 	uint64_t schema_version;
@@ -923,16 +891,20 @@ RetryBackoff(int retry_number) {
 
 } // namespace
 
+size_t
+NativeWriterStatsShmemSize() {
+	return sizeof(NativeWriterStatsShmemStruct);
+}
+
 void
-InitNativeWriterStatsShmem() {
-#if PG_VERSION_NUM >= 150000
-	prev_native_writer_shmem_request_hook = shmem_request_hook;
-	shmem_request_hook = NativeWriterShmemRequest;
-#else
-	NativeWriterShmemRequest();
-#endif
-	prev_native_writer_shmem_startup_hook = shmem_startup_hook;
-	shmem_startup_hook = NativeWriterShmemStartup;
+NativeWriterStatsShmemInit() {
+	bool found;
+	WriterStatsShmem = (NativeWriterStatsShmemStruct *)ShmemInitStruct("DuckLakeNativeWriterStats",
+	                                                                   sizeof(NativeWriterStatsShmemStruct), &found);
+	if (!found) {
+		MemSet(WriterStatsShmem, 0, sizeof(NativeWriterStatsShmemStruct));
+		SpinLockInit(&WriterStatsShmem->lock);
+	}
 }
 
 void

@@ -92,11 +92,6 @@ NativeWriterQueueShmemStruct *QueueShmem = nullptr;
 LocalReservation Local = {{INVALID_SLOT, 0, false}, false};
 pid_t callback_owner_pid = 0;
 
-#if PG_VERSION_NUM >= 150000
-shmem_request_hook_type prev_queue_shmem_request_hook = nullptr;
-#endif
-shmem_startup_hook_type prev_queue_shmem_startup_hook = nullptr;
-
 uint32_t
 QueueCapacity() {
 	return static_cast<uint32_t>(native_writer_reservation_queue_capacity);
@@ -421,35 +416,6 @@ EnsureBackendCallbacksRegistered() {
 	before_shmem_exit(QueueBackendExit, (Datum)0);
 }
 
-void
-QueueShmemRequest() {
-#if PG_VERSION_NUM >= 150000
-	if (prev_queue_shmem_request_hook) {
-		prev_queue_shmem_request_hook();
-	}
-#endif
-	RequestAddinShmemSpace(sizeof(NativeWriterQueueShmemStruct));
-}
-
-void
-QueueShmemStartup() {
-	if (prev_queue_shmem_startup_hook) {
-		prev_queue_shmem_startup_hook();
-	}
-
-	bool found;
-	LWLockAcquire(AddinShmemInitLock, LW_EXCLUSIVE);
-	QueueShmem = (NativeWriterQueueShmemStruct *)ShmemInitStruct("DuckLakeNativeWriterQueue",
-	                                                             sizeof(NativeWriterQueueShmemStruct), &found);
-	if (!found) {
-		MemSet(QueueShmem, 0, sizeof(NativeWriterQueueShmemStruct));
-		SpinLockInit(&QueueShmem->lock);
-		ConditionVariableInit(&QueueShmem->changed);
-		QueueShmem->next_ticket = 1;
-	}
-	LWLockRelease(AddinShmemInitLock);
-}
-
 bool
 WaitUntilReadyImpl(const NativeWriterReservation &reservation, bool publication_wait) {
 	long wait_budget_ms = QueueWaitBudgetMs();
@@ -540,16 +506,22 @@ WaitUntilReady(const NativeWriterReservation &reservation, bool publication_wait
 
 } // namespace
 
+size_t
+NativeWriterQueueShmemSize() {
+	return sizeof(NativeWriterQueueShmemStruct);
+}
+
 void
-InitNativeWriterQueueShmem() {
-#if PG_VERSION_NUM >= 150000
-	prev_queue_shmem_request_hook = shmem_request_hook;
-	shmem_request_hook = QueueShmemRequest;
-#else
-	QueueShmemRequest();
-#endif
-	prev_queue_shmem_startup_hook = shmem_startup_hook;
-	shmem_startup_hook = QueueShmemStartup;
+NativeWriterQueueShmemInit() {
+	bool found;
+	QueueShmem = (NativeWriterQueueShmemStruct *)ShmemInitStruct("DuckLakeNativeWriterQueue",
+	                                                             sizeof(NativeWriterQueueShmemStruct), &found);
+	if (!found) {
+		MemSet(QueueShmem, 0, sizeof(NativeWriterQueueShmemStruct));
+		SpinLockInit(&QueueShmem->lock);
+		ConditionVariableInit(&QueueShmem->changed);
+		QueueShmem->next_ticket = 1;
+	}
 }
 
 bool

@@ -29,12 +29,17 @@ extern "C" {
 #include "executor/spi.h"
 #include "fmgr.h"
 #include "miscadmin.h"
+#include "storage/ipc.h"
+#include "storage/lwlock.h"
+#include "storage/shmem.h"
 }
 
 namespace pgducklake {
 
 // Defined in files without a header of their own.
 void InitMaintenanceWorker();
+size_t MaintenanceShmemSize();
+void MaintenanceShmemInit();
 void InitHooks();
 
 } // namespace pgducklake
@@ -69,6 +74,39 @@ AttachCatalog(bool migrate = false) {
 	}
 }
 
+#if PG_VERSION_NUM >= 150000
+static shmem_request_hook_type prev_shmem_request_hook = nullptr;
+#endif
+static shmem_startup_hook_type prev_shmem_startup_hook = nullptr;
+
+static void
+ShmemRequest() {
+#if PG_VERSION_NUM >= 150000
+	if (prev_shmem_request_hook) {
+		prev_shmem_request_hook();
+	}
+#endif
+	RequestAddinShmemSpace(pgducklake::MaintenanceShmemSize());
+	RequestAddinShmemSpace(pgducklake::DuckdbWorkerShmemSize());
+	RequestAddinShmemSpace(pgducklake::DirectInsertStatsShmemSize());
+	RequestAddinShmemSpace(pgducklake::NativeWriterStatsShmemSize());
+	RequestAddinShmemSpace(pgducklake::NativeWriterQueueShmemSize());
+}
+
+static void
+ShmemStartup() {
+	if (prev_shmem_startup_hook) {
+		prev_shmem_startup_hook();
+	}
+	LWLockAcquire(AddinShmemInitLock, LW_EXCLUSIVE);
+	pgducklake::MaintenanceShmemInit();
+	pgducklake::DuckdbWorkerShmemInit();
+	pgducklake::DirectInsertStatsShmemInit();
+	pgducklake::NativeWriterStatsShmemInit();
+	pgducklake::NativeWriterQueueShmemInit();
+	LWLockRelease(AddinShmemInitLock);
+}
+
 extern "C" {
 
 #ifdef PG_MODULE_MAGIC_EXT
@@ -92,11 +130,16 @@ _PG_init(void) {
 	// Register metadata manager factory in DuckLake's process-global registry.
 	duckdb::DuckLakeMetadataManager::Register(PGDUCKLAKE_DUCKDB_CATALOG, pgducklake::PgDuckLakeMetadataManager::Create);
 	pgducklake::InitGUCs();
+#if PG_VERSION_NUM >= 150000
+	prev_shmem_request_hook = shmem_request_hook;
+	shmem_request_hook = ShmemRequest;
+#else
+	ShmemRequest();
+#endif
+	prev_shmem_startup_hook = shmem_startup_hook;
+	shmem_startup_hook = ShmemStartup;
 	pgducklake::InitMaintenanceWorker();
 	pgducklake::InitDuckdbWorker();
-	pgducklake::InitDirectInsertStatsShmem();
-	pgducklake::InitNativeWriterStatsShmem();
-	pgducklake::InitNativeWriterQueueShmem();
 	pgducklake::RegisterScanNode();
 	pgducklake::RegisterDirectInsertNode();
 	pgducklake::InitHooks();

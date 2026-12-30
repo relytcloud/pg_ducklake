@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+
 #include "pgducklake/pg/declarations.hpp"
 
 namespace pgducklake {
@@ -33,7 +35,9 @@ PlannedStmt *TryCreateDirectInsertPlan(Query *parse);
 extern CustomScanMethods direct_insert_scan_methods;
 void RegisterDirectInsertNode();
 
-void InitDirectInsertStatsShmem();
+// Outcome counters in shared memory. Init runs with AddinShmemInitLock held.
+size_t DirectInsertStatsShmemSize();
+void DirectInsertStatsShmemInit();
 
 // Must be called on DuckDB recycle: table_id/schema_version may change.
 void ResetDirectInsertCaches();
