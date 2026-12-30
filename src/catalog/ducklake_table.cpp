@@ -947,7 +947,7 @@ DECLARE_PG_FUNCTION(ducklake_comment_trigger) {
 	}
 
 	if (comment_stmt->comment != nullptr) {
-		appendStringInfoString(&comment_ddl, quote_literal_cstr(comment_stmt->comment));
+		appendStringInfoString(&comment_ddl, duckdb::SQLString::ToString(comment_stmt->comment).c_str());
 	} else {
 		appendStringInfoString(&comment_ddl, "NULL");
 	}

@@ -116,5 +116,14 @@ COMMENT ON TABLE test_ddl_renamed IS 'it''s a "quoted" value & more';
 SELECT obj_description('test_ddl_renamed'::regclass, 'pg_class');
 COMMENT ON TABLE test_ddl_renamed IS NULL;
 
+-- COMMENT with a backslash reaches DuckLake unchanged, also on a column that needs quoting
+ALTER TABLE test_ddl_renamed ADD COLUMN "Odd ""col" int;
+COMMENT ON TABLE test_ddl_renamed IS 'path C:\tmp\new, it''s';
+COMMENT ON COLUMN test_ddl_renamed."Odd ""col" IS 'a\b';
+SELECT value FROM ducklake.ducklake_tag WHERE key = 'comment' AND end_snapshot IS NULL AND value IS NOT NULL;
+SELECT value FROM ducklake.ducklake_column_tag WHERE key = 'comment' AND end_snapshot IS NULL AND value IS NOT NULL;
+COMMENT ON TABLE test_ddl_renamed IS NULL;
+ALTER TABLE test_ddl_renamed DROP COLUMN "Odd ""col";
+
 -- DROP TABLE
 DROP TABLE test_ddl_renamed;
