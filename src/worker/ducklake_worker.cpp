@@ -1601,7 +1601,8 @@ static uint32_t transaction_file_access = 0;
 
 /* `ends_transaction`: a COMMIT or ROLLBACK, sent where the catalogs cannot be read. */
 static pgducklake::QueryFrame
-WorkerFrame(std::string sql, bool check_table_path = false, bool ends_transaction = false) {
+WorkerFrame(std::string sql, bool check_table_path = false, bool ends_transaction = false,
+            const char *table_path = default_table_path) {
 	if (worker_catalog_stale) {
 		worker_catalog_stale = false;
 		backend_catalog_generation++;
@@ -1616,9 +1617,9 @@ WorkerFrame(std::string sql, bool check_table_path = false, bool ends_transactio
 	frame.settings.emplace_back("TimeZone", duckdb::Value(pgducklake::pg::GetConfigOption("TimeZone")));
 	if (!ends_transaction) {
 		transaction_file_access = RoleFileAccess();
-		auto table_path = PermittedTablePath(check_table_path);
-		if (!table_path.empty()) {
-			frame.settings.emplace_back("ducklake_default_table_path", duckdb::Value(table_path));
+		auto permitted_path = PermittedTablePath(table_path, check_table_path);
+		if (!permitted_path.empty()) {
+			frame.settings.emplace_back("ducklake_default_table_path", duckdb::Value(permitted_path));
 		}
 	}
 	frame.privileges = transaction_file_access;
@@ -1626,7 +1627,7 @@ WorkerFrame(std::string sql, bool check_table_path = false, bool ends_transactio
 }
 
 duckdb::unique_ptr<duckdb::QueryResult>
-QueryInWorker(const std::string &sql, bool user_sql, bool force_transaction) {
+QueryInWorker(const std::string &sql, bool user_sql, bool force_transaction, const char *table_path) {
 	CheckWorkerTransactionFree();
 	std::string text = RenameCatalog(sql, BackendCatalogName());
 	if (!worker_transaction_open && IsSubTransaction()) {
@@ -1634,7 +1635,8 @@ QueryInWorker(const std::string &sql, bool user_sql, bool force_transaction) {
 	}
 	bool begins = !worker_transaction_open && (force_transaction || IsInTransactionBlock(true));
 	worker_transaction_open |= begins;
-	pgducklake::QueryFrame frame = WorkerFrame(std::move(text), user_sql);
+	pgducklake::QueryFrame frame =
+	    WorkerFrame(std::move(text), user_sql, false, table_path ? table_path : default_table_path);
 	frame.begins_transaction = begins;
 	frame.user_sql = user_sql;
 

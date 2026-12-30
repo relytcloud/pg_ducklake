@@ -46,17 +46,4 @@ PendingCreateOptions TakePendingCreateOptions();
 /* Discard any pending scratchpad entry without applying it (hook error path). */
 void ClearPendingCreateOptions();
 
-/* Scoped per-table table_path override around the generated CREATE TABLE DDL:
- * sets the override on construction and clears it on destruction (so it is
- * cleared on both the success and exception paths). While set, statements
- * sent to the worker carry the override, which wins over
- * ducklake.default_table_path. No-op when !opts.has_table_path. */
-struct TablePathOverrideGuard {
-	bool active_;
-	explicit TablePathOverrideGuard(const PendingCreateOptions &opts);
-	~TablePathOverrideGuard();
-	TablePathOverrideGuard(const TablePathOverrideGuard &) = delete;
-	TablePathOverrideGuard &operator=(const TablePathOverrideGuard &) = delete;
-};
-
 } // namespace pgducklake

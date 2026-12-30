@@ -289,29 +289,6 @@ DuckDBManager::InvalidateSecretsIfInitialized() {
 	}
 }
 
-static bool has_table_path_override = false;
-static std::string table_path_override;
-
-void
-DuckDBManager::SetTablePathOverride(const std::string &path) {
-	has_table_path_override = true;
-	table_path_override = path;
-}
-
-void
-DuckDBManager::ClearTablePathOverride() {
-	has_table_path_override = false;
-	table_path_override.clear();
-}
-
-std::string
-DuckDBManager::DesiredTablePath() {
-	if (has_table_path_override) {
-		return table_path_override;
-	}
-	return default_table_path ? default_table_path : "";
-}
-
 } // namespace pgducklake
 
 namespace pgducklake {

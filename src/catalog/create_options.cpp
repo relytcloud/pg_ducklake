@@ -4,7 +4,6 @@
  */
 
 #include "pgducklake/catalog/create_options.hpp"
-#include "pgducklake/worker/duckdb_manager.hpp"
 
 #include <cstring>
 #include <string>
@@ -104,16 +103,6 @@ TakePendingCreateOptions() {
 void
 ClearPendingCreateOptions() {
 	g_pending = PendingCreateOptions {};
-}
-
-TablePathOverrideGuard::TablePathOverrideGuard(const PendingCreateOptions &opts) : active_(opts.has_table_path) {
-	if (active_)
-		DuckDBManager::SetTablePathOverride(opts.table_path);
-}
-
-TablePathOverrideGuard::~TablePathOverrideGuard() {
-	if (active_)
-		DuckDBManager::ClearTablePathOverride();
 }
 
 } // namespace pgducklake

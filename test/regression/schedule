@@ -26,6 +26,7 @@ test: default_table_path
 test: options
 test: data_inlining_row_limit
 test: create_with_options
+test: create_with_options_failed
 test: direct_insert_stats
 test: native_writer_stats
 test: direct_insert_metadata

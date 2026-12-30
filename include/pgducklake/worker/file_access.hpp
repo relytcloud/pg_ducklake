@@ -33,8 +33,9 @@ bool IsRestrictedPath(const std::string &path);
 // Backend: ERROR unless `path` is unrestricted or the current role has `access` (one FILE_ACCESS_* bit);
 // `action` completes "permission denied to ...".
 void CheckPathAccess(const std::string &path, uint32_t access, const char *action);
-// Backend: the table path statements sent to the worker carry; ERROR (`check`) or empty if the role may not use it.
-std::string PermittedTablePath(bool check);
+// Backend: `table_path` (may be null) as a statement sent to the worker carries it; ERROR (`check`) or empty if
+// the role may not use it.
+std::string PermittedTablePath(const char *table_path, bool check);
 
 // Why `value` cannot be ducklake.allowed_directories; empty if it can.
 std::string CheckAllowedDirectories(const char *value);

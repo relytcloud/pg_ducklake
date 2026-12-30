@@ -2,7 +2,6 @@
 #include "pgducklake/constants.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/pg/error_data.hpp"
-#include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
 
 #include <algorithm>
@@ -401,8 +400,8 @@ CheckPathAccess(const std::string &path, uint32_t access, const char *action) {
 }
 
 std::string
-PermittedTablePath(bool check) {
-	auto path = DuckDBManager::DesiredTablePath();
+PermittedTablePath(const char *table_path, bool check) {
+	std::string path = table_path ? table_path : "";
 	if (path.empty()) {
 		return path;
 	}

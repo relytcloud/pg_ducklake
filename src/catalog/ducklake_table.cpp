@@ -619,17 +619,14 @@ DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
 	}
 
 	pgducklake::PendingCreateOptions pending = pgducklake::TakePendingCreateOptions();
-	{
-		// The WITH (ducklake.table_path) override wins for this CREATE; the guard
-		// clears it (on success or error) before the CTAS INSERT runs below.
-		pgducklake::TablePathOverrideGuard table_path_guard(pending);
-		pgducklake::PermittedTablePath(true);
+	// WITH (ducklake.table_path) wins over the setting, for the CREATE TABLE only.
+	const char *table_path = pending.has_table_path ? pending.table_path.c_str() : pgducklake::default_table_path;
+	pgducklake::PermittedTablePath(table_path, true);
 
-		std::string create_table_ddl(pgducklake::Ruleutils().get_tabledef(relid));
-		elog(DEBUG1, "Creating DuckLake table: %s", create_table_ddl.c_str());
+	std::string create_table_ddl(pgducklake::Ruleutils().get_tabledef(relid));
+	elog(DEBUG1, "Creating DuckLake table: %s", create_table_ddl.c_str());
 
-		pgducklake::QueryInWorker(create_table_ddl);
-	}
+	pgducklake::QueryInWorker(create_table_ddl, /*user_sql=*/false, /*force_transaction=*/false, table_path);
 
 	if (IsA(parsetree, CreateTableAsStmt) && !pgducklake::ctas_skip_data) {
 		/* ExecCreateTableAs sends its Query through PostgreSQL's destructive

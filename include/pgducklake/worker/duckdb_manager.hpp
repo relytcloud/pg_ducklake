@@ -34,13 +34,6 @@ public:
 	// Its data path; empty while it is not attached.
 	std::string BaseCatalogDataPath();
 
-	// Backend: per-table CREATE ... WITH (ducklake.table_path=...) override; while
-	// set, statements sent to the worker carry it instead of ducklake.default_table_path.
-	static void SetTablePathOverride(const std::string &path);
-	static void ClearTablePathOverride();
-	// The per-table override if one is set, else ducklake.default_table_path.
-	static std::string DesiredTablePath();
-
 	static duckdb::unique_ptr<duckdb::QueryResult> QueryOrThrow(duckdb::ClientContext &context,
 	                                                            const std::string &query);
 

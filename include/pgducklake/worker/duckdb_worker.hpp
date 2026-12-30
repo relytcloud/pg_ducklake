@@ -266,8 +266,9 @@ void RollbackWorkerTransaction();
 // `sql` names the DuckLake as PGDUCKLAKE_DUCKDB_CATALOG; the result is materialized.
 // `user_sql`: text a user wrote (ducklake.raw_query), kept from changing what backends share.
 // `force_transaction` opens the worker transaction outside a transaction block too.
+// `table_path` replaces ducklake.default_table_path for this statement.
 duckdb::unique_ptr<duckdb::QueryResult> QueryInWorker(const std::string &sql, bool user_sql = false,
-                                                      bool force_transaction = false);
+                                                      bool force_transaction = false, const char *table_path = nullptr);
 
 // Backend: run a query the planner routed to DuckDB in the worker, for the planner (describe_only) or the
 // CustomScan node. `sql_prefix` is prepended to the deparsed query (the node's EXPLAIN prefix).
