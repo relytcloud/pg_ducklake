@@ -37,3 +37,16 @@ SELECT ducklake.create_s3_secret('azure', 'k', 's');
 
 -- DROP of an absent secret server gives a clean PG error (no secret-hook interference).
 DROP SERVER no_such_secret_server;
+
+-- The server type and option names are quoted in the CREATE SECRET sent to
+-- DuckDB, so neither can add options of its own. The ducklake secret type
+-- needs no extension.
+CREATE SERVER inject_type_secret TYPE 'ducklake, metadata_path ''injected''' FOREIGN DATA WRAPPER ducklake_secret;
+CREATE SERVER inject_option_secret TYPE 'ducklake' FOREIGN DATA WRAPPER ducklake_secret
+  OPTIONS ("metadata_path 'injected', data_path" '/tmp/injected');
+CREATE SERVER quoting_secret TYPE 'DuckLake' FOREIGN DATA WRAPPER ducklake_secret
+  OPTIONS ("METADATA_PATH" 'it''s a\b', data_path '/tmp/quoting_secret');
+SELECT * FROM ducklake.query($$
+  SELECT name, secret_string FROM duckdb_secrets() WHERE name LIKE 'pgducklake_secret_%' ORDER BY name $$);
+DROP SERVER quoting_secret;
+SELECT srvname FROM pg_foreign_server WHERE srvname LIKE '%_secret';

@@ -105,8 +105,9 @@ void
 appendOptions(StringInfoData &buf, List *options) {
 	foreach_node(DefElem, def, options) {
 		const char *value = defGetString(def);
-		// Option names went through PG's validation, no need to sanitize.
-		appendStringInfo(&buf, ", %s %s", def->defname, duckdb::SQLString::ToString(value).c_str());
+		// A quoted option name can hold any text.
+		std::string name = duckdb::SQLIdentifier::ToString(def->defname);
+		appendStringInfo(&buf, ", %s %s", name.c_str(), duckdb::SQLString::ToString(value).c_str());
 	}
 }
 
@@ -119,7 +120,7 @@ MakeCreateSecretQuery(const char *server_name, const char *type, List *server_op
 	// catalog and may contain arbitrary characters from a quoted CREATE SERVER.
 	char *secret_name = psprintf("%s%s", SECRET_PREFIX, server_name);
 	appendStringInfo(&buf, "CREATE SECRET %s (", duckdb::SQLIdentifier::ToString(secret_name).c_str());
-	appendStringInfo(&buf, "TYPE %s", type);
+	appendStringInfo(&buf, "TYPE %s", duckdb::SQLIdentifier::ToString(type).c_str());
 	appendOptions(buf, server_options);
 	if (list_length(mapping_options) > 0) {
 		appendOptions(buf, mapping_options);
