@@ -368,15 +368,9 @@ namespace pgducklake {
  */
 bool allow_subtransaction = false;
 
-void
-SetAllowSubtransaction(bool allow) {
-	allow_subtransaction = allow;
-}
-
 static void
 DuckLakeXactCallback(XactEvent event, void * /*arg*/) {
-	// An error escaping between SetAllowSubtransaction(true) and its normal
-	// reset ends in an abort, so close the gate here.
+	// An error that skips the restore of the gate ends in an abort.
 	if (event == XACT_EVENT_ABORT || event == XACT_EVENT_PARALLEL_ABORT) {
 		allow_subtransaction = false;
 	}

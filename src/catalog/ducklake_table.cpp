@@ -29,7 +29,6 @@
 #include <duckdb/planner/logical_operator.hpp>
 
 #include "pgducklake/pg/cpp_wrapper.hpp"
-#include "pgducklake/pg/spi_guard.hpp"
 
 extern "C" {
 #include "postgres.h"
@@ -544,7 +543,8 @@ DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
 	EventTriggerData *trigger_data = (EventTriggerData *)fcinfo->context;
 	Node *parsetree = trigger_data->parsetree;
 
-	pgducklake::SPIGuard<true> spi_guard;
+	SPI_connect();
+	int save_nestlevel = NewGUCNestLevel();
 	SetConfigOption("search_path", "pg_catalog, pg_temp", PGC_USERSET, PGC_S_SESSION);
 	SetConfigOption("duckdb.force_execution", "false", PGC_USERSET, PGC_S_SESSION);
 
@@ -583,6 +583,8 @@ DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
 				ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				                errmsg(R"(ducklake.variant type can only be used with ducklake access method)")));
 		}
+		AtEOXact_GUC(false, save_nestlevel);
+		SPI_finish();
 		PG_RETURN_NULL();
 	}
 
@@ -647,6 +649,8 @@ DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
 	if (pending.volatile_buffer)
 		pgducklake::CreateVolatileBuffer(relid);
 
+	AtEOXact_GUC(false, save_nestlevel);
+	SPI_finish();
 	PG_RETURN_NULL();
 }
 
@@ -678,7 +682,8 @@ DECLARE_PG_FUNCTION(ducklake_drop_table_trigger) {
 	if (!CALLED_AS_EVENT_TRIGGER(fcinfo))
 		elog(ERROR, "not fired by event trigger manager");
 
-	pgducklake::SPIGuard<true> spi_guard;
+	SPI_connect();
+	int save_nestlevel = NewGUCNestLevel();
 	SetConfigOption("search_path", "pg_catalog, pg_temp", PGC_USERSET, PGC_S_SESSION);
 	pgducklake::ForgetDroppedVolatileBuffers();
 
@@ -726,6 +731,8 @@ DECLARE_PG_FUNCTION(ducklake_drop_table_trigger) {
 		pgducklake::QueryInWorker(drop_ddl);
 	}
 
+	AtEOXact_GUC(false, save_nestlevel);
+	SPI_finish();
 	PG_RETURN_NULL();
 }
 
@@ -795,7 +802,8 @@ DECLARE_PG_FUNCTION(ducklake_alter_table_trigger) {
 	EventTriggerData *trigger_data = (EventTriggerData *)fcinfo->context;
 	Node *parsetree = trigger_data->parsetree;
 
-	pgducklake::SPIGuard<true> spi_guard;
+	SPI_connect();
+	int save_nestlevel = NewGUCNestLevel();
 	SetConfigOption("search_path", "pg_catalog, pg_temp", PGC_USERSET, PGC_S_SESSION);
 	SetConfigOption("duckdb.force_execution", "false", PGC_USERSET, PGC_S_SESSION);
 
@@ -831,6 +839,8 @@ DECLARE_PG_FUNCTION(ducklake_alter_table_trigger) {
 				ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				                errmsg(R"(ducklake.variant type can only be used with ducklake access method)")));
 		}
+		AtEOXact_GUC(false, save_nestlevel);
+		SPI_finish();
 		PG_RETURN_NULL();
 	}
 
@@ -850,8 +860,11 @@ DECLARE_PG_FUNCTION(ducklake_alter_table_trigger) {
 		ddl_str = pgducklake::Ruleutils().get_rename_relationdef(relid, (RenameStmt *)parsetree);
 	} else if (IsA(parsetree, AlterTableStmt)) {
 		AlterTableStmt *filtered = FilterSkippedMissingOkAlters((AlterTableStmt *)parsetree, collected);
-		if (filtered->cmds == NIL)
+		if (filtered->cmds == NIL) {
+			AtEOXact_GUC(false, save_nestlevel);
+			SPI_finish();
 			PG_RETURN_NULL();
+		}
 		ddl_str = pgducklake::Ruleutils().get_alter_tabledef(relid, filtered);
 	} else {
 		elog(ERROR, "Unexpected parsetree type in ALTER TABLE trigger: %d", nodeTag(parsetree));
@@ -867,6 +880,8 @@ DECLARE_PG_FUNCTION(ducklake_alter_table_trigger) {
 	if (alters_columns)
 		pgducklake::RebuildVolatileBuffer(relid);
 
+	AtEOXact_GUC(false, save_nestlevel);
+	SPI_finish();
 	PG_RETURN_NULL();
 }
 
@@ -888,7 +903,8 @@ DECLARE_PG_FUNCTION(ducklake_comment_trigger) {
 	if (comment_stmt->objtype != OBJECT_TABLE && comment_stmt->objtype != OBJECT_COLUMN)
 		PG_RETURN_NULL();
 
-	pgducklake::SPIGuard<true> spi_guard;
+	SPI_connect();
+	int save_nestlevel = NewGUCNestLevel();
 	SetConfigOption("search_path", "pg_catalog, pg_temp", PGC_USERSET, PGC_S_SESSION);
 	SetConfigOption("duckdb.force_execution", "false", PGC_USERSET, PGC_S_SESSION);
 
@@ -908,6 +924,8 @@ DECLARE_PG_FUNCTION(ducklake_comment_trigger) {
 		elog(ERROR, "SPI_exec failed: error code %s", SPI_result_code_string(ret));
 
 	if (SPI_processed == 0) {
+		AtEOXact_GUC(false, save_nestlevel);
+		SPI_finish();
 		PG_RETURN_NULL();
 	}
 
@@ -943,6 +961,8 @@ DECLARE_PG_FUNCTION(ducklake_comment_trigger) {
 
 	pgducklake::QueryInWorker(comment_ddl);
 
+	AtEOXact_GUC(false, save_nestlevel);
+	SPI_finish();
 	PG_RETURN_NULL();
 }
 

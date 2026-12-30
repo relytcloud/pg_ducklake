@@ -143,7 +143,8 @@ RunInSubtransaction(void (*run)(void *), void *arg, duckdb::string &error_messag
 		::set_config_option("search_path", "ducklake", PGC_USERSET, PGC_S_SESSION, GUC_ACTION_SAVE, true, 0, false);
 	}
 
-	SetAllowSubtransaction(true);
+	bool save_allow_subtransaction = allow_subtransaction;
+	allow_subtransaction = true;
 	BeginInternalSubTransaction(NULL);
 	MemoryContextSwitchTo(old_context);
 
@@ -164,7 +165,7 @@ RunInSubtransaction(void (*run)(void *), void *arg, duckdb::string &error_messag
 	}
 	PG_END_TRY();
 
-	SetAllowSubtransaction(false);
+	allow_subtransaction = save_allow_subtransaction;
 	MemoryContextSwitchTo(old_context);
 	CurrentResourceOwner = old_owner;
 
@@ -310,10 +311,24 @@ SubstitutePgCatalogPlaceholders(duckdb::string &query) {
  * the guard unchanged.
  */
 static duckdb::unique_ptr<duckdb::QueryResult>
-CreateSPIExecuteInSubtransactionBody(const duckdb::string *query_ptr) {
+ExecuteMetadataCommitBody(const duckdb::string *query_ptr) {
 	duckdb::string error_message;
 	bool had_error = false;
-	int ret = SPIExecuteInSubtransaction(*query_ptr, had_error, error_message);
+	int ret;
+
+	/* Skip the snapshot sync trigger: nothing to reverse-sync, and it crashes on a DuckDB worker thread
+	 * (PG's InterruptHoldoffCount is not thread-safe). */
+	bool save_skip_snapshot_sync = skip_snapshot_sync;
+	skip_snapshot_sync = true;
+	PG_TRY();
+	{
+		ret = SPIExecuteInSubtransaction(*query_ptr, had_error, error_message);
+	}
+	PG_FINALLY();
+	{
+		skip_snapshot_sync = save_skip_snapshot_sync;
+	}
+	PG_END_TRY();
 
 	if (!had_error && ret < 0) {
 		error_message = duckdb::string("SPI execute failed: ") + SPI_result_code_string(ret);
@@ -327,9 +342,9 @@ CreateSPIExecuteInSubtransactionBody(const duckdb::string *query_ptr) {
 	return CreateEmptyResult(duckdb::StatementType::EXECUTE_STATEMENT);
 }
 
-static duckdb::unique_ptr<duckdb::QueryResult>
-CreateSPIExecuteInSubtransaction(const duckdb::string &query) {
-	elog(DEBUG1, "CreateSPIExecuteInSubtransaction: %s", query.c_str());
+duckdb::unique_ptr<duckdb::QueryResult>
+ExecuteMetadataCommitLocally(const duckdb::string &query) {
+	elog(DEBUG1, "ExecuteMetadataCommitLocally: %s", query.c_str());
 
 	std::lock_guard<std::recursive_mutex> lock(pgducklake::GlobalProcessLock::GetLock());
 	pgducklake::PostgresScopedStackReset scoped_stack_reset;
@@ -338,7 +353,7 @@ CreateSPIExecuteInSubtransaction(const duckdb::string &query) {
 	// PRE_COMMIT of a pipelined implicit txn (extended protocol) has no active snapshot; SPI needs one pushed.
 	ActiveSnapshotScope snapshot;
 
-	return PostgresFunctionGuard(CreateSPIExecuteInSubtransactionBody, &query);
+	return PostgresFunctionGuard(ExecuteMetadataCommitBody, &query);
 }
 
 duckdb::unique_ptr<duckdb::QueryResult>
@@ -746,13 +761,6 @@ CloseCursorsLocally(uint64_t owner) {
 	for (auto portal : portals) {
 		PostgresFunctionGuard(DropCursorPortal, portal);
 	}
-}
-duckdb::unique_ptr<duckdb::QueryResult>
-ExecuteMetadataCommitLocally(const duckdb::string &sql) {
-	/* Skip the snapshot sync trigger: nothing to reverse-sync, and it crashes on a DuckDB worker thread
-	 * (PG's InterruptHoldoffCount is not thread-safe). */
-	SkipSnapshotSyncGuard sync_guard;
-	return CreateSPIExecuteInSubtransaction(sql);
 }
 
 /* SPI is reachable only from the worker's main thread while it primes the engine or refreshes secrets. */

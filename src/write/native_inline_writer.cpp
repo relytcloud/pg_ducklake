@@ -762,6 +762,7 @@ RunPublicationAttempt(const NativeInlineWriteBatch &batch, const PublicationStat
 	MemoryContext old_context = CurrentMemoryContext;
 	ResourceOwner old_owner = CurrentResourceOwner;
 	bool old_skip_snapshot_sync = skip_snapshot_sync;
+	bool old_allow_subtransaction = allow_subtransaction;
 	volatile bool claimed = false;
 
 	StringInfoData claim_query;
@@ -774,7 +775,7 @@ RunPublicationAttempt(const NativeInlineWriteBatch &batch, const PublicationStat
 	                 (unsigned long long)final_snapshot_id, (unsigned long long)state.schema_version,
 	                 (unsigned long long)state.next_catalog_id, (unsigned long long)(state.next_file_id + 1));
 
-	SetAllowSubtransaction(true);
+	allow_subtransaction = true;
 	BeginInternalSubTransaction(NULL);
 	MemoryContextSwitchTo(old_context);
 
@@ -880,7 +881,7 @@ RunPublicationAttempt(const NativeInlineWriteBatch &batch, const PublicationStat
 		RollbackAndReleaseCurrentSubTransaction();
 		MemoryContextSwitchTo(old_context);
 		CurrentResourceOwner = old_owner;
-		SetAllowSubtransaction(false);
+		allow_subtransaction = old_allow_subtransaction;
 		ReThrowError(edata);
 	}
 	PG_END_TRY();
@@ -888,7 +889,7 @@ RunPublicationAttempt(const NativeInlineWriteBatch &batch, const PublicationStat
 	skip_snapshot_sync = old_skip_snapshot_sync;
 	MemoryContextSwitchTo(old_context);
 	CurrentResourceOwner = old_owner;
-	SetAllowSubtransaction(false);
+	allow_subtransaction = old_allow_subtransaction;
 	return claimed;
 }
 

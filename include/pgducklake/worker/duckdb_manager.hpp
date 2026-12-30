@@ -87,8 +87,8 @@ namespace pgducklake {
 /* _PG_init: transaction callbacks that keep SAVEPOINT away from a worker transaction. */
 void InitXactCallbacks();
 
-/* Allow opening a PG subtransaction while the worker holds this transaction's
- * writes (SUBXACT_EVENT_START_SUB guard; e.g. DuckLake FlushChanges retry loop). */
-void SetAllowSubtransaction(bool allow);
+/* While set, a PG subtransaction may start although the worker holds this transaction's writes
+ * (DuckLake's commit retry loop). Save, set and restore around BeginInternalSubTransaction. */
+extern bool allow_subtransaction;
 
 } // namespace pgducklake

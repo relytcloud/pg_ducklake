@@ -30,21 +30,10 @@ bool skip_snapshot_sync = false;
 
 } // namespace pgducklake
 
-namespace {
-
-/* Sync handlers called by ducklake_snapshot_trigger, in order. */
-pgducklake::SyncHandler sync_handlers[] = {
-    pgducklake::SyncNewTables,
-    pgducklake::SyncDroppedTables,
-    pgducklake::SyncSortKeys,
-};
-
-} // anonymous namespace
-
 extern "C" {
 
 /* AFTER INSERT on ducklake.ducklake_snapshot: reverse-syncs DDL made by external
- * DuckDB clients into the PG catalog via sync_handlers. */
+ * DuckDB clients into the PG catalog. */
 DECLARE_PG_FUNCTION(ducklake_snapshot_trigger) {
 	if (!CALLED_AS_TRIGGER(fcinfo))
 		elog(ERROR, "not fired by trigger manager");
@@ -73,8 +62,9 @@ DECLARE_PG_FUNCTION(ducklake_snapshot_trigger) {
 	PG_TRY();
 	{
 		std::string sid = std::to_string(snapshot_id);
-		for (auto handler : sync_handlers)
-			handler(sid.c_str());
+		pgducklake::SyncNewTables(sid.c_str());
+		pgducklake::SyncDroppedTables(sid.c_str());
+		pgducklake::SyncSortKeys(sid.c_str());
 	}
 	PG_FINALLY();
 	{
