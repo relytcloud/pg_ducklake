@@ -311,9 +311,9 @@ struct BackendQuery {
 	duckdb::vector<duckdb::Identifier> names;
 };
 
-std::mutex g_backend_rows_mutex;
-std::unordered_map<uint64_t, duckdb::shared_ptr<BackendQuery>> g_backend_rows;
-uint64_t g_next_backend_rows_token = 0;
+std::mutex backend_rows_mutex;
+std::unordered_map<uint64_t, duckdb::shared_ptr<BackendQuery>> backend_rows;
+uint64_t next_backend_rows_token = 0;
 
 struct BackendRowsBindData : public duckdb::TableFunctionData {
 	duckdb::shared_ptr<BackendQuery> query;
@@ -327,9 +327,9 @@ duckdb::unique_ptr<duckdb::FunctionData>
 BackendRowsBind(duckdb::ClientContext &, duckdb::TableFunctionBindInput &input,
                 duckdb::vector<duckdb::LogicalType> &return_types, duckdb::vector<duckdb::Identifier> &names) {
 	auto token = input.inputs[0].GetValue<uint64_t>();
-	std::lock_guard<std::mutex> lock(g_backend_rows_mutex);
-	auto entry = g_backend_rows.find(token);
-	if (entry == g_backend_rows.end()) {
+	std::lock_guard<std::mutex> lock(backend_rows_mutex);
+	auto entry = backend_rows.find(token);
+	if (entry == backend_rows.end()) {
 		throw duckdb::InvalidInputException("pgducklake_backend_rows: unknown token");
 	}
 	auto bind_data = duckdb::make_uniq<BackendRowsBindData>();
@@ -605,7 +605,7 @@ OverrideQueryFunction(duckdb::ExtensionLoader &loader) {
 	ReplaceTableFunction(loader, duckdb::CreateTableFunctionInfo(function));
 }
 
-duckdb::table_function_bind_t g_enable_logging_bind;
+duckdb::table_function_bind_t enable_logging_bind;
 
 /* A log file would be written by whichever backend's statement flushes the log. */
 duckdb::unique_ptr<duckdb::FunctionData>
@@ -619,10 +619,10 @@ EnableLoggingBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput
 			    "DuckDB cannot log to a file in the shared DuckDB worker: use storage => 'memory'");
 		}
 	}
-	return g_enable_logging_bind(context, input, return_types, names);
+	return enable_logging_bind(context, input, return_types, names);
 }
 
-duckdb::table_function_bind_t g_delete_orphaned_files_bind;
+duckdb::table_function_bind_t delete_orphaned_files_bind;
 
 /* Everything below the data path that the catalog does not know is deleted: files of other databases too. */
 duckdb::unique_ptr<duckdb::FunctionData>
@@ -653,14 +653,14 @@ DeleteOrphanedFilesBind(duckdb::ClientContext &context, duckdb::TableFunctionBin
 		}
 		RequireExclusiveDataPath(catalog.DataPath(), other_databases);
 	}
-	return g_delete_orphaned_files_bind(context, input, return_types, names);
+	return delete_orphaned_files_bind(context, input, return_types, names);
 }
 
 void
 OverrideDeleteOrphanedFiles(duckdb::ExtensionLoader &loader) {
 	duckdb::TableFunction function =
 	    *loader.GetTableFunction(duckdb::Identifier("ducklake_delete_orphaned_files")).functions.functions[0];
-	g_delete_orphaned_files_bind = function.bind;
+	delete_orphaned_files_bind = function.bind;
 	function.bind = DeleteOrphanedFilesBind;
 	ReplaceTableFunction(loader, duckdb::CreateTableFunctionInfo(function));
 }
@@ -670,7 +670,7 @@ OverrideEnableLogging(duckdb::ExtensionLoader &loader) {
 	duckdb::TableFunctionSet functions {duckdb::Identifier("enable_logging")};
 	for (auto &builtin : loader.GetTableFunction(duckdb::Identifier("enable_logging")).functions.functions) {
 		duckdb::TableFunction function = *builtin;
-		g_enable_logging_bind = function.bind;
+		enable_logging_bind = function.bind;
 		function.bind = EnableLoggingBind;
 		functions.AddFunction(function);
 	}
@@ -704,8 +704,8 @@ struct BackendCatalog {
 	std::string generation;
 };
 
-std::mutex g_backend_catalogs_mutex;
-std::unordered_map<std::string, BackendCatalog> g_backend_catalogs;
+std::mutex backend_catalogs_mutex;
+std::unordered_map<std::string, BackendCatalog> backend_catalogs;
 
 /*
  * Worker: a connection that runs a backend's queries. It carries its id as a
@@ -722,10 +722,10 @@ struct SessionConnection {
 };
 
 // Never destroyed: the engine's file system asks for a session's file access while the worker process exits.
-std::mutex &g_session_connections_mutex = *new std::mutex;
-std::unordered_map<uint64_t, SessionConnection> &g_session_connections =
+std::mutex &session_connections_mutex = *new std::mutex;
+std::unordered_map<uint64_t, SessionConnection> &session_connections =
     *new std::unordered_map<uint64_t, SessionConnection>;
-uint64_t g_next_connection_id = 0;
+uint64_t next_connection_id = 0;
 
 /* The id `context` carries: its own if it runs a backend's queries, else the one of the connection it was opened for.
  */
@@ -749,17 +749,17 @@ SetConnectionId(duckdb::ClientContext &context, uint64_t id) {
 void
 RegisterSessionConnection(duckdb::ClientContext &context, const std::string &catalog, uint32_t file_access) {
 	uint64_t id = ConnectionId(context);
-	std::lock_guard<std::mutex> lock(g_session_connections_mutex);
+	std::lock_guard<std::mutex> lock(session_connections_mutex);
 	if (id != 0) {
-		g_session_connections[id].catalog = catalog;
-		g_session_connections[id].file_access = file_access;
+		session_connections[id].catalog = catalog;
+		session_connections[id].file_access = file_access;
 		return;
 	}
-	for (auto entry = g_session_connections.begin(); entry != g_session_connections.end();) {
-		entry = entry->second.context.expired() ? g_session_connections.erase(entry) : std::next(entry);
+	for (auto entry = session_connections.begin(); entry != session_connections.end();) {
+		entry = entry->second.context.expired() ? session_connections.erase(entry) : std::next(entry);
 	}
-	id = ++g_next_connection_id;
-	g_session_connections[id] = {context.shared_from_this(), catalog, file_access};
+	id = ++next_connection_id;
+	session_connections[id] = {context.shared_from_this(), catalog, file_access};
 	SetConnectionId(context, id);
 }
 
@@ -792,8 +792,8 @@ ParseBackendTag(const std::string &tag) {
 void
 EnsureBackendCatalog(duckdb::Connection &con, const BackendTag &tag) {
 	{
-		std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
-		auto &entry = g_backend_catalogs[tag.catalog];
+		std::lock_guard<std::mutex> lock(backend_catalogs_mutex);
+		auto &entry = backend_catalogs[tag.catalog];
 		entry.pid = tag.pid;
 		if (entry.generation == tag.generation) {
 			return;
@@ -810,8 +810,8 @@ EnsureBackendCatalog(duckdb::Connection &con, const BackendTag &tag) {
 	DuckDBQueryOrThrow(*attach.context, "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " + name +
 	                                        " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED ", METADATA_CATALOG " +
 	                                        name + tag.attach_options + ")");
-	std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
-	g_backend_catalogs[tag.catalog].generation = tag.generation;
+	std::lock_guard<std::mutex> lock(backend_catalogs_mutex);
+	backend_catalogs[tag.catalog].generation = tag.generation;
 }
 
 /* Main thread, inside a transaction: drop the attaches of backends that exited. */
@@ -819,14 +819,14 @@ void
 DetachDeadBackendCatalogs() {
 	std::vector<std::string> dead;
 	{
-		std::lock_guard<std::mutex> lock(g_backend_catalogs_mutex);
-		for (auto entry = g_backend_catalogs.begin(); entry != g_backend_catalogs.end();) {
+		std::lock_guard<std::mutex> lock(backend_catalogs_mutex);
+		for (auto entry = backend_catalogs.begin(); entry != backend_catalogs.end();) {
 			if (BackendPidGetProc(entry->second.pid) != NULL) {
 				++entry;
 				continue;
 			}
 			dead.push_back(entry->first);
-			entry = g_backend_catalogs.erase(entry);
+			entry = backend_catalogs.erase(entry);
 		}
 	}
 	if (dead.empty()) {
@@ -846,9 +846,9 @@ WorkerSessionContext(duckdb::ClientContext &context) {
 		return context.shared_from_this();
 	}
 	uint64_t id = ConnectionId(context);
-	std::lock_guard<std::mutex> lock(g_session_connections_mutex);
-	auto entry = g_session_connections.find(id);
-	if (entry == g_session_connections.end()) {
+	std::lock_guard<std::mutex> lock(session_connections_mutex);
+	auto entry = session_connections.find(id);
+	if (entry == session_connections.end()) {
 		return nullptr;
 	}
 	auto session = entry->second.context.lock();
@@ -858,9 +858,9 @@ WorkerSessionContext(duckdb::ClientContext &context) {
 std::string
 SessionCatalogName(duckdb::ClientContext &context) {
 	uint64_t id = ConnectionId(context);
-	std::lock_guard<std::mutex> lock(g_session_connections_mutex);
-	auto entry = g_session_connections.find(id);
-	return entry == g_session_connections.end() ? PGDUCKLAKE_DUCKDB_CATALOG : entry->second.catalog;
+	std::lock_guard<std::mutex> lock(session_connections_mutex);
+	auto entry = session_connections.find(id);
+	return entry == session_connections.end() ? PGDUCKLAKE_DUCKDB_CATALOG : entry->second.catalog;
 }
 
 uint32_t
@@ -869,9 +869,9 @@ SessionFileAccess(duckdb::ClientContext &context) {
 	if (id == WORKER_CONNECTION_ID) {
 		return FILE_ACCESS_ALL;
 	}
-	std::lock_guard<std::mutex> lock(g_session_connections_mutex);
-	auto entry = g_session_connections.find(id);
-	return entry == g_session_connections.end() ? 0 : entry->second.file_access;
+	std::lock_guard<std::mutex> lock(session_connections_mutex);
+	auto entry = session_connections.find(id);
+	return entry == session_connections.end() ? 0 : entry->second.file_access;
 }
 
 void
@@ -922,7 +922,7 @@ const char *const WORKER_OWN_SETTINGS[] = {"TimeZone", "ducklake_default_table_p
                                            CONNECTION_ID_SETTING};
 
 /* Own settings a user may not change once the configuration is locked. Written while the worker starts. */
-duckdb::identifier_set_t g_locked_own_settings;
+duckdb::identifier_set_t locked_own_settings;
 
 bool
 IsEngineWideSetting(const duckdb::ConfigurationOption &option) {
@@ -1057,7 +1057,7 @@ ApplyWorkerDuckdbSettings(duckdb::Connection &con) {
 		}
 		for (auto own : WORKER_OWN_SETTINGS) {
 			if (!user_allowed.count(duckdb::Identifier(own))) {
-				g_locked_own_settings.insert(duckdb::Identifier(own));
+				locked_own_settings.insert(duckdb::Identifier(own));
 				config.AddAllowedConfig(duckdb::Identifier(own));
 			}
 		}
@@ -1126,7 +1126,7 @@ VetStatement(duckdb::Connection &con, const pgducklake::QueryFrame &frame, duckd
 			    "ducklake.worker_duckdb_settings = '%s = ...' and terminate the worker",
 			    set.name.GetIdentifierName(), set.name.GetIdentifierName());
 		}
-		if (g_locked_own_settings.count(set.name)) {
+		if (locked_own_settings.count(set.name)) {
 			throw duckdb::InvalidInputException(
 			    "Cannot change configuration option %s - the configuration has been locked", set.name);
 		}
@@ -1205,14 +1205,14 @@ BackendQueryResult(duckdb::ClientContext &session, const std::string &sql) {
 
 BackendRows::BackendRows(duckdb::ClientContext &session, const std::string &sql) {
 	auto query = duckdb::make_shared_ptr<BackendQuery>(session, WORKER_REQUEST_ROWS, sql);
-	std::lock_guard<std::mutex> lock(g_backend_rows_mutex);
-	token_ = ++g_next_backend_rows_token;
-	g_backend_rows.emplace(token_, std::move(query));
+	std::lock_guard<std::mutex> lock(backend_rows_mutex);
+	token_ = ++next_backend_rows_token;
+	backend_rows.emplace(token_, std::move(query));
 }
 
 BackendRows::~BackendRows() {
-	std::lock_guard<std::mutex> lock(g_backend_rows_mutex);
-	g_backend_rows.erase(token_);
+	std::lock_guard<std::mutex> lock(backend_rows_mutex);
+	backend_rows.erase(token_);
 }
 
 std::string

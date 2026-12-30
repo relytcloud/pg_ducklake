@@ -44,20 +44,20 @@ namespace pgducklake {
 namespace {
 
 // Never destroyed: DuckDB threads still use files while the worker process exits.
-std::mutex &g_directories_mutex = *new std::mutex;
+std::mutex &directories_mutex = *new std::mutex;
 // Canonical. Every role may read and write below the allowed ones; the engine's
 // own (temporary files, extensions, persistent secrets) are for the engine.
-std::vector<std::string> &g_allowed_directories = *new std::vector<std::string>;
+std::vector<std::string> &canonical_allowed_directories = *new std::vector<std::string>;
 // <data directory>/pg_ducklake, the data path of catalogs created before each database had its own
 // directory below it; allowed, but for the directories of other databases, while this catalog uses it.
-std::string &g_shared_root = *new std::string;
-bool g_shared_root_allowed = false;
+std::string &shared_root_directory = *new std::string;
+bool shared_root_allowed = false;
 // The name of this database's directory below the shared root: its oid.
-std::string &g_database_directory = *new std::string;
-std::vector<std::string> &g_engine_directories = *new std::vector<std::string>;
+std::string &database_directory = *new std::string;
+std::vector<std::string> &engine_directories = *new std::vector<std::string>;
 // Database files a session was allowed to ATTACH; the engine opens them outside any session.
-std::unordered_set<std::string> &g_database_files = *new std::unordered_set<std::string>;
-std::atomic<bool> g_engine_started {false};
+std::unordered_set<std::string> &database_files = *new std::unordered_set<std::string>;
+std::atomic<bool> engine_started {false};
 
 // Absolute, without "." and "..", symbolic links resolved as far as the path exists.
 std::string
@@ -102,14 +102,14 @@ DatabaseDirectoryOf(const std::string &canonical, const std::string &shared_root
 // `leads_there`: the directories above an allowed one count too (they may be probed and created).
 bool
 WithinAllowedDirectories(const std::string &canonical, bool leads_there = false) {
-	std::lock_guard<std::mutex> lock(g_directories_mutex);
-	for (auto &directory : g_allowed_directories) {
+	std::lock_guard<std::mutex> lock(directories_mutex);
+	for (auto &directory : canonical_allowed_directories) {
 		if (Within(canonical, directory) || (leads_there && Within(directory, canonical))) {
 			return true;
 		}
 	}
-	return g_shared_root_allowed && Within(canonical, g_shared_root) &&
-	       DatabaseDirectoryOf(canonical, g_shared_root).empty();
+	return shared_root_allowed && Within(canonical, shared_root_directory) &&
+	       DatabaseDirectoryOf(canonical, shared_root_directory).empty();
 }
 
 // The data path the catalog of this database has stored; empty without a catalog. `known` is false if
@@ -170,13 +170,13 @@ StoredDataPath(bool &known) {
 // What the engine does outside any session.
 bool
 EngineMayAccess(const std::string &canonical, bool leads_there) {
-	std::lock_guard<std::mutex> lock(g_directories_mutex);
-	for (auto &own : g_engine_directories) {
+	std::lock_guard<std::mutex> lock(directories_mutex);
+	for (auto &own : engine_directories) {
 		if (Within(canonical, own) || (leads_there && Within(own, canonical))) {
 			return true;
 		}
 	}
-	for (auto &file : g_database_files) {
+	for (auto &file : database_files) {
 		if (canonical == file || duckdb::StringUtil::StartsWith(canonical, file + ".")) {
 			return true;
 		}
@@ -313,7 +313,7 @@ private:
 	static uint32_t
 	Missing(const duckdb::string &path, duckdb::optional_ptr<duckdb::FileOpener> opener, uint32_t access,
 	        bool directory, bool &in_session) {
-		if (!g_engine_started) {
+		if (!engine_started) {
 			return 0;
 		}
 		auto context = duckdb::FileOpener::TryGetClientContext(opener);
@@ -439,12 +439,12 @@ SyncAllowedDirectories() {
 	auto data_path = StoredDataPath(known);
 	bool uses_shared_root = !data_path.empty() && !duckdb::FileSystem::IsRemoteFile(data_path) &&
 	                        Canonical(duckdb::FileSystem::ExpandPath(data_path, nullptr)) == shared_root;
-	std::lock_guard<std::mutex> lock(g_directories_mutex);
-	g_allowed_directories = std::move(directories);
-	g_shared_root = shared_root;
-	g_database_directory = std::to_string(MyDatabaseId);
+	std::lock_guard<std::mutex> lock(directories_mutex);
+	canonical_allowed_directories = std::move(directories);
+	shared_root_directory = shared_root;
+	database_directory = std::to_string(MyDatabaseId);
 	if (known) {
-		g_shared_root_allowed = uses_shared_root;
+		shared_root_allowed = uses_shared_root;
 	}
 }
 
@@ -483,9 +483,9 @@ RequireExclusiveDataPath(const std::string &data_path,
 	auto canonical = Canonical(duckdb::FileSystem::ExpandPath(data_path, nullptr));
 	std::string shared_root, own;
 	{
-		std::lock_guard<std::mutex> lock(g_directories_mutex);
-		shared_root = g_shared_root;
-		own = g_database_directory;
+		std::lock_guard<std::mutex> lock(directories_mutex);
+		shared_root = shared_root_directory;
+		own = database_directory;
 	}
 	duckdb::vector<std::string> users;
 	auto add_database = [&](const std::string &oid) {
@@ -552,10 +552,10 @@ WorkerEngineStarted(duckdb::DatabaseInstance &db) {
 	add(db.GetSecretManager().PersistentSecretPath());
 	SyncAllowedDirectories();
 	{
-		std::lock_guard<std::mutex> lock(g_directories_mutex);
-		g_engine_directories = std::move(directories);
+		std::lock_guard<std::mutex> lock(directories_mutex);
+		engine_directories = std::move(directories);
 	}
-	g_engine_started = true;
+	engine_started = true;
 }
 
 void
@@ -585,8 +585,8 @@ AuthorizeAttach(uint32_t access, bool has_path, const std::string &path) {
 	if (!WithinAllowedDirectories(canonical)) {
 		RequireSessionFileAccess(access, FILE_ACCESS_ALL);
 	}
-	std::lock_guard<std::mutex> lock(g_directories_mutex);
-	g_database_files.insert(canonical);
+	std::lock_guard<std::mutex> lock(directories_mutex);
+	database_files.insert(canonical);
 }
 
 } // namespace pgducklake

@@ -130,14 +130,14 @@ struct ArenaHeader {
 
 constexpr Size ARENA_PAGES_OFFSET = 64;
 
-WorkerShmem *g_shmem = nullptr;
-bool g_in_worker = false;
-std::thread::id g_main_thread;
+WorkerShmem *worker_shmem = nullptr;
+bool in_worker = false;
+std::thread::id main_thread;
 
-// Caller holds g_shmem->lock.
+// Caller holds worker_shmem->lock.
 WorkerEntry *
 FindEntry(Oid dboid) {
-	for (auto &entry : g_shmem->entries) {
+	for (auto &entry : worker_shmem->entries) {
 		if (entry.state != WORKER_EMPTY && entry.dboid == dboid) {
 			return &entry;
 		}
@@ -164,10 +164,10 @@ DuckdbWorkerShmemSize() {
 void
 DuckdbWorkerShmemInit() {
 	bool found;
-	g_shmem = (WorkerShmem *)ShmemInitStruct(WORKER_NAME, sizeof(WorkerShmem), &found);
+	worker_shmem = (WorkerShmem *)ShmemInitStruct(WORKER_NAME, sizeof(WorkerShmem), &found);
 	if (!found) {
-		MemSet(g_shmem, 0, sizeof(WorkerShmem));
-		SpinLockInit(&g_shmem->lock);
+		MemSet(worker_shmem, 0, sizeof(WorkerShmem));
+		SpinLockInit(&worker_shmem->lock);
 	}
 }
 
@@ -177,9 +177,9 @@ DuckdbWorkerShmemInit() {
 
 namespace {
 
-std::vector<RemoteResult *> g_backend_sessions;
-bool g_backend_exit_hook = false;
-uint64_t g_next_dispatch = 0;
+std::vector<RemoteResult *> backend_sessions;
+bool backend_exit_hook = false;
+uint64_t next_dispatch = 0;
 
 // Arena mappings are shared by this backend's sessions: dsm_attach refuses to
 // map a handle twice, and dispatches nest (a function called from a
@@ -188,12 +188,12 @@ struct ArenaMapping {
 	dsm_segment *seg;
 	int refs;
 };
-std::unordered_map<dsm_handle, ArenaMapping> g_arena_mappings;
+std::unordered_map<dsm_handle, ArenaMapping> arena_mappings;
 
 dsm_segment *
 AttachArena(dsm_handle handle) {
-	auto it = g_arena_mappings.find(handle);
-	if (it != g_arena_mappings.end()) {
+	auto it = arena_mappings.find(handle);
+	if (it != arena_mappings.end()) {
 		it->second.refs++;
 		return it->second.seg;
 	}
@@ -202,19 +202,19 @@ AttachArena(dsm_handle handle) {
 		return nullptr;
 	}
 	dsm_pin_mapping(seg);
-	g_arena_mappings[handle] = {seg, 1};
+	arena_mappings[handle] = {seg, 1};
 	return seg;
 }
 
 void
 DetachArena(dsm_handle handle) {
-	auto it = g_arena_mappings.find(handle);
-	if (it == g_arena_mappings.end()) {
+	auto it = arena_mappings.find(handle);
+	if (it == arena_mappings.end()) {
 		return;
 	}
 	if (--it->second.refs == 0) {
 		dsm_detach(it->second.seg);
-		g_arena_mappings.erase(it);
+		arena_mappings.erase(it);
 	}
 }
 
@@ -227,14 +227,14 @@ BackendExitCallback(int, Datum) {
 
 void
 ReleaseDispatchedQueries() {
-	for (auto *s : g_backend_sessions) {
+	for (auto *s : backend_sessions) {
 		s->Release();
 	}
 }
 
 void
 EndSubTransactionDispatches(bool committed, SubTransactionId subid, SubTransactionId parent_subid) {
-	for (auto *s : g_backend_sessions) {
+	for (auto *s : backend_sessions) {
 		if (s->subxid_ != subid) {
 			continue;
 		}
@@ -246,19 +246,19 @@ EndSubTransactionDispatches(bool committed, SubTransactionId subid, SubTransacti
 	}
 }
 
-RemoteResult::RemoteResult() : subxid_(GetCurrentSubTransactionId()), id_(++g_next_dispatch), dboid_(MyDatabaseId) {
-	if (!g_backend_exit_hook) {
+RemoteResult::RemoteResult() : subxid_(GetCurrentSubTransactionId()), id_(++next_dispatch), dboid_(MyDatabaseId) {
+	if (!backend_exit_hook) {
 		before_shmem_exit(BackendExitCallback, 0);
-		g_backend_exit_hook = true;
+		backend_exit_hook = true;
 	}
-	g_backend_sessions.push_back(this);
+	backend_sessions.push_back(this);
 }
 
 RemoteResult::~RemoteResult() {
 	Release();
-	for (auto it = g_backend_sessions.begin(); it != g_backend_sessions.end(); ++it) {
+	for (auto it = backend_sessions.begin(); it != backend_sessions.end(); ++it) {
 		if (*it == this) {
-			g_backend_sessions.erase(it);
+			backend_sessions.erase(it);
 			break;
 		}
 	}
@@ -308,12 +308,12 @@ void
 RemoteResult::EnsureWorker() {
 	for (int waited_ms = 0;;) {
 		WorkerEntry *entry;
-		SpinLockAcquire(&g_shmem->lock);
+		SpinLockAcquire(&worker_shmem->lock);
 		entry = FindEntry(dboid_);
 		if (entry && entry->state == WORKER_RUNNING) {
 			worker_gen_ = entry->generation;
 			arena_handle_ = entry->arena_handle;
-			SpinLockRelease(&g_shmem->lock);
+			SpinLockRelease(&worker_shmem->lock);
 			return;
 		}
 		if (entry && entry->state == WORKER_STARTING) {
@@ -322,7 +322,7 @@ RemoteResult::EnsureWorker() {
 			if (orphaned) {
 				entry->state = WORKER_EMPTY;
 			}
-			SpinLockRelease(&g_shmem->lock);
+			SpinLockRelease(&worker_shmem->lock);
 			if (orphaned) {
 				continue;
 			}
@@ -336,14 +336,14 @@ RemoteResult::EnsureWorker() {
 			waited_ms += 10;
 			continue;
 		}
-		for (auto &candidate : g_shmem->entries) {
+		for (auto &candidate : worker_shmem->entries) {
 			if (candidate.state == WORKER_EMPTY) {
 				entry = &candidate;
 				break;
 			}
 		}
 		if (!entry) {
-			SpinLockRelease(&g_shmem->lock);
+			SpinLockRelease(&worker_shmem->lock);
 			pg::ThrowWithSqlState(
 			    duckdb::ExceptionType::IO, "53400",
 			    duckdb::StringUtil::Format("too many databases with a duckdb worker (maximum %d)", MAX_WORKERS));
@@ -352,9 +352,9 @@ RemoteResult::EnsureWorker() {
 		entry->dboid = dboid_;
 		entry->state = WORKER_STARTING;
 		entry->starter_pid = MyProcPid;
-		entry->claim = ++g_shmem->next_claim;
+		entry->claim = ++worker_shmem->next_claim;
 		uint32 claim = entry->claim;
-		SpinLockRelease(&g_shmem->lock);
+		SpinLockRelease(&worker_shmem->lock);
 
 		BackgroundWorker bgw;
 		MemSet(&bgw, 0, sizeof(BackgroundWorker));
@@ -372,11 +372,11 @@ RemoteResult::EnsureWorker() {
 		BackgroundWorkerHandle *handle;
 		bool registered = RegisterDynamicBackgroundWorker(&bgw, &handle);
 		if (!registered) {
-			SpinLockAcquire(&g_shmem->lock);
+			SpinLockAcquire(&worker_shmem->lock);
 			if (entry->state == WORKER_STARTING && entry->starter_pid == MyProcPid) {
 				entry->state = WORKER_EMPTY;
 			}
-			SpinLockRelease(&g_shmem->lock);
+			SpinLockRelease(&worker_shmem->lock);
 			pg::ThrowWithSqlState(duckdb::ExceptionType::IO, "53400",
 			                      "could not register the duckdb worker; consider raising max_worker_processes");
 		}
@@ -384,7 +384,7 @@ RemoteResult::EnsureWorker() {
 		for (int spawn_ms = 0;; spawn_ms += 10) {
 			pid_t pid;
 			BgwHandleStatus status = GetBackgroundWorkerPid(handle, &pid);
-			SpinLockAcquire(&g_shmem->lock);
+			SpinLockAcquire(&worker_shmem->lock);
 			bool running = entry->state == WORKER_RUNNING && entry->dboid == dboid_;
 			if (running) {
 				worker_gen_ = entry->generation;
@@ -400,7 +400,7 @@ RemoteResult::EnsureWorker() {
 				strlcpy(start_error, entry->start_error, sizeof(start_error));
 				strlcpy(start_sqlstate, entry->start_sqlstate, sizeof(start_sqlstate));
 			}
-			SpinLockRelease(&g_shmem->lock);
+			SpinLockRelease(&worker_shmem->lock);
 			if (running) {
 				return;
 			}
@@ -414,11 +414,11 @@ RemoteResult::EnsureWorker() {
 			}
 			if (spawn_ms > SPAWN_TIMEOUT_MS) {
 				TerminateBackgroundWorker(handle);
-				SpinLockAcquire(&g_shmem->lock);
+				SpinLockAcquire(&worker_shmem->lock);
 				if (entry->state == WORKER_STARTING && entry->starter_pid == MyProcPid) {
 					entry->state = WORKER_EMPTY;
 				}
-				SpinLockRelease(&g_shmem->lock);
+				SpinLockRelease(&worker_shmem->lock);
 				ThrowWorkerNotStarted(
 				    duckdb::StringUtil::Format("duckdb worker for database %u did not start", dboid_));
 			}
@@ -435,7 +435,7 @@ RemoteResult::Post() {
 	auto *hdr = (SessionHeader *)dsm_segment_address(seg_);
 	for (;;) {
 		Latch *latch = nullptr;
-		SpinLockAcquire(&g_shmem->lock);
+		SpinLockAcquire(&worker_shmem->lock);
 		WorkerEntry *entry = FindEntry(dboid_);
 		bool gone = !entry || entry->state != WORKER_RUNNING || entry->generation != worker_gen_;
 		if (!gone && entry->mailbox_count < MAILBOX_CAP) {
@@ -445,7 +445,7 @@ RemoteResult::Post() {
 			entry->mailbox_count++;
 			latch = entry->latch;
 		}
-		SpinLockRelease(&g_shmem->lock);
+		SpinLockRelease(&worker_shmem->lock);
 		if (gone) {
 			ThrowWorkerExited(false);
 		}
@@ -493,10 +493,10 @@ RemoteResult::Send(const std::string &frame) {
 void
 RemoteResult::WaitForWorker() {
 	CheckInterrupts();
-	SpinLockAcquire(&g_shmem->lock);
+	SpinLockAcquire(&worker_shmem->lock);
 	WorkerEntry *entry = FindEntry(dboid_);
 	bool gone = !entry || entry->state != WORKER_RUNNING || entry->generation != worker_gen_;
-	SpinLockRelease(&g_shmem->lock);
+	SpinLockRelease(&worker_shmem->lock);
 	if (gone) {
 		ThrowWorkerExited(WorkerAttached());
 	}
@@ -515,9 +515,9 @@ RemoteResult::Open(QueryFrame &frame) {
 	dsm_pin_mapping(seg_);
 	char *base = (char *)dsm_segment_address(seg_);
 	auto *hdr = (SessionHeader *)base;
-	SpinLockAcquire(&g_shmem->lock);
-	hdr->nonce = ++g_shmem->next_nonce;
-	SpinLockRelease(&g_shmem->lock);
+	SpinLockAcquire(&worker_shmem->lock);
+	hdr->nonce = ++worker_shmem->next_nonce;
+	SpinLockRelease(&worker_shmem->lock);
 	hdr->backend_pid = MyProcPid;
 	req_mq_ = shm_mq_create(base + REQUEST_OFFSET, REQUEST_RING);
 	shm_mq_set_sender(req_mq_, MyProc);
@@ -688,7 +688,7 @@ struct WorkerSession {
 	shm_mq_handle *req = nullptr;
 	shm_mq_handle *resp = nullptr;
 	int backend_pid = 0;
-	duckdb::shared_ptr<duckdb::Connection> con; // guarded by g_transactions_mu once started
+	duckdb::shared_ptr<duckdb::Connection> con; // guarded by transactions_mu once started
 	bool in_transaction = false;                // con is the backend transaction's; same guard
 	bool on_backend_connection = false;         // con is the backend's kept connection; same guard
 	QueryFrame frame;
@@ -709,7 +709,7 @@ struct WorkerSession {
 	std::string rpc_reply;
 	uint32 rpc_pages_used = 0;
 
-	// Arena pages, guarded by g_arena.mu.
+	// Arena pages, guarded by worker_arena.mu.
 	uint64 serial = 0;           // names the session to the pages lent on its behalf
 	uint32 credit = 0;           // reserved pages not in use
 	uint32 overflow_held = 0;    // result pages taken from the shared overflow
@@ -745,19 +745,19 @@ struct Arena {
 	std::unordered_map<uint64, WorkerSession *> sessions; // by serial, while their pages are accounted
 	uint64 next_serial = 0;
 	WorkerEntry *entry = nullptr;
-} g_arena;
+} worker_arena;
 
-// Caller holds g_arena.mu.
+// Caller holds worker_arena.mu.
 void
 PublishFreePages() {
-	pg_atomic_write_u32(&g_arena.entry->arena_free_pages, (uint32)g_arena.free_pages.size());
+	pg_atomic_write_u32(&worker_arena.entry->arena_free_pages, (uint32)worker_arena.free_pages.size());
 }
 
-// Free pages that are promised to no session, admitted or not. Caller holds g_arena.mu.
+// Free pages that are promised to no session, admitted or not. Caller holds worker_arena.mu.
 uint32
 FreeOverflow() {
-	size_t promised = (size_t)g_arena.reserved_outstanding + g_arena.unadmitted;
-	return g_arena.free_pages.size() > promised ? (uint32)(g_arena.free_pages.size() - promised) : 0;
+	size_t promised = (size_t)worker_arena.reserved_outstanding + worker_arena.unadmitted;
+	return worker_arena.free_pages.size() > promised ? (uint32)(worker_arena.free_pages.size() - promised) : 0;
 }
 
 bool
@@ -783,23 +783,23 @@ struct BackendConnection {
 	WorkerSession *runner = nullptr; // the session whose query the connection runs
 };
 
-std::vector<std::unique_ptr<WorkerSession>> g_sessions;
-std::mutex g_transactions_mu;
-std::condition_variable g_transactions_cv;
-std::unordered_map<int, BackendTransaction> g_transactions;       // by backend pid
-std::unordered_map<int, BackendConnection> g_backend_connections; // by backend pid; guarded by g_transactions_mu
-std::mutex g_ctx_mutex;
+std::vector<std::unique_ptr<WorkerSession>> worker_sessions;
+std::mutex transactions_mu;
+std::condition_variable transactions_cv;
+std::unordered_map<int, BackendTransaction> backend_transactions; // by backend pid
+std::unordered_map<int, BackendConnection> backend_connections;   // by backend pid; guarded by transactions_mu
+std::mutex ctx_mutex;
 // The last entry answers: sessions of one transaction share a connection.
-std::unordered_map<duckdb::ClientContext *, std::vector<WorkerSession *>> g_ctx_sessions;
-duckdb::DuckDB *g_db = nullptr;
-Oid g_worker_dboid = InvalidOid;
-std::atomic<bool> g_engine_invalidated {false};
+std::unordered_map<duckdb::ClientContext *, std::vector<WorkerSession *>> ctx_sessions;
+duckdb::DuckDB *worker_db = nullptr;
+Oid worker_dboid = InvalidOid;
+std::atomic<bool> engine_invalidated {false};
 
 WorkerSession *
 SessionFor(duckdb::ClientContext &context) {
-	std::lock_guard<std::mutex> lock(g_ctx_mutex);
-	auto it = g_ctx_sessions.find(&context);
-	return it == g_ctx_sessions.end() ? nullptr : it->second.back();
+	std::lock_guard<std::mutex> lock(ctx_mutex);
+	auto it = ctx_sessions.find(&context);
+	return it == ctx_sessions.end() ? nullptr : it->second.back();
 }
 
 LocalTransactionId
@@ -826,10 +826,10 @@ RollbackTransaction(BackendTransaction &transaction) {
 void
 AcquireConnection(WorkerSession &s) {
 	auto &frame = s.frame;
-	std::unique_lock<std::mutex> lock(g_transactions_mu);
+	std::unique_lock<std::mutex> lock(transactions_mu);
 	for (;;) {
-		auto it = g_transactions.find(s.backend_pid);
-		if (it != g_transactions.end()) {
+		auto it = backend_transactions.find(s.backend_pid);
+		if (it != backend_transactions.end()) {
 			auto &transaction = it->second;
 			if (frame.in_transaction && !frame.begins_transaction && transaction.backend_start == frame.backend_start &&
 			    transaction.local_transaction_id == frame.local_transaction_id) {
@@ -840,22 +840,22 @@ AcquireConnection(WorkerSession &s) {
 			}
 			if (transaction.users == 0) {
 				RollbackTransaction(transaction);
-				g_transactions.erase(it);
+				backend_transactions.erase(it);
 				continue;
 			}
 		} else {
-			auto kept = g_backend_connections.find(s.backend_pid);
+			auto kept = backend_connections.find(s.backend_pid);
 			// A cancelled runner is about to let go of the connection.
-			if (kept == g_backend_connections.end() || !kept->second.runner || !kept->second.runner->cancelled) {
+			if (kept == backend_connections.end() || !kept->second.runner || !kept->second.runner->cancelled) {
 				break;
 			}
 		}
-		g_transactions_cv.wait(lock);
+		transactions_cv.wait(lock);
 		if (s.cancelled) {
 			throw duckdb::InterruptException();
 		}
 	}
-	auto &kept = g_backend_connections[s.backend_pid];
+	auto &kept = backend_connections[s.backend_pid];
 	if (!kept.runner) {
 		if (!kept.con || kept.backend_start != frame.backend_start || kept.epoch != frame.connection_epoch) {
 			kept.backend_start = frame.backend_start;
@@ -874,7 +874,7 @@ AcquireConnection(WorkerSession &s) {
 		                      "Roll back and retry the transaction.");
 	}
 	s.con->BeginTransaction();
-	g_transactions[s.backend_pid] = {frame.backend_start, frame.local_transaction_id, s.con, 1, nullptr};
+	backend_transactions[s.backend_pid] = {frame.backend_start, frame.local_transaction_id, s.con, 1, nullptr};
 	s.in_transaction = true;
 }
 
@@ -888,44 +888,44 @@ ReleaseConnection(WorkerSession &s) {
 		} catch (std::exception &) {
 		}
 	}
-	std::lock_guard<std::mutex> lock(g_transactions_mu);
+	std::lock_guard<std::mutex> lock(transactions_mu);
 	if (s.on_backend_connection) {
-		auto kept = g_backend_connections.find(s.backend_pid);
-		if (kept != g_backend_connections.end() && kept->second.runner == &s) {
+		auto kept = backend_connections.find(s.backend_pid);
+		if (kept != backend_connections.end() && kept->second.runner == &s) {
 			kept->second.runner = nullptr;
 		}
 	}
 	if (s.in_transaction) {
-		auto it = g_transactions.find(s.backend_pid);
+		auto it = backend_transactions.find(s.backend_pid);
 		auto &transaction = it->second;
 		if (transaction.runner == &s) {
 			transaction.runner = nullptr;
 		}
 		if (--transaction.users == 0 && !transaction.con->context->transaction.HasActiveTransaction()) {
-			g_transactions.erase(it);
+			backend_transactions.erase(it);
 		}
 	}
-	g_transactions_cv.notify_all();
+	transactions_cv.notify_all();
 }
 
 // Main thread: roll back the transactions whose backend transaction is gone
 // and drop the connections of backends that exited.
 void
 RollbackEndedTransactions() {
-	std::lock_guard<std::mutex> lock(g_transactions_mu);
+	std::lock_guard<std::mutex> lock(transactions_mu);
 	static TimestampTz last_sweep = 0;
 	TimestampTz now = GetCurrentTimestamp();
 	if (TimestampDifferenceExceeds(last_sweep, now, 1000)) {
 		last_sweep = now;
-		for (auto it = g_backend_connections.begin(); it != g_backend_connections.end();) {
+		for (auto it = backend_connections.begin(); it != backend_connections.end();) {
 			if (it->second.runner || BackendPidGetProc(it->first)) {
 				++it;
 			} else {
-				it = g_backend_connections.erase(it);
+				it = backend_connections.erase(it);
 			}
 		}
 	}
-	for (auto it = g_transactions.begin(); it != g_transactions.end();) {
+	for (auto it = backend_transactions.begin(); it != backend_transactions.end();) {
 		auto &transaction = it->second;
 		PGPROC *proc = transaction.users == 0 ? BackendPidGetProc(it->first) : nullptr;
 		if (transaction.users > 0 || (proc && LocalTransactionIdOf(proc) == transaction.local_transaction_id)) {
@@ -933,7 +933,7 @@ RollbackEndedTransactions() {
 			continue;
 		}
 		RollbackTransaction(transaction);
-		it = g_transactions.erase(it);
+		it = backend_transactions.erase(it);
 	}
 }
 
@@ -941,16 +941,16 @@ RollbackEndedTransactions() {
 // overflow page beyond what other sessions are promised.
 uint32
 AcquirePage(WorkerSession &s) {
-	std::unique_lock<std::mutex> lock(g_arena.mu);
-	g_arena.cv.wait(lock, [&] { return s.cancelled || s.credit > 0 || OverflowAvailable(); });
+	std::unique_lock<std::mutex> lock(worker_arena.mu);
+	worker_arena.cv.wait(lock, [&] { return s.cancelled || s.credit > 0 || OverflowAvailable(); });
 	if (s.cancelled) {
 		throw duckdb::InterruptException();
 	}
-	uint32 page = g_arena.free_pages.back();
-	g_arena.free_pages.pop_back();
+	uint32 page = worker_arena.free_pages.back();
+	worker_arena.free_pages.pop_back();
 	if (s.credit > 0) {
 		s.credit--;
-		g_arena.reserved_outstanding--;
+		worker_arena.reserved_outstanding--;
 	} else {
 		s.overflow_held++;
 	}
@@ -967,33 +967,34 @@ AcquirePage(WorkerSession &s) {
 // read in place, and only from free overflow within the quota.
 SessionPages
 AcquireLentPages(WorkerSession &s, uint32 want) {
-	std::unique_lock<std::mutex> lock(g_arena.mu);
-	g_arena.cv.wait(lock, [&] { return s.cancelled || s.credit > 0 || OverflowAvailable(); });
+	std::unique_lock<std::mutex> lock(worker_arena.mu);
+	worker_arena.cv.wait(lock, [&] { return s.cancelled || s.credit > 0 || OverflowAvailable(); });
 	if (s.cancelled) {
 		throw duckdb::InterruptException();
 	}
 	uint32 overflow = FreeOverflow();
-	bool in_place = overflow > 0 && s.lent_in_place < g_arena.lend_quota;
+	bool in_place = overflow > 0 && s.lent_in_place < worker_arena.lend_quota;
 	bool reserved = !in_place && s.credit > 0;
 	uint32 count = 1;
 	if (in_place) {
-		count = std::min({want, overflow, g_arena.lend_quota - s.lent_in_place});
+		count = std::min({want, overflow, worker_arena.lend_quota - s.lent_in_place});
 		s.lent_in_place += count;
 	}
 	if (reserved) {
 		s.credit--;
-		g_arena.reserved_outstanding--;
+		worker_arena.reserved_outstanding--;
 	}
 	SessionPages pages;
 	for (uint32 i = 0; i < count; i++) {
-		uint32 page = g_arena.free_pages.back();
-		g_arena.free_pages.pop_back();
+		uint32 page = worker_arena.free_pages.back();
+		worker_arena.free_pages.pop_back();
 		s.lent.push_back(page);
-		pages.push_back(duckdb::make_shared_ptr<SessionPage>(
-		    s.serial, page, g_arena.base + (size_t)page * g_arena.page_size, g_arena.page_size, reserved, in_place));
+		pages.push_back(duckdb::make_shared_ptr<SessionPage>(s.serial, page,
+		                                                     worker_arena.base + (size_t)page * worker_arena.page_size,
+		                                                     worker_arena.page_size, reserved, in_place));
 	}
-	pg_atomic_fetch_add_u64(&g_arena.entry->page_requests, 1);
-	pg_atomic_fetch_add_u64(&g_arena.entry->lent_pages, count);
+	pg_atomic_fetch_add_u64(&worker_arena.entry->page_requests, 1);
+	pg_atomic_fetch_add_u64(&worker_arena.entry->lent_pages, count);
 	PublishFreePages();
 	return pages;
 }
@@ -1001,9 +1002,9 @@ AcquireLentPages(WorkerSession &s, uint32 want) {
 // Any thread, also after the session closed: its pages went back then.
 void
 ReturnLentPage(uint64 serial, uint32 page, bool reserved, bool in_place) {
-	std::lock_guard<std::mutex> lock(g_arena.mu);
-	auto entry = g_arena.sessions.find(serial);
-	if (entry == g_arena.sessions.end()) {
+	std::lock_guard<std::mutex> lock(worker_arena.mu);
+	auto entry = worker_arena.sessions.find(serial);
+	if (entry == worker_arena.sessions.end()) {
 		return;
 	}
 	auto &s = *entry->second;
@@ -1012,22 +1013,22 @@ ReturnLentPage(uint64 serial, uint32 page, bool reserved, bool in_place) {
 		return;
 	}
 	s.lent.erase(lent);
-	g_arena.free_pages.push_back(page);
+	worker_arena.free_pages.push_back(page);
 	if (reserved) {
 		s.credit++;
-		g_arena.reserved_outstanding++;
+		worker_arena.reserved_outstanding++;
 	}
 	if (in_place) {
 		s.lent_in_place--;
 	}
 	PublishFreePages();
-	g_arena.cv.notify_all();
+	worker_arena.cv.notify_all();
 }
 
 // Session thread: the page is written and about to be referenced by a frame.
 void
 PublishPage(WorkerSession &s, uint32 page) {
-	std::lock_guard<std::mutex> lock(g_arena.mu);
+	std::lock_guard<std::mutex> lock(worker_arena.mu);
 	s.writing.erase(std::find(s.writing.begin(), s.writing.end(), page));
 	s.held.push_back(page);
 }
@@ -1035,56 +1036,56 @@ PublishPage(WorkerSession &s, uint32 page) {
 // Main thread: the backend is done with one of the session's pages.
 void
 FreePage(WorkerSession &s, uint32 page) {
-	std::lock_guard<std::mutex> lock(g_arena.mu);
+	std::lock_guard<std::mutex> lock(worker_arena.mu);
 	auto it = std::find(s.held.begin(), s.held.end(), page);
 	if (it == s.held.end()) {
 		return;
 	}
 	s.held.erase(it);
-	g_arena.free_pages.push_back(page);
+	worker_arena.free_pages.push_back(page);
 	if (s.overflow_held > 0) {
 		s.overflow_held--;
 	} else {
 		s.credit++;
-		g_arena.reserved_outstanding++;
+		worker_arena.reserved_outstanding++;
 	}
 	PublishFreePages();
-	g_arena.cv.notify_all();
+	worker_arena.cv.notify_all();
 }
 
 // Main thread, after the session thread exited: everything goes back.
 void
 ReclaimPages(WorkerSession &s) {
-	std::lock_guard<std::mutex> lock(g_arena.mu);
+	std::lock_guard<std::mutex> lock(worker_arena.mu);
 	for (uint32 page : s.held) {
-		g_arena.free_pages.push_back(page);
+		worker_arena.free_pages.push_back(page);
 	}
 	for (uint32 page : s.writing) {
-		g_arena.free_pages.push_back(page);
+		worker_arena.free_pages.push_back(page);
 	}
 	for (uint32 page : s.lent) {
-		g_arena.free_pages.push_back(page);
+		worker_arena.free_pages.push_back(page);
 	}
 	s.held.clear();
 	s.writing.clear();
 	s.lent.clear();
 	s.lent_in_place = 0;
-	g_arena.sessions.erase(s.serial);
-	g_arena.reserved_outstanding -= s.credit;
+	worker_arena.sessions.erase(s.serial);
+	worker_arena.reserved_outstanding -= s.credit;
 	s.credit = 0;
 	s.overflow_held = 0;
 	PublishFreePages();
-	g_arena.cv.notify_all();
+	worker_arena.cv.notify_all();
 }
 
 // Main thread: promise `count` pages to a session about to be admitted.
 bool
 ReservePages(uint32 count) {
-	std::lock_guard<std::mutex> lock(g_arena.mu);
-	if (g_arena.free_pages.size() - g_arena.reserved_outstanding < count) {
+	std::lock_guard<std::mutex> lock(worker_arena.mu);
+	if (worker_arena.free_pages.size() - worker_arena.reserved_outstanding < count) {
 		return false;
 	}
-	g_arena.reserved_outstanding += count;
+	worker_arena.reserved_outstanding += count;
 	return true;
 }
 
@@ -1093,17 +1094,17 @@ ReservePages(uint32 count) {
 // pages in place.
 void
 SetAdmissionLimits(uint32 unadmitted, uint32 lend_quota) {
-	std::lock_guard<std::mutex> lock(g_arena.mu);
-	g_arena.unadmitted = unadmitted;
-	g_arena.lend_quota = lend_quota;
-	g_arena.cv.notify_all();
+	std::lock_guard<std::mutex> lock(worker_arena.mu);
+	worker_arena.unadmitted = unadmitted;
+	worker_arena.lend_quota = lend_quota;
+	worker_arena.cv.notify_all();
 }
 
 void
 UnreservePages(uint32 count) {
-	std::lock_guard<std::mutex> lock(g_arena.mu);
-	g_arena.reserved_outstanding -= count;
-	g_arena.cv.notify_all();
+	std::lock_guard<std::mutex> lock(worker_arena.mu);
+	worker_arena.reserved_outstanding -= count;
+	worker_arena.cv.notify_all();
 }
 
 // Session thread: queue a frame for the main thread; dropped once cancelled.
@@ -1146,8 +1147,8 @@ RunSessionQuery(WorkerSession &s) {
 	auto &con = *s.con;
 	ConfigureSession(con, s.frame);
 	if (s.in_transaction) {
-		std::lock_guard<std::mutex> lock(g_transactions_mu);
-		g_transactions.find(s.backend_pid)->second.runner = &s;
+		std::lock_guard<std::mutex> lock(transactions_mu);
+		backend_transactions.find(s.backend_pid)->second.runner = &s;
 	}
 
 	// Of several statements, the last one produces the session's result.
@@ -1200,7 +1201,7 @@ RunSessionQuery(WorkerSession &s) {
 		writer.Begin(*chunk, chunk->GetTypes() == schema.types);
 		while (!writer.Done()) {
 			uint32 page = AcquirePage(s);
-			writer.WriteNext(g_arena.base + (size_t)page * g_arena.page_size, g_arena.page_size);
+			writer.WriteNext(worker_arena.base + (size_t)page * worker_arena.page_size, worker_arena.page_size);
 			PublishPage(s, page);
 			PushFrame(s, EncodeChunkRefFrame(page));
 		}
@@ -1220,8 +1221,8 @@ SessionThreadMain(WorkerSession *s) {
 		AcquireConnection(*s);
 		context = s->con->context.get();
 		{
-			std::lock_guard<std::mutex> lock(g_ctx_mutex);
-			g_ctx_sessions[context].push_back(s);
+			std::lock_guard<std::mutex> lock(ctx_mutex);
+			ctx_sessions[context].push_back(s);
 		}
 		last_frames = RunSessionQuery(*s);
 	} catch (std::exception &ex) {
@@ -1230,15 +1231,15 @@ SessionThreadMain(WorkerSession *s) {
 		RewriteText(s->frame, message);
 		last_frames = {EncodeErrorFrame(ErrorWithMessage(error, message))};
 	}
-	if (duckdb::ValidChecker::IsInvalidated(*g_db->instance)) {
-		g_engine_invalidated = true;
+	if (duckdb::ValidChecker::IsInvalidated(*worker_db->instance)) {
+		engine_invalidated = true;
 	}
 	if (context) {
-		std::lock_guard<std::mutex> lock(g_ctx_mutex);
-		auto &sessions = g_ctx_sessions[context];
+		std::lock_guard<std::mutex> lock(ctx_mutex);
+		auto &sessions = ctx_sessions[context];
 		sessions.erase(std::find(sessions.begin(), sessions.end(), s));
 		if (sessions.empty()) {
-			g_ctx_sessions.erase(context);
+			ctx_sessions.erase(context);
 		}
 	}
 	ReleaseConnection(*s);
@@ -1276,24 +1277,24 @@ DetachSession(WorkerSession &s) {
 	{
 		// Taking the arena mutex orders this after any predicate check in
 		// AcquirePage that has not started waiting yet, so the wakeup is never lost.
-		std::lock_guard<std::mutex> lock(g_arena.mu);
+		std::lock_guard<std::mutex> lock(worker_arena.mu);
 	}
-	g_arena.cv.notify_all();
+	worker_arena.cv.notify_all();
 	if (s.started) {
 		// The connection may be running another session's query by now.
-		std::lock_guard<std::mutex> lock(g_transactions_mu);
+		std::lock_guard<std::mutex> lock(transactions_mu);
 		bool runs = true;
 		if (s.in_transaction) {
-			auto it = g_transactions.find(s.backend_pid);
-			runs = it != g_transactions.end() && it->second.runner == &s;
+			auto it = backend_transactions.find(s.backend_pid);
+			runs = it != backend_transactions.end() && it->second.runner == &s;
 		} else if (s.on_backend_connection) {
-			auto it = g_backend_connections.find(s.backend_pid);
-			runs = it != g_backend_connections.end() && it->second.runner == &s;
+			auto it = backend_connections.find(s.backend_pid);
+			runs = it != backend_connections.end() && it->second.runner == &s;
 		}
 		if (runs) {
 			s.con->Interrupt();
 		}
-		g_transactions_cv.notify_all();
+		transactions_cv.notify_all();
 	}
 }
 
@@ -1386,17 +1387,17 @@ SessionFinished(WorkerSession &s) {
 		}
 	}
 	// Pages stay the backend's until it frees them or detaches.
-	std::lock_guard<std::mutex> lock(g_arena.mu);
+	std::lock_guard<std::mutex> lock(worker_arena.mu);
 	return s.held.empty() && s.writing.empty();
 }
 
 // The session's reservation is its credit from now on.
 void
 RegisterSessionPages(WorkerSession &s, uint32 reserved) {
-	std::lock_guard<std::mutex> lock(g_arena.mu);
-	s.serial = ++g_arena.next_serial;
+	std::lock_guard<std::mutex> lock(worker_arena.mu);
+	s.serial = ++worker_arena.next_serial;
 	s.credit = reserved;
-	g_arena.sessions[s.serial] = &s;
+	worker_arena.sessions[s.serial] = &s;
 }
 
 void
@@ -1412,16 +1413,16 @@ CloseSession(WorkerSession &s) {
 
 void
 ReapSessions() {
-	for (auto it = g_sessions.begin(); it != g_sessions.end();) {
+	for (auto it = worker_sessions.begin(); it != worker_sessions.end();) {
 		if (SessionFinished(**it)) {
 			CloseSession(**it);
-			it = g_sessions.erase(it);
-			SpinLockAcquire(&g_shmem->lock);
-			WorkerEntry *entry = FindEntry(g_worker_dboid);
+			it = worker_sessions.erase(it);
+			SpinLockAcquire(&worker_shmem->lock);
+			WorkerEntry *entry = FindEntry(worker_dboid);
 			if (entry && entry->pid == MyProcPid) {
 				entry->active_sessions--;
 			}
-			SpinLockRelease(&g_shmem->lock);
+			SpinLockRelease(&worker_shmem->lock);
 		} else {
 			++it;
 		}
@@ -1430,8 +1431,8 @@ ReapSessions() {
 
 bool
 PopMailbox(MailboxEntry &out) {
-	SpinLockAcquire(&g_shmem->lock);
-	WorkerEntry *entry = FindEntry(g_worker_dboid);
+	SpinLockAcquire(&worker_shmem->lock);
+	WorkerEntry *entry = FindEntry(worker_dboid);
 	bool found = entry && entry->pid == MyProcPid && entry->mailbox_count > 0;
 	if (found) {
 		out = entry->mailbox[entry->mailbox_head];
@@ -1440,19 +1441,19 @@ PopMailbox(MailboxEntry &out) {
 		entry->active_sessions++;
 		entry->total_sessions++;
 	}
-	SpinLockRelease(&g_shmem->lock);
+	SpinLockRelease(&worker_shmem->lock);
 	return found;
 }
 
 void
 UndoAdmission() {
-	SpinLockAcquire(&g_shmem->lock);
-	WorkerEntry *entry = FindEntry(g_worker_dboid);
+	SpinLockAcquire(&worker_shmem->lock);
+	WorkerEntry *entry = FindEntry(worker_dboid);
 	if (entry && entry->pid == MyProcPid) {
 		entry->active_sessions--;
 		entry->total_sessions--;
 	}
-	SpinLockRelease(&g_shmem->lock);
+	SpinLockRelease(&worker_shmem->lock);
 }
 
 // Admits posted sessions while below capacity and while the arena can
@@ -1461,11 +1462,11 @@ void
 AdmitSessions() {
 	for (;;) {
 		uint32 max_sessions = (uint32)std::max(max_worker_sessions, 1);
-		uint32 reserved = std::min((uint32)std::max(worker_reserved_pages, 1), g_arena.page_count);
-		uint32 admitted = (uint32)g_sessions.size();
+		uint32 reserved = std::min((uint32)std::max(worker_reserved_pages, 1), worker_arena.page_count);
+		uint32 admitted = (uint32)worker_sessions.size();
 		// An equal part of the overflow for each session the worker can serve.
 		uint64 promised = (uint64)max_sessions * reserved;
-		uint32 overflow = g_arena.page_count > promised ? (uint32)(g_arena.page_count - promised) : 0;
+		uint32 overflow = worker_arena.page_count > promised ? (uint32)(worker_arena.page_count - promised) : 0;
 		SetAdmissionLimits(admitted < max_sessions ? (max_sessions - admitted) * reserved : 0,
 		                   std::max(overflow / max_sessions, 1u));
 		if (admitted >= max_sessions) {
@@ -1512,7 +1513,7 @@ AdmitSessions() {
 		session->resp = shm_mq_attach(session->resp_mq, seg, nullptr);
 		MemoryContextSwitchTo(old_context);
 		try {
-			session->con = duckdb::make_shared_ptr<duckdb::Connection>(*g_db);
+			session->con = duckdb::make_shared_ptr<duckdb::Connection>(*worker_db);
 		} catch (std::exception &) {
 			shm_mq_detach(session->req);
 			shm_mq_detach(session->resp);
@@ -1522,7 +1523,7 @@ AdmitSessions() {
 			continue;
 		}
 		RegisterSessionPages(*session, reserved);
-		g_sessions.push_back(std::move(session));
+		worker_sessions.push_back(std::move(session));
 		// Its QUERY frame may have arrived before we attached, when no latch could be set.
 		SetLatch(MyLatch);
 	}
@@ -1531,46 +1532,46 @@ AdmitSessions() {
 // Exit path: interrupt every session, join its thread, detach everything.
 void
 DrainSessions() {
-	for (auto &s : g_sessions) {
+	for (auto &s : worker_sessions) {
 		DetachSession(*s);
 	}
-	for (auto &s : g_sessions) {
+	for (auto &s : worker_sessions) {
 		CloseSession(*s);
 	}
-	g_sessions.clear();
+	worker_sessions.clear();
 }
 
 void
 WorkerExitCallback(int, Datum) {
 	DrainSessions();
-	g_transactions.clear();
-	g_backend_connections.clear();
-	SpinLockAcquire(&g_shmem->lock);
-	WorkerEntry *entry = FindEntry(g_worker_dboid);
+	backend_transactions.clear();
+	backend_connections.clear();
+	SpinLockAcquire(&worker_shmem->lock);
+	WorkerEntry *entry = FindEntry(worker_dboid);
 	if (entry && entry->pid == MyProcPid) {
 		entry->state = WORKER_EMPTY;
 		entry->pid = 0;
 		entry->latch = nullptr;
 		entry->active_sessions = 0;
 	}
-	SpinLockRelease(&g_shmem->lock);
+	SpinLockRelease(&worker_shmem->lock);
 }
 
 void
 WorkerMainLoop(Oid dboid) {
-	g_in_worker = true;
-	g_main_thread = std::this_thread::get_id();
-	g_worker_dboid = dboid;
+	in_worker = true;
+	main_thread = std::this_thread::get_id();
+	worker_dboid = dboid;
 
 	uint32 claim;
 	memcpy(&claim, MyBgworkerEntry->bgw_extra, sizeof(claim));
-	SpinLockAcquire(&g_shmem->lock);
+	SpinLockAcquire(&worker_shmem->lock);
 	WorkerEntry *entry = FindEntry(dboid);
 	bool claimed = entry && entry->state == WORKER_STARTING && entry->claim == claim;
 	if (claimed) {
 		entry->pid = MyProcPid;
 	}
-	SpinLockRelease(&g_shmem->lock);
+	SpinLockRelease(&worker_shmem->lock);
 	if (!claimed) {
 		proc_exit(0); // the spawn timed out and was withdrawn
 	}
@@ -1581,44 +1582,44 @@ WorkerMainLoop(Oid dboid) {
 	StartTransactionCommand();
 	PushActiveSnapshot(GetTransactionSnapshot());
 	try {
-		g_db = &PrimeWorkerEngine();
+		worker_db = &PrimeWorkerEngine();
 	} catch (std::exception &ex) {
 		duckdb::ErrorData error(ex);
 		auto message = error.Message();
 		int sqlerrcode = pg::GetErrorFields(error).sqlerrcode;
-		SpinLockAcquire(&g_shmem->lock);
+		SpinLockAcquire(&worker_shmem->lock);
 		strlcpy(entry->start_error, message.c_str(), sizeof(entry->start_error));
 		strlcpy(entry->start_sqlstate, unpack_sql_state(sqlerrcode ? sqlerrcode : ERRCODE_INTERNAL_ERROR),
 		        sizeof(entry->start_sqlstate));
-		SpinLockRelease(&g_shmem->lock);
+		SpinLockRelease(&worker_shmem->lock);
 		ereport(FATAL, (errmsg("duckdb worker failed to initialize: %s", message.c_str())));
 	}
 	PopActiveSnapshot();
 	CommitTransactionCommand();
 
-	g_arena.page_size = (uint32)std::max(worker_page_size, 64) * 1024;
-	g_arena.page_count = (uint32)std::max(worker_arena_pages, 1);
-	g_arena.seg = dsm_create(ARENA_PAGES_OFFSET + (Size)g_arena.page_size * g_arena.page_count, 0);
-	dsm_pin_mapping(g_arena.seg);
-	auto *arena = (ArenaHeader *)dsm_segment_address(g_arena.seg);
-	arena->page_size = g_arena.page_size;
-	arena->page_count = g_arena.page_count;
-	g_arena.base = (char *)arena + ARENA_PAGES_OFFSET;
-	for (uint32 page = g_arena.page_count; page > 0; page--) {
-		g_arena.free_pages.push_back(page - 1);
+	worker_arena.page_size = (uint32)std::max(worker_page_size, 64) * 1024;
+	worker_arena.page_count = (uint32)std::max(worker_arena_pages, 1);
+	worker_arena.seg = dsm_create(ARENA_PAGES_OFFSET + (Size)worker_arena.page_size * worker_arena.page_count, 0);
+	dsm_pin_mapping(worker_arena.seg);
+	auto *arena = (ArenaHeader *)dsm_segment_address(worker_arena.seg);
+	arena->page_size = worker_arena.page_size;
+	arena->page_count = worker_arena.page_count;
+	worker_arena.base = (char *)arena + ARENA_PAGES_OFFSET;
+	for (uint32 page = worker_arena.page_count; page > 0; page--) {
+		worker_arena.free_pages.push_back(page - 1);
 	}
-	g_arena.entry = entry;
-	pg_atomic_init_u32(&entry->arena_pages, g_arena.page_count);
-	pg_atomic_init_u32(&entry->arena_free_pages, g_arena.page_count);
+	worker_arena.entry = entry;
+	pg_atomic_init_u32(&entry->arena_pages, worker_arena.page_count);
+	pg_atomic_init_u32(&entry->arena_free_pages, worker_arena.page_count);
 	pg_atomic_init_u64(&entry->page_requests, 0);
 	pg_atomic_init_u64(&entry->lent_pages, 0);
 
-	SpinLockAcquire(&g_shmem->lock);
+	SpinLockAcquire(&worker_shmem->lock);
 	entry->state = WORKER_RUNNING;
 	entry->generation++;
 	entry->latch = MyLatch;
-	entry->arena_handle = dsm_segment_handle(g_arena.seg);
-	SpinLockRelease(&g_shmem->lock);
+	entry->arena_handle = dsm_segment_handle(worker_arena.seg);
+	SpinLockRelease(&worker_shmem->lock);
 	elog(LOG, "duckdb worker started for database %u", dboid);
 
 	for (;;) {
@@ -1629,7 +1630,7 @@ WorkerMainLoop(Oid dboid) {
 			ConfigReloadPending = false;
 			ProcessConfigFile(PGC_SIGHUP);
 		}
-		for (auto &s : g_sessions) {
+		for (auto &s : worker_sessions) {
 			try {
 				PumpSession(*s);
 			} catch (std::exception &) {
@@ -1637,7 +1638,7 @@ WorkerMainLoop(Oid dboid) {
 			}
 		}
 		// Restart once the sessions that ended have delivered their error.
-		if (g_engine_invalidated && std::all_of(g_sessions.begin(), g_sessions.end(), FramesDelivered)) {
+		if (engine_invalidated && std::all_of(worker_sessions.begin(), worker_sessions.end(), FramesDelivered)) {
 			ereport(FATAL, (errmsg("duckdb worker engine was invalidated, restarting")));
 		}
 		ReapSessions();
@@ -1654,7 +1655,7 @@ WorkerMainLoop(Oid dboid) {
 
 duckdb::unique_ptr<RemoteResult>
 DispatchQuery(QueryFrame frame) {
-	if (!g_shmem) {
+	if (!worker_shmem) {
 		pg::ThrowWithSqlState(duckdb::ExceptionType::IO, "55000",
 		                      "the duckdb worker needs the extension in shared_preload_libraries");
 	}
@@ -1673,24 +1674,24 @@ DispatchQuery(QueryFrame frame) {
 
 int
 WorkerCount() {
-	if (!g_shmem) {
+	if (!worker_shmem) {
 		return 0;
 	}
 	int count = 0;
-	SpinLockAcquire(&g_shmem->lock);
-	for (auto &entry : g_shmem->entries) {
+	SpinLockAcquire(&worker_shmem->lock);
+	for (auto &entry : worker_shmem->entries) {
 		count += entry.state != WORKER_EMPTY;
 	}
-	SpinLockRelease(&g_shmem->lock);
+	SpinLockRelease(&worker_shmem->lock);
 	return count;
 }
 
 bool
 GetWorkerStats(WorkerStats &stats) {
-	if (!g_shmem) {
+	if (!worker_shmem) {
 		return false;
 	}
-	SpinLockAcquire(&g_shmem->lock);
+	SpinLockAcquire(&worker_shmem->lock);
 	WorkerEntry *entry = FindEntry(MyDatabaseId);
 	bool found = entry && entry->state == WORKER_RUNNING;
 	if (found) {
@@ -1702,7 +1703,7 @@ GetWorkerStats(WorkerStats &stats) {
 		stats.page_requests = pg_atomic_read_u64(&entry->page_requests);
 		stats.lent_pages = pg_atomic_read_u64(&entry->lent_pages);
 	}
-	SpinLockRelease(&g_shmem->lock);
+	SpinLockRelease(&worker_shmem->lock);
 	return found;
 }
 
@@ -1731,12 +1732,12 @@ DispatchParameters(ParamListInfo params) {
 
 bool
 InDuckdbWorker() {
-	return g_in_worker;
+	return in_worker;
 }
 
 bool
 OnWorkerMainThread() {
-	return g_in_worker && std::this_thread::get_id() == g_main_thread;
+	return in_worker && std::this_thread::get_id() == main_thread;
 }
 
 bool

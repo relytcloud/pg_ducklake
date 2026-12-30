@@ -84,10 +84,10 @@ public:
 namespace pgducklake {
 
 // Raw pointer: deleted only when initialization fails, never at process exit.
-static duckdb::DuckDB *g_database = nullptr;
-static duckdb::unique_ptr<duckdb::Connection> g_connection;
+static duckdb::DuckDB *worker_database = nullptr;
+static duckdb::unique_ptr<duckdb::Connection> base_connection;
 // False once a SERVER or USER MAPPING changed: the next WorkerConnection() loads the secrets again.
-static bool g_secrets_valid = false;
+static bool secrets_valid = false;
 
 // Stops a statement that DuckDB still executes or that failed, and destroys its result.
 static void
@@ -229,12 +229,12 @@ InitializeDatabase() {
 		// Block signals before initializing DuckDB to ensure signal is handled by the Postgres main thread only
 		pgducklake::ThreadSignalBlockGuard guard;
 		duckdb_register_static_extensions();
-		g_database = new duckdb::DuckDB(std::string(), &config);
+		worker_database = new duckdb::DuckDB(std::string(), &config);
 	}
 
-	g_connection = duckdb::make_uniq<duckdb::Connection>(*g_database);
+	base_connection = duckdb::make_uniq<duckdb::Connection>(*worker_database);
 
-	auto &context = *g_connection->context;
+	auto &context = *base_connection->context;
 
 	QueryOrThrow(context, "SET TimeZone =" + duckdb::KeywordHelper::WriteQuotedAndEscaped(pg_time_zone, '\''));
 
@@ -246,12 +246,12 @@ InitializeDatabase() {
 	DuckDBQueryOrThrow(context, "SET autoinstall_known_extensions = true");
 	DuckDBQueryOrThrow(context, "SET autoload_known_extensions = true");
 
-	g_database->LoadStaticExtension<duckdb::DucklakeExtension>();
-	g_database->LoadStaticExtension<PostgresScannerExtension>();
+	worker_database->LoadStaticExtension<duckdb::DucklakeExtension>();
+	worker_database->LoadStaticExtension<PostgresScannerExtension>();
 	// postgres_scanner's thread-local cache can pin every pooled connection to
 	// DuckDB scheduler threads, starving later binder work on the session threads.
 	DuckDBQueryOrThrow(context, "SET pg_pool_enable_thread_local_cache = false");
-	g_database->LoadStaticExtension<PgDucklakeExtension>();
+	worker_database->LoadStaticExtension<PgDucklakeExtension>();
 
 	// The worker can start before its database has a DuckLake; it attaches once there is one.
 	if (PgDuckLakeMetadataManager::IsInitialized()) {
@@ -262,26 +262,26 @@ InitializeDatabase() {
 duckdb::DuckDB &
 WorkerDatabase() {
 	Assert(pgducklake::InDuckdbWorker());
-	if (g_database) {
-		return *g_database;
+	if (worker_database) {
+		return *worker_database;
 	}
 	// A half-configured instance must not stay around: later queries would run without the settings not applied yet.
 	try {
 		InitializeDatabase();
 	} catch (...) {
-		g_connection = nullptr;
-		delete g_database;
-		g_database = nullptr;
+		base_connection = nullptr;
+		delete worker_database;
+		worker_database = nullptr;
 		throw;
 	}
-	auto &context = *g_connection->context;
+	auto &context = *base_connection->context;
 	SetWorkerThreads(context);
 	// The worker is one process, so the limit of a process on temporary files is its limit too.
 	if (temp_file_limit >= 0) {
 		DuckDBQueryOrThrow(context,
 		                   duckdb::StringUtil::Format("SET GLOBAL max_temp_directory_size = '%dKiB'", temp_file_limit));
 	}
-	return *g_database;
+	return *worker_database;
 }
 
 /* METADATA_CATALOG points the metadata connection's search path at the
@@ -291,7 +291,7 @@ WorkerDatabase() {
 void
 AttachWorkerDuckLake() {
 	// The attach reads DuckLake metadata over SPI, so no scheduler thread may take its tasks.
-	auto &instance = *g_database->instance;
+	auto &instance = *worker_database->instance;
 	auto &scheduler = duckdb::TaskScheduler::GetScheduler(instance);
 	auto &config = duckdb::DBConfig::GetConfig(instance);
 	auto external_threads = duckdb::Settings::Get<duckdb::ExternalThreadsSetting>(config);
@@ -303,7 +303,7 @@ AttachWorkerDuckLake() {
 	};
 	set_threads(1);
 	try {
-		DuckDBQueryOrThrow(*g_connection->context,
+		DuckDBQueryOrThrow(*base_connection->context,
 		                   "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " PGDUCKLAKE_DUCKDB_CATALOG
 		                   " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED
 		                   ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG ")");
@@ -319,15 +319,15 @@ AttachWorkerDuckLake() {
 duckdb::Connection &
 WorkerConnection() {
 	WorkerDatabase();
-	auto &context = *g_connection->context;
+	auto &context = *base_connection->context;
 	if (azure_transport_option_type && azure_transport_option_type[0] != '\0' &&
-	    g_database->ExtensionIsLoaded("azure")) {
+	    worker_database->ExtensionIsLoaded("azure")) {
 		DuckDBQueryOrThrow(context, "SET azure_transport_option_type = " +
 		                                duckdb::KeywordHelper::WriteQuoted(azure_transport_option_type));
 	}
 
 	// Re-emit S3/Azure secrets from the catalog when a SERVER/USER MAPPING changed.
-	if (!g_secrets_valid) {
+	if (!secrets_valid) {
 		auto secrets =
 		    QueryOrThrow(context, "SELECT name FROM duckdb_secrets() WHERE name LIKE 'pgducklake_secret_%';");
 		while (auto chunk = secrets->Fetch()) {
@@ -340,14 +340,14 @@ WorkerConnection() {
 		foreach (lc, queries) {
 			QueryOrThrow(context, (const char *)lfirst(lc));
 		}
-		g_secrets_valid = true;
+		secrets_valid = true;
 	}
-	return *g_connection;
+	return *base_connection;
 }
 
 void
 InvalidateWorkerSecrets() {
-	g_secrets_valid = false;
+	secrets_valid = false;
 }
 
 duckdb::unique_ptr<duckdb::QueryResult>

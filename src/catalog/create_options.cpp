@@ -21,7 +21,7 @@ namespace pgducklake {
 
 namespace {
 
-PendingCreateOptions g_pending;
+PendingCreateOptions pending_create_options;
 
 constexpr const char *kNamespace = "ducklake";
 constexpr const char *kTablePath = "table_path";
@@ -88,21 +88,21 @@ StripDucklakeCreateOptions(List **options_ref) {
 	}
 
 	parsed.present = true;
-	g_pending = std::move(parsed);
+	pending_create_options = std::move(parsed);
 	*options_ref = options;
 	return true;
 }
 
 PendingCreateOptions
 TakePendingCreateOptions() {
-	PendingCreateOptions out = std::move(g_pending);
-	g_pending = PendingCreateOptions {};
+	PendingCreateOptions out = std::move(pending_create_options);
+	pending_create_options = PendingCreateOptions {};
 	return out;
 }
 
 void
 ClearPendingCreateOptions() {
-	g_pending = PendingCreateOptions {};
+	pending_create_options = PendingCreateOptions {};
 }
 
 } // namespace pgducklake
