@@ -635,6 +635,26 @@ CreatesDucklakeTable(CreateStmt *stmt) {
 	return stmt->partspec == NULL && IsDucklakeAccessMethod(NULL);
 }
 
+/* Turns COPY rel [(columns)] TO into COPY (SELECT columns FROM rel) TO. */
+static void
+CopyRelationAsQuery(CopyStmt *stmt) {
+	List *columns = stmt->attlist ? stmt->attlist : list_make1(makeNode(A_Star));
+	SelectStmt *select = makeNode(SelectStmt);
+	foreach_ptr(Node, name, columns) {
+		ColumnRef *column = makeNode(ColumnRef);
+		column->fields = list_make1(name);
+		column->location = -1;
+		ResTarget *target = makeNode(ResTarget);
+		target->val = (Node *)column;
+		target->location = -1;
+		select->targetList = lappend(select->targetList, target);
+	}
+	select->fromClause = list_make1(stmt->relation);
+	stmt->query = (Node *)select;
+	stmt->relation = NULL;
+	stmt->attlist = NIL;
+}
+
 /* CREATE VIEW over a duckdb_row-returning function would store a single
  * duckdb_row column, losing the schema. Plan the body via DuckDB to learn
  * the real columns and rewrite it to typed subscripts over duckdb_query(). */
@@ -772,19 +792,26 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 		}
 	}
 
-	/* COPY <ducklake_table> FROM STDIN -- handle before pg_duckdb rejects it */
-	if (IsA(parsetree, CopyStmt)) {
+	if (IsA(parsetree, CopyStmt) && castNode(CopyStmt, parsetree)->relation) {
 		CopyStmt *copy_stmt = castNode(CopyStmt, parsetree);
-		if (copy_stmt->is_from && copy_stmt->filename == NULL && copy_stmt->relation) {
-			Relation rel = table_openrv(copy_stmt->relation, AccessShareLock);
-			bool is_ducklake = pgducklake::IsDucklakeRelation(rel);
-			table_close(rel, AccessShareLock);
-			if (is_ducklake) {
-				uint64 processed = pgducklake::DucklakeCopyFromStdin(copy_stmt, query_string);
-				if (qc)
-					SetQueryCompletion(qc, CMDTAG_COPY, processed);
-				return;
+		Relation rel = table_openrv(copy_stmt->relation, AccessShareLock);
+		bool is_ducklake = pgducklake::IsDucklakeRelation(rel);
+		table_close(rel, AccessShareLock);
+		/* COPY <ducklake_table> FROM STDIN -- handle before pg_duckdb rejects it */
+		if (is_ducklake && copy_stmt->is_from && copy_stmt->filename == NULL) {
+			uint64 processed = pgducklake::DucklakeCopyFromStdin(copy_stmt, query_string);
+			if (qc)
+				SetQueryCompletion(qc, CMDTAG_COPY, processed);
+			return;
+		}
+		/* COPY <ducklake_table> TO would scan the table access method, which holds no rows. */
+		if (is_ducklake && !copy_stmt->is_from) {
+			if (read_only_tree) {
+				pstmt = (PlannedStmt *)copyObjectImpl(pstmt);
+				parsetree = pstmt->utilityStmt;
+				read_only_tree = false;
 			}
+			CopyRelationAsQuery(castNode(CopyStmt, parsetree));
 		}
 	}
 

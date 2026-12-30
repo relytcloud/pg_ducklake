@@ -42,7 +42,7 @@ See also the upstream
 
 | Gap | Cause |
 |---|---|
-| `SELECT`, `UPDATE` and `DELETE` ignore table privileges, column privileges and row-level security | `pgducklake::PlanNode()` sets `permInfos = NULL` in the plan, so the executor checks nothing, and the worker reads DuckLake data without consulting PostgreSQL privileges |
+| `SELECT`, `COPY <table> TO`, `UPDATE` and `DELETE` ignore table privileges, column privileges and row-level security | `pgducklake::PlanNode()` sets `permInfos = NULL` in the plan, so the executor checks nothing, and the worker reads DuckLake data without consulting PostgreSQL privileges |
 | `ducklake.time_travel()` ignores table privileges | The table is an argument, not a range table entry |
 | `ducklake_reader` members can change the catalog | All three roles have full privileges on the metadata tables (the worker reads and writes them as the calling role), so a reader can call `ducklake.set_option()` or modify the metadata tables directly. This includes the paths stored there: a member can point a table, a data file or a file scheduled for deletion at any local path. Its own statements still cannot use that path, but the statements of a role with file roles and the maintenance worker will (see [Server files](#server-files)) |
 | `ducklake_writer` members cannot `UPDATE` or `DELETE` rows that are stored in data files | The statement fails at commit with `permission denied for schema ducklake`; rows that are still inlined can be changed |

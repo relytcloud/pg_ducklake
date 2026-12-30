@@ -18,6 +18,7 @@ test: insert_values
 test: insert_values_stable
 test: native_producer_semantics
 test: copy_from
+test: copy_to
 test: insert_cte
 test: insert_postgres_table
 test: toast_scan
