@@ -465,12 +465,8 @@ DucklakeImportForeignSchema(ImportForeignSchemaStmt *stmt, Oid serverOid) {
 	return commands;
 }
 
-static ProcessUtility_hook_type prev_fdw_process_utility_hook = NULL;
-
-static void
-DucklakeFdwUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only_tree, ProcessUtilityContext context,
-                       ParamListInfo params, struct QueryEnvironment *query_env, DestReceiver *dest,
-                       QueryCompletion *qc) {
+void
+pgducklake::PrepareForeignUtility(PlannedStmt *&pstmt, bool &read_only_tree) {
 	if (pstmt->utilityStmt && IsA(pstmt->utilityStmt, CreateForeignTableStmt)) {
 		auto *cft = castNode(CreateForeignTableStmt, pstmt->utilityStmt);
 
@@ -496,8 +492,6 @@ DucklakeFdwUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_o
 	if (pstmt->utilityStmt) {
 		pgducklake::CaptureSecretServer(pstmt->utilityStmt);
 	}
-
-	prev_fdw_process_utility_hook(pstmt, query_string, read_only_tree, context, params, query_env, dest, qc);
 }
 
 /* Minimal FDW callbacks; execution goes through DuckDB. */
@@ -621,13 +615,3 @@ DECLARE_PG_FUNCTION(ducklake_fdw_validator) {
 }
 
 } // extern "C"
-
-namespace pgducklake {
-
-void
-InitFDW() {
-	prev_fdw_process_utility_hook = ProcessUtility_hook ? ProcessUtility_hook : standard_ProcessUtility;
-	ProcessUtility_hook = DucklakeFdwUtilityHook;
-}
-
-} // namespace pgducklake

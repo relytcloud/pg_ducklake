@@ -2,7 +2,6 @@
  * pgducklake.cpp -- PostgreSQL extension bootstrap entry points.
  */
 
-#include "pgducklake/catalog/ducklake_fdw.hpp"
 #include "pgducklake/catalog/ducklake_secret.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/guc.hpp"
@@ -144,7 +143,6 @@ _PG_init(void) {
 	pgducklake::RegisterDirectInsertNode();
 	pgducklake::InitHooks();
 	pgducklake::InitXactCallbacks();
-	pgducklake::InitFDW();
 	pgducklake::InitSecrets();
 	pgducklake::InitVolatileBuffer();
 }

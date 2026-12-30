@@ -700,6 +700,8 @@ RewriteDuckdbRowViewStmt(ViewStmt *stmt, PlannedStmt *pstmt, const char *query_s
 static void
 DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only_tree, ProcessUtilityContext context,
                     ParamListInfo params, struct QueryEnvironment *query_env, DestReceiver *dest, QueryCompletion *qc) {
+	pgducklake::PrepareForeignUtility(pstmt, read_only_tree);
+
 	if (IsCommitUtilityStmt(pstmt) && pgducklake::WorkerTransactionOpen()) {
 		try {
 			pgducklake::CommitWorkerTransaction();
