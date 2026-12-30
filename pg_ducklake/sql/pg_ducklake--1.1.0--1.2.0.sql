@@ -144,12 +144,12 @@ CREATE FUNCTION ducklake._sync_adopted_catalog()
 -- The earlier scripts grant the predefined roles access to schema ducklake only.
 DO $$
 DECLARE
-    adopted boolean := ducklake._sync_adopted_catalog();
     metadata_tables text;
     metadata_schema text := ducklake.metadata_schema();
     superuser_role text := current_setting('ducklake.superuser_role');
     role_name text;
 BEGIN
+    PERFORM ducklake._sync_adopted_catalog();
     IF metadata_schema = 'ducklake' THEN
         RETURN;
     END IF;
@@ -166,9 +166,8 @@ BEGIN
         IF role_name != '' AND EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = role_name) THEN
             EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', metadata_schema, role_name);
             EXECUTE format('GRANT ALL ON %s TO %I', metadata_tables, role_name);
-            IF NOT adopted THEN
-                EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT ALL ON TABLES TO %I', metadata_schema, role_name);
-            END IF;
+            -- Also for an adopted catalog: other clients keep adding inlined data tables to it.
+            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT ALL ON TABLES TO %I', metadata_schema, role_name);
         END IF;
     END LOOP;
     IF superuser_role != '' AND EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = superuser_role) THEN

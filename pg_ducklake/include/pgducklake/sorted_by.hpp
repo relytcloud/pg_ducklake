@@ -28,7 +28,8 @@ struct SortedIndexCreate {
 };
 
 // Requires an active SPI connection with syncing_from_metadata = true.
-void SyncSortedIndexes(const std::vector<SortedIndexCreate> &creates, const std::vector<Oid> &resets);
+void SyncSortedIndexes(const std::vector<SortedIndexCreate> &creates, const std::vector<Oid> &resets,
+                       bool from_catalog = false);
 
 void CreateSortedIndexForTable(Oid relid, const char *sort_spec);
 void DropSortedIndexForTable(Oid relid);

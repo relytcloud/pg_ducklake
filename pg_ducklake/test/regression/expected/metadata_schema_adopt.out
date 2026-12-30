@@ -68,7 +68,8 @@ CREATE SCHEMA main;
 CREATE TABLE main.items (id int);
 CREATE EXTENSION pg_ducklake;
 ERROR:  relation "main.items" already exists, but the DuckLake catalog has a table with this name
-CONTEXT:  PL/pgSQL function inline_code_block line 3 during statement block local variable initialization
+CONTEXT:  SQL statement "SELECT ducklake._sync_adopted_catalog()"
+PL/pgSQL function inline_code_block line 8 at PERFORM
 DROP TABLE main.items;
 CREATE EXTENSION pg_ducklake;
 SELECT ducklake.metadata_schema();

@@ -25,6 +25,7 @@ extern "C" {
 #include "access/amapi.h"
 #include "access/relation.h"
 #include "access/reloptions.h"
+#include "access/xact.h"
 #include "catalog/index.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_am.h"
@@ -34,11 +35,13 @@ extern "C" {
 #include "nodes/parsenodes.h"
 #include "nodes/pathnodes.h"
 #include "nodes/value.h"
+#include "parser/parser.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
+#include "utils/resowner.h"
 #include "utils/selfuncs.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
@@ -483,9 +486,45 @@ FindSortedIndexDrops(DropStmt *drop) {
 	return result;
 }
 
-/* Caller must have an active SPI connection and syncing_from_metadata = true. */
+/* Runs a CREATE INDEX whose sort keys come from the catalog. They must form one index statement and
+ * nothing else; a key that PostgreSQL cannot index is skipped with a warning. */
+static void
+CreateSortedIndexFromCatalog(const char *sql) {
+	MemoryContext oldcontext = CurrentMemoryContext;
+	ResourceOwner oldowner = CurrentResourceOwner;
+
+	BeginInternalSubTransaction(NULL);
+	MemoryContextSwitchTo(oldcontext);
+	PG_TRY();
+	{
+		List *statements = raw_parser(sql, RAW_PARSE_DEFAULT);
+		if (list_length(statements) != 1 || !IsA(linitial_node(RawStmt, statements)->stmt, IndexStmt))
+			ereport(ERROR, (errcode(ERRCODE_SYNTAX_ERROR), errmsg("the sort key is not a list of index expressions")));
+		int ret = SPI_exec(sql, 0);
+		if (ret != SPI_OK_UTILITY)
+			elog(ERROR, "SPI_exec CREATE INDEX failed: %s", SPI_result_code_string(ret));
+		ReleaseCurrentSubTransaction();
+	}
+	PG_CATCH();
+	{
+		MemoryContextSwitchTo(oldcontext);
+		ErrorData *edata = CopyErrorData();
+		FlushErrorState();
+		RollbackAndReleaseCurrentSubTransaction();
+		ereport(WARNING, (errcode(edata->sqlerrcode), errmsg("skipped the sorted index of a DuckLake sort key: %s",
+		                                                     edata->message),
+		                  errdetail("Statement: %s", sql)));
+		FreeErrorData(edata);
+	}
+	PG_END_TRY();
+	MemoryContextSwitchTo(oldcontext);
+	CurrentResourceOwner = oldowner;
+}
+
+/* from_catalog: the sort keys were read from the metadata tables, not given by the caller's own statement.
+ * Caller must have an active SPI connection and syncing_from_metadata = true. */
 void
-SyncSortedIndexes(const std::vector<SortedIndexCreate> &creates, const std::vector<Oid> &resets) {
+SyncSortedIndexes(const std::vector<SortedIndexCreate> &creates, const std::vector<Oid> &resets, bool from_catalog) {
 	Oid sorted_am_oid = get_am_oid(PGDUCKLAKE_SORTED_AM, true);
 	if (!OidIsValid(sorted_am_oid))
 		return;
@@ -521,6 +560,10 @@ SyncSortedIndexes(const std::vector<SortedIndexCreate> &creates, const std::vect
 		char *sql = psprintf("CREATE INDEX ON %s.%s USING ducklake_sorted (%s)", quote_identifier(schema_name),
 		                     quote_identifier(table_name), action.sort_spec.c_str());
 		elog(DEBUG1, "Sorted index sync: %s", sql);
+		if (from_catalog) {
+			CreateSortedIndexFromCatalog(sql);
+			continue;
+		}
 		int ret = SPI_exec(sql, 0);
 		if (ret != SPI_OK_UTILITY)
 			elog(ERROR, "SPI_exec CREATE INDEX failed: %s", SPI_result_code_string(ret));
@@ -656,7 +699,7 @@ SyncSortKeys(const char *sid) {
 	}
 
 	if (!sid) {
-		SyncSortedIndexes(sort_creates, {});
+		SyncSortedIndexes(sort_creates, {}, /*from_catalog=*/true);
 		return;
 	}
 
@@ -699,7 +742,7 @@ SyncSortKeys(const char *sid) {
 		}
 	}
 
-	SyncSortedIndexes(sort_creates, sort_resets);
+	SyncSortedIndexes(sort_creates, sort_resets, /*from_catalog=*/true);
 }
 
 } // namespace pgducklake
