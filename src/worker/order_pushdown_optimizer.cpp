@@ -1,7 +1,5 @@
 #include "pgducklake/worker/order_pushdown_optimizer.hpp"
 #include "pgducklake/pg/guards.hpp"
-#include "pgducklake/pg/logger.hpp"
-#include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/worker/postgres_scan.hpp"
 
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -239,14 +237,6 @@ ResolveColumnIndex(Expression &expr, LogicalOperator &input, LogicalGet &get, du
 	return ExtractColumnIndex(expr, get, column_index);
 }
 
-// Worker threads must not call into PostgreSQL.
-#define pushdown_log(...)                                                                                              \
-	do {                                                                                                               \
-		if (!InDuckdbWorker()) {                                                                                       \
-			pd_log(DEBUG2, __VA_ARGS__);                                                                               \
-		}                                                                                                              \
-	} while (0)
-
 static bool
 TryPushdownOrder(duckdb::ClientContext &context, unique_ptr<LogicalOperator> &op) {
 	// Pushdown is unconditional but narrow: it only fires when a btree index can
@@ -299,7 +289,6 @@ TryPushdownOrder(duckdb::ClientContext &context, unique_ptr<LogicalOperator> &op
 	for (auto &order_node : *orders) {
 		duckdb::idx_t column_index;
 		if (!ResolveColumnIndex(*order_node.expression, *child, get, column_index)) {
-			pushdown_log("(PGDuckDB/OrderPushdown) Unable to map ORDER BY expression to Postgres column");
 			return false;
 		}
 		if (column_index >= column_ids.size()) {
@@ -318,11 +307,8 @@ TryPushdownOrder(duckdb::ClientContext &context, unique_ptr<LogicalOperator> &op
 		order_attrs.push_back(static_cast<AttrNumber>(column_id.GetPrimaryIndex() + 1));
 	}
 	if (!PostgresScanIndexSupportsOrder(context, *bind_data, order_attrs, new_orders)) {
-		pushdown_log("(PGDuckDB/OrderPushdown) Skipping pushdown: no matching index found for ORDER BY");
 		return false;
 	}
-	pushdown_log("(PGDuckDB/OrderPushdown) Pushing %zu ORDER BY key(s)%s to Postgres scan", new_orders.size(),
-	             limit.IsValid() ? " + LIMIT" : "");
 	bind_data->order_bys = std::move(new_orders);
 	bind_data->limit = limit;
 	bind_data->offset = offset;

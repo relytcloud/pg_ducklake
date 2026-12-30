@@ -40,8 +40,7 @@ DECLARE_PG_FUNCTION(ducklake_snapshot_trigger) {
 
 	TriggerData *trigdata = (TriggerData *)fcinfo->context;
 
-	/* skip_snapshot_sync paths have no DDL to reverse-sync and may run on a DuckDB
-	 * worker thread (PG's InterruptHoldoffCount is not thread-safe); enable_metadata_sync
+	/* skip_snapshot_sync paths have no DDL to reverse-sync; enable_metadata_sync
 	 * off opts out of the per-commit sync overhead. */
 	if (pgducklake::skip_snapshot_sync || !pgducklake::enable_metadata_sync) {
 		return PointerGetDatum(trigdata->tg_trigtuple);

@@ -53,9 +53,6 @@ extern "C" {
 #include "utils/syscache.h"
 }
 
-// pg/process_lock.hpp transitively pulls postgres.h, so it follows the PG header block.
-#include "pgducklake/pg/process_lock.hpp"
-
 namespace pgducklake {
 static duckdb::StatementType
 ConvertSPIResultToDuckStatementType(int result) {
@@ -280,9 +277,6 @@ static duckdb::unique_ptr<duckdb::QueryResult>
 CreateSPIResult(const duckdb::string &query) {
 	elog(DEBUG1, "Creating SPI result for query: %s", query.c_str());
 
-	std::lock_guard<std::recursive_mutex> lock(pgducklake::GlobalProcessLock::GetLock());
-	pgducklake::PostgresScopedStackReset scoped_stack_reset;
-
 	try {
 		SpiConnectionScope spi;
 		ActiveSnapshotScope snapshot;
@@ -316,8 +310,7 @@ ExecuteMetadataCommitBody(const duckdb::string *query_ptr) {
 	bool had_error = false;
 	int ret;
 
-	/* Skip the snapshot sync trigger: nothing to reverse-sync, and it crashes on a DuckDB worker thread
-	 * (PG's InterruptHoldoffCount is not thread-safe). */
+	/* Skip the snapshot sync trigger: nothing to reverse-sync. */
 	bool save_skip_snapshot_sync = skip_snapshot_sync;
 	skip_snapshot_sync = true;
 	PG_TRY();
@@ -345,9 +338,6 @@ ExecuteMetadataCommitBody(const duckdb::string *query_ptr) {
 duckdb::unique_ptr<duckdb::QueryResult>
 ExecuteMetadataCommitLocally(const duckdb::string &query) {
 	elog(DEBUG1, "ExecuteMetadataCommitLocally: %s", query.c_str());
-
-	std::lock_guard<std::recursive_mutex> lock(pgducklake::GlobalProcessLock::GetLock());
-	pgducklake::PostgresScopedStackReset scoped_stack_reset;
 
 	SpiConnectionScope spi;
 	// PRE_COMMIT of a pipelined implicit txn (extended protocol) has no active snapshot; SPI needs one pushed.
@@ -643,8 +633,6 @@ FetchCursorBody(CursorFetch *fetch) {
 
 void
 FetchCursor(RowsReply &reply, const duckdb::string &sql, bool table_read, uint64_t owner) {
-	std::lock_guard<std::recursive_mutex> lock(pgducklake::GlobalProcessLock::GetLock());
-	pgducklake::PostgresScopedStackReset scoped_stack_reset;
 
 	bool opens = reply.cursor == 0;
 	CursorFetch fetch = {&reply, &sql, table_read, owner};
@@ -751,7 +739,6 @@ HasCursorsLocally(uint64_t owner) {
 
 void
 CloseCursorsLocally(uint64_t owner) {
-	std::lock_guard<std::recursive_mutex> lock(pgducklake::GlobalProcessLock::GetLock());
 	duckdb::vector<Portal> portals;
 	for (auto &entry : local_cursors) {
 		if (entry.second->owner == owner) {
@@ -763,7 +750,7 @@ CloseCursorsLocally(uint64_t owner) {
 	}
 }
 
-/* SPI is reachable only from the worker's main thread while it primes the engine or refreshes secrets. */
+/* Outside a session the engine reaches PostgreSQL only on the worker's main thread, while it attaches a DuckLake. */
 static void
 RequireWorkerSpiAccess() {
 	if (!(pgducklake::OnWorkerMainThread() && IsTransactionState())) {
@@ -1029,8 +1016,6 @@ EnsureSnapshotTriggerBody() {
 /* Raw SPI: runs inside DuckDB's ATTACH path, where re-entering DuckDB would recurse infinitely. */
 void
 PgDuckLakeMetadataManager::EnsureSnapshotTrigger() {
-	std::lock_guard<std::recursive_mutex> lock(pgducklake::GlobalProcessLock::GetLock());
-	pgducklake::PostgresScopedStackReset scoped_stack_reset;
 
 	SpiConnectionScope spi;
 	ActiveSnapshotScope snapshot;
@@ -1056,6 +1041,7 @@ PgDuckLakeMetadataManager::MetadataExists() {
 		return result->Fetch() != nullptr;
 	}
 	// Base MetadataExists probes ducklake_metadata, aborting the PG txn when absent; scan pg_class instead.
+	RequireWorkerSpiAccess();
 	bool initialized = IsInitialized();
 	if (initialized)
 		EnsureSnapshotTrigger();
@@ -1083,6 +1069,7 @@ PgDuckLakeMetadataManager::InitializeDuckLake(bool has_explicit_schema, duckdb::
 		}
 		return;
 	}
+	RequireWorkerSpiAccess();
 	EnsureSnapshotTrigger();
 }
 

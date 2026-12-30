@@ -17,7 +17,6 @@
 #include "pgducklake/constants.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/pg/guards.hpp"
-#include "pgducklake/pg/process_lock.hpp"
 #include "pgducklake/pg/relations.hpp"
 #include "pgducklake/pg/wrappers.hpp"
 #include "pgducklake/planner/planner.hpp"
@@ -518,7 +517,6 @@ DescribeTable(const std::string &request) {
 	uint64_t cardinality = 0;
 	std::string frame;
 	try {
-		std::lock_guard<std::recursive_mutex> lock(pgducklake::GlobalProcessLock::GetLock());
 		std::string rest;
 		RequestedRelation relation(request, rest);
 		duckdb::CreateTableInfo info;
@@ -541,7 +539,6 @@ DescribeTable(const std::string &request) {
 std::string
 IndexSupportsOrder(const std::string &request) {
 	try {
-		std::lock_guard<std::recursive_mutex> lock(pgducklake::GlobalProcessLock::GetLock());
 		std::string keys;
 		RequestedRelation relation(request, keys);
 		duckdb::vector<AttrNumber> order_attrs;

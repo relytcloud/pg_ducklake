@@ -10,9 +10,6 @@
 #include <duckdb/planner/table_filter_set.hpp>
 
 #include "pgducklake/worker/postgres_scan.hpp"
-#include "pgducklake/pg/guards.hpp"
-#include "pgducklake/pg/logger.hpp"
-#include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/worker/order_pushdown_optimizer.hpp"
 
 #include <numeric>
@@ -21,15 +18,6 @@
 namespace pgducklake {
 
 namespace {
-
-inline std::optional<duckdb::string>
-UnsupportedExpression(const char *reason, const duckdb::Expression &expr) {
-	// Worker threads must not call into PostgreSQL.
-	if (!InDuckdbWorker()) {
-		pd_log(DEBUG1, "Unsupported %s: %s", reason, expr.ToString().c_str());
-	}
-	return std::nullopt;
-}
 
 std::optional<duckdb::string> ExpressionToString(const duckdb::Expression &expr, const duckdb::string &column_name);
 
@@ -86,26 +74,26 @@ FuncToLikeString(const duckdb::string &func_name, const duckdb::BoundFunctionExp
                  const duckdb::string &column_name) {
 	auto &children = func_expr.GetChildren();
 	if (children.size() < 2 || children.size() > 3) {
-		return UnsupportedExpression("function arg count", func_expr);
+		return std::nullopt;
 	}
 
 	auto &haystack = *children[0];
 	auto &needle = *children[1];
 
 	if (haystack.GetReturnType() != duckdb::LogicalTypeId::VARCHAR) {
-		return UnsupportedExpression("type for haystack", haystack);
+		return std::nullopt;
 	}
 
 	auto haystack_str = ExpressionToString(haystack, column_name);
 	if (!haystack_str) {
-		return UnsupportedExpression("haystack expression", haystack);
+		return std::nullopt;
 	}
 
 	auto needle_str = func_name == "like_escape" || func_name == "ilike_escape"
 	                      ? ExpressionToString(needle, column_name)
 	                      : FuncArgToLikeString(func_name, needle);
 	if (!needle_str) {
-		return UnsupportedExpression("needle expression", needle);
+		return std::nullopt;
 	}
 
 	std::ostringstream oss;
@@ -122,7 +110,7 @@ FuncToLikeString(const duckdb::string &func_name, const duckdb::BoundFunctionExp
 		auto &escape_char = *children[2];
 		auto escape_str = ExpressionToString(escape_char, column_name);
 		if (!escape_str) {
-			return UnsupportedExpression("escape character expression", escape_char);
+			return std::nullopt;
 		} else if (*escape_str != "'\\'") {
 			oss << " ESCAPE " << *escape_str;
 		}
@@ -137,7 +125,7 @@ ExpressionToString(const duckdb::Expression &expr, const duckdb::string &column_
 		auto &not_expr = expr.Cast<duckdb::BoundOperatorExpression>();
 		auto arg_str = ExpressionToString(*not_expr.GetChildren()[0], column_name);
 		if (!arg_str) {
-			return UnsupportedExpression("child expression in", expr);
+			return std::nullopt;
 		}
 		return "NOT (" + *arg_str + ")";
 	}
@@ -147,7 +135,7 @@ ExpressionToString(const duckdb::Expression &expr, const duckdb::string &column_
 		auto &is_null_expr = expr.Cast<duckdb::BoundOperatorExpression>();
 		auto arg_str = ExpressionToString(*is_null_expr.GetChildren()[0], column_name);
 		if (!arg_str) {
-			return UnsupportedExpression("child expression in", expr);
+			return std::nullopt;
 		}
 		auto operator_str =
 		    (expr.GetExpressionType() == duckdb::ExpressionType::OPERATOR_IS_NULL ? "IS NULL" : "IS NOT NULL");
@@ -159,13 +147,13 @@ ExpressionToString(const duckdb::Expression &expr, const duckdb::string &column_
 		auto &children = expr.Cast<duckdb::BoundOperatorExpression>().GetChildren();
 		auto arg_str = ExpressionToString(*children[0], column_name);
 		if (!arg_str) {
-			return UnsupportedExpression("child expression in", expr);
+			return std::nullopt;
 		}
 		duckdb::vector<duckdb::string> values;
 		for (idx_t i = 1; i < children.size(); i++) {
 			auto value_str = ExpressionToString(*children[i], column_name);
 			if (!value_str) {
-				return UnsupportedExpression("child expression in", expr);
+				return std::nullopt;
 			}
 			values.emplace_back(*value_str);
 		}
@@ -185,7 +173,7 @@ ExpressionToString(const duckdb::Expression &expr, const duckdb::string &column_
 		auto arg0_str = ExpressionToString(duckdb::BoundComparisonExpression::Left(comp_expr), column_name);
 		auto arg1_str = ExpressionToString(duckdb::BoundComparisonExpression::Right(comp_expr), column_name);
 		if (!arg0_str || !arg1_str) {
-			return UnsupportedExpression("child expression in", expr);
+			return std::nullopt;
 		}
 		return "(" + *arg0_str + " " + duckdb::ExpressionTypeToOperator(expr.GetExpressionType()) + " " + *arg1_str +
 		       ")";
@@ -197,7 +185,7 @@ ExpressionToString(const duckdb::Expression &expr, const duckdb::string &column_
 		auto lower_str = ExpressionToString(duckdb::BoundBetweenExpression::LowerBound(between_expr), column_name);
 		auto upper_str = ExpressionToString(duckdb::BoundBetweenExpression::UpperBound(between_expr), column_name);
 		if (!input_str || !lower_str || !upper_str) {
-			return UnsupportedExpression("child expression in", expr);
+			return std::nullopt;
 		}
 
 		auto lower_comp = duckdb::BoundBetweenExpression::LowerComparisonType(between_expr);
@@ -215,7 +203,7 @@ ExpressionToString(const duckdb::Expression &expr, const duckdb::string &column_
 		for (auto &child : comp_expr.GetChildren()) {
 			auto child_str = ExpressionToString(*child, column_name);
 			if (!child_str) {
-				return UnsupportedExpression("child expression in", expr);
+				return std::nullopt;
 			}
 			if (!query_filters.empty()) {
 				query_filters += " " + duckdb::ExpressionTypeToOperator(expr.GetExpressionType()) + " ";
@@ -237,7 +225,7 @@ ExpressionToString(const duckdb::Expression &expr, const duckdb::string &column_
 		if (func_name == "lower" || func_name == "upper") {
 			auto child_str = ExpressionToString(*children[0], column_name);
 			if (!child_str) {
-				return UnsupportedExpression("child expression in", expr);
+				return std::nullopt;
 			}
 			return func_name + "(" + *child_str + ")";
 		}
@@ -245,17 +233,17 @@ ExpressionToString(const duckdb::Expression &expr, const duckdb::string &column_
 		if ((func_name == "~~" || func_name == "!~~") && children.size() == 2 && func_expr.IsOperator()) {
 			auto &haystack = *children[0];
 			if (haystack.GetReturnType() != duckdb::LogicalTypeId::VARCHAR) {
-				return UnsupportedExpression("type for haystack", expr);
+				return std::nullopt;
 			}
 			auto child_str0 = ExpressionToString(*children[0], column_name);
 			auto child_str1 = ExpressionToString(*children[1], column_name);
 			if (!child_str0 || !child_str1) {
-				return UnsupportedExpression("child expression in", expr);
+				return std::nullopt;
 			}
 			return child_str0->append(" OPERATOR(pg_catalog." + func_name + ") ").append(*child_str1);
 		}
 
-		return UnsupportedExpression("function", expr);
+		return std::nullopt;
 	}
 
 	case duckdb::ExpressionType::BOUND_REF:
@@ -279,7 +267,7 @@ ExpressionToString(const duckdb::Expression &expr, const duckdb::string &column_
 	}
 
 	default:
-		return UnsupportedExpression("expression type", expr);
+		return std::nullopt;
 	}
 }
 

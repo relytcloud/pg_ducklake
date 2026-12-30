@@ -6,10 +6,8 @@
 
 namespace pgducklake {
 
-// Not thread-safe. Must be called under a lock.
 Relation OpenRelation(Oid relationId);
 
-// Not thread-safe. Must be called under a lock.
 void CloseRelation(Relation relation);
 
 double EstimateRelSize(Relation rel);

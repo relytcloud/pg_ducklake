@@ -22,10 +22,9 @@ extern "C" {
 #include "utils/expandeddatum.h"
 }
 
-#include "pgducklake/pg/process_lock.hpp"
 #include "pgducklake/types/detoast.hpp"
 
-/* Thread-safe ports of PG detoast logic: palloc/pfree -> duckdb_malloc/duckdb_free, toast access under lock. */
+/* Ports of PG detoast logic that allocate with duckdb_malloc instead of palloc. */
 
 namespace pgducklake {
 
@@ -129,7 +128,7 @@ ToastFetchDatum(struct varlena *attr) {
 	return result;
 }
 
-// This function is thread-safe and does not utilize the PostgreSQL memory context.
+// The result is not in a PostgreSQL memory context: free it with duckdb_free when *should_free is set.
 Datum
 DetoastPostgresDatum(struct varlena *attr, bool *should_free) {
 	struct varlena *toasted_value = nullptr;

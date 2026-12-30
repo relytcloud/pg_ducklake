@@ -34,7 +34,6 @@ extern "C" {
 }
 
 #include "pgducklake/types/detoast.hpp"
-#include "pgducklake/pg/process_lock.hpp"
 #include "pgducklake/types/array_conversion.hpp"
 
 namespace pgducklake {

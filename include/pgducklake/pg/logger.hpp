@@ -1,7 +1,5 @@
 #pragma once
 
-#include "pgducklake/pg/process_lock.hpp"
-
 #include <cstdint>
 
 #include "pgducklake/pg/cpp_only_file.hpp" // Must be last include.
@@ -44,13 +42,12 @@ namespace pgducklake {
 #define pd_prevent_errno_in_scope()
 #endif
 
-// errfinish ends with CHECK_FOR_INTERRUPTS, whose error would longjmp out of a destructor or a DuckDB thread.
+// errfinish ends with CHECK_FOR_INTERRUPTS, whose error would longjmp through C++ frames.
 #define pd_ereport_domain(elevel, domain, ...)                                                                         \
 	do {                                                                                                               \
 		pd_prevent_errno_in_scope();                                                                                   \
 		static_assert(elevel >= DEBUG5 && elevel <= WARNING_CLIENT_ONLY, "Invalid error level");                       \
 		if (message_level_is_interesting(elevel)) {                                                                    \
-			std::lock_guard<std::recursive_mutex> __pd_log_lock(pgducklake::GlobalProcessLock::GetLock());             \
 			InterruptHoldoffCount++;                                                                                   \
 			if (errstart(elevel, domain))                                                                              \
 				__VA_ARGS__, errfinish(__FILE__, __LINE__, __func__);                                                  \
