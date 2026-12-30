@@ -6,10 +6,10 @@ Guidance for AI coding assistants working in this repository.
 
 This project contains the **pg_ducklake** PostgreSQL extension:
 
-- `pg_ducklake/` -- the extension: DuckLake lakehouse tables in PostgreSQL
+- repo root -- the extension: DuckLake lakehouse tables in PostgreSQL
   (`namespace pgducklake`). Headers in `include/pgducklake/`, implementation
   in `src/`, tests in `test/`.
-- `pg_ducklake/src/pgddb/`, `pg_ducklake/include/pgddb/` -- an internal layer
+- `src/pgddb/`, `include/pgddb/` -- an internal layer
   of the extension (`namespace pgddb`) with the DuckDB plumbing that is not
   DuckLake specific: the shared DuckDB worker and its protocol, planning and
   the CustomScan node, the SQL deparser, type conversion, PG-side wrappers.
@@ -17,7 +17,7 @@ This project contains the **pg_ducklake** PostgreSQL extension:
 
 No DuckDB engine runs in a PostgreSQL backend: one background worker per
 database hosts it and every DuckDB statement is dispatched there (see
-`pg_ducklake/docs/shared_worker.md`). The library must be in
+`docs/shared_worker.md`). The library must be in
 `shared_preload_libraries`.
 
 ## Build and test
@@ -30,8 +30,7 @@ PostgreSQL is installed under the workdir (e.g.
 `PG_CONFIG=$(pwd)/pg-18/bin/pg_config`) to avoid conflicts with other
 worktrees. If neither a local nor a global pg is found, stop and ask the user.
 
-The root `Makefile` delegates to `pg_ducklake/` (`make <target>`,
-`make pg_ducklake/<target>`, or `make -C pg_ducklake <target>`).
+The root `Makefile` builds everything; run `make <target>` from the repo root.
 
 ```bash
 # macOS: prefix builds with LIBRARY_PATH="$(brew --prefix)/lib"
@@ -43,11 +42,11 @@ PG_CONFIG=<pg_config> make installcheck     # pg_ducklake regression + isolation
 PG_CONFIG=<pg_config> make check-regression TEST=basic
 PG_CONFIG=<pg_config> make check-isolation TEST=concurrent_writes
 PG_CONFIG=<pg_config> make check-e2e        # needs uv; optional dockerized RustFS
-PG_CONFIG=<pg_config> make format           # clang-format pg_ducklake src/ include/
+PG_CONFIG=<pg_config> make format           # clang-format src/ include/
 PG_CONFIG=<pg_config> make check-format
 ```
 
-pg_ducklake tests live in `pg_ducklake/test/regression/` (SQL regression),
+pg_ducklake tests live in `test/regression/` (SQL regression),
 `test/isolation/` (concurrency specs), and `test/e2e/` (external-client
 integration). Prefer regression and isolation tests to verify functionality.
 
@@ -87,7 +86,7 @@ must precede `postgres.h`.
 
 - `#pragma once` on the first line; a brief header comment only if needed.
 - No `postgres.h` in headers -- get PG structs from
-  `pg_ducklake/include/pgddb/pg/declarations.hpp` (add forward decls there).
+  `include/pgddb/pg/declarations.hpp` (add forward decls there).
   Exception: a PG type that can't be forward-declared (e.g. plain enums).
 - Don't declare what `PG_FUNCTION_INFO_V1` already declares.
 
@@ -120,13 +119,12 @@ Human documentation is organized as:
 
 ```text
 README.md
-  +-- pg_ducklake
-      +-- sql/pg_ducklake--*.sql       all SQL objects, documented inline
-      +-- docs/README.md               index of all human docs
-            +-- docs/settings.md       GUCs and DuckLake options
-            +-- docs/shared_worker.md  the DuckDB worker and what it changes for users
-            +-- docs/access_control.md
-            +-- docs/compilation.md
+  +-- sql/pg_ducklake--*.sql       all SQL objects, documented inline
+  +-- docs/README.md               index of all human docs
+        +-- docs/settings.md       GUCs and DuckLake options
+        +-- docs/shared_worker.md  the DuckDB worker and what it changes for users
+        +-- docs/access_control.md
+        +-- docs/compilation.md
 ```
 
 Every new documentation file must be linked from `docs/README.md`. Keep the
@@ -140,7 +138,7 @@ following synchronized with code:
 
 ## Gotchas
 
-- **ducklake dependency / patch structure**: `pg_ducklake/third_party/ducklake`
+- **ducklake dependency / patch structure**: `third_party/ducklake`
   is a git **submodule** pinned to a community `duckdb/ducklake` commit. Our
   divergence is **not** committed into its tree -- it lives as an ordered
   series of patch files `third_party/ducklake-NNN-<desc>.patch` that the

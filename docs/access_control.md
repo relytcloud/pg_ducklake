@@ -228,5 +228,5 @@ verifies the server file rules for each predefined role.
 ## References
 
 - [DuckLake Access Control guide](https://ducklake.select/docs/stable/duckdb/guides/access_control) -- DuckLake's native ACL model
-- `pg_ducklake/src/pgddb/pgddb_planner.cpp` -- `check_view_perms_recursive()` and `pgddb::PlanNode()`
-- `pg_ducklake/src/file_access.cpp` -- the worker's file system and the path checks
+- `src/pgddb/pgddb_planner.cpp` -- `check_view_perms_recursive()` and `pgddb::PlanNode()`
+- `src/file_access.cpp` -- the worker's file system and the path checks

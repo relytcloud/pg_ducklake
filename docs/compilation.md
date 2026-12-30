@@ -19,7 +19,7 @@ And then you can follow the instructions for your operating system below
 - **Build Tools**: Standard PostgreSQL extension build tools
 - **DuckDB Dependencies**: [DuckDB build requirements](https://duckdb.org/docs/stable/dev/building/overview.html)
 
-For full dependency details, see our [GitHub Actions workflow](../../.github/workflows/build_and_test.yaml).
+For full dependency details, see our [GitHub Actions workflow](../.github/workflows/build_and_test.yaml).
 
 ## Build Options
 
@@ -61,7 +61,7 @@ sudo apt install \
 
 DuckLake requires a newer CRoaring than Ubuntu 24.04 packages, and the bundled
 postgres_scanner needs libpq 18 or newer. As in CI, use vcpkg to install the
-versions declared in `pg_ducklake/vcpkg.json`:
+versions declared in `vcpkg.json`:
 
 ```sh
 git clone https://github.com/microsoft/vcpkg.git "$HOME/vcpkg"

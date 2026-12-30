@@ -1,8 +1,8 @@
 # TLA+ models of the shared DuckDB worker
 
 Models of three concurrency cores of the per-database DuckDB worker
-(`pg_ducklake/src/pgddb/worker/pgddb_worker.cpp`, overview in
-`pg_ducklake/include/pgddb/worker/duckdb_worker.hpp`): the handoff of one
+(`src/pgddb/worker/pgddb_worker.cpp`, overview in
+`include/pgddb/worker/duckdb_worker.hpp`): the handoff of one
 dispatched query between a backend and the worker, the worker main thread's
 pump, and the page arena that carries rows in both directions. Each action is commented with the code it
 stands for. Constants are small enough that every config finishes in minutes;
@@ -12,7 +12,7 @@ quarter of an hour.
 ## What the models do not cover
 
 The models stop at one dispatched query. Everything pg_ducklake builds on top
-of a dispatch (`pg_ducklake/src/duckdb_worker.cpp`) is unmodelled and rests on
+of a dispatch (`src/duckdb_worker.cpp`) is unmodelled and rests on
 tests alone:
 
 - the worker's DuckDB transaction that belongs to a PostgreSQL transaction:
@@ -20,7 +20,7 @@ tests alone:
   backend, rollback, and the refusal of subtransactions;
 - what a failure means beyond one dispatch: which transactions, commits and
   data files survive a lost backend, a worker exit or a crash restart
-  (`pg_ducklake/test/e2e/test_worker_failures.py`). `Abort` is a backend that
+  (`test/e2e/test_worker_failures.py`). `Abort` is a backend that
   exits cleanly; a backend killed by a signal is the `Crash` action, as
   PostgreSQL then restarts every process;
 - the one connection the worker keeps per backend, its reuse by consecutive

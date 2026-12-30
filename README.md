@@ -19,9 +19,9 @@ Native data lakehouse in PostgreSQL, powered by [DuckLake](https://ducklake.sele
 
 ## Architecture
 
-![pg_ducklake architecture](pg_ducklake/docs/architecture.svg)
+![pg_ducklake architecture](docs/architecture.svg)
 
-PostgreSQL backends plan each statement and keep the DuckLake catalog, inlined data and heap tables. Statements on DuckLake tables run in a DuckDB worker, one per database, that every session shares. Each backend talks to it through its own shared memory segment with a request ring and a response ring. The rings are the control plane: they carry the query, schemas, errors, requests and page numbers, never rows. Rows travel in a page arena, the data plane, in both directions: the worker writes result rows into pages that the backend reads in place, and the backend writes the catalog and heap rows the worker asks for into pages that the worker reads in place. The worker reads and writes the Parquet files. See [shared_worker.md](pg_ducklake/docs/shared_worker.md).
+PostgreSQL backends plan each statement and keep the DuckLake catalog, inlined data and heap tables. Statements on DuckLake tables run in a DuckDB worker, one per database, that every session shares. Each backend talks to it through its own shared memory segment with a request ring and a response ring. The rings are the control plane: they carry the query, schemas, errors, requests and page numbers, never rows. Rows travel in a page arena, the data plane, in both directions: the worker writes result rows into pages that the backend reads in place, and the backend writes the catalog and heap rows the worker asks for into pages that the worker reads in place. The worker reads and writes the Parquet files. See [shared_worker.md](docs/shared_worker.md).
 
 ## See it in action
 
@@ -94,11 +94,11 @@ shared_preload_libraries = 'pg_ducklake'
 CREATE EXTENSION pg_ducklake;
 ```
 
-_See [Building from Source](pg_ducklake/docs/compilation.md) for dependencies and detailed instructions._
+_See [Building from Source](docs/compilation.md) for dependencies and detailed instructions._
 
 ## Usecases
 
-For a detailed comparison of upstream DuckLake features and what pg_ducklake currently supports, see [DuckLake Feature Coverage](pg_ducklake/docs/ducklake_feature_coverage.md).
+For a detailed comparison of upstream DuckLake features and what pg_ducklake currently supports, see [DuckLake Feature Coverage](docs/ducklake_feature_coverage.md).
 
 ### Convert a PostgreSQL heap table into a DuckLake table
 
@@ -194,7 +194,7 @@ SELECT * FROM ducklake.cleanup_old_files();
 ```
 
 `ducklake.rewrite_data_files()` rewrites files to physically purge rows removed
-by `UPDATE`/`DELETE`. See [Settings](pg_ducklake/docs/settings.md) for the
+by `UPDATE`/`DELETE`. See [Settings](docs/settings.md) for the
 maintenance worker GUCs.
 
 ### Cloud storage credentials
@@ -223,7 +223,7 @@ for the full set of options.
 
 ## Documentation
 
-See [docs/](pg_ducklake/docs/README.md) for full documentation including SQL reference, settings, access control, and feature coverage.
+See [docs/](docs/README.md) for full documentation including SQL reference, settings, access control, and feature coverage.
 
 ## Contributing
 
