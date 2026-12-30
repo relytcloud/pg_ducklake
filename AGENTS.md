@@ -17,11 +17,11 @@ This project contains the **pg_ducklake** PostgreSQL extension:
 src/pgducklake.cpp, guc.cpp, hooks.cpp   module entry, GUCs, PostgreSQL hooks
 src/maintenance_worker.cpp               background maintenance workers
 src/worker/     the shared DuckDB worker: processes, sessions and protocol,
-                the DuckLake worker, the engine, file access rules, the scan
-                of PostgreSQL tables
+                the DuckLake worker, the engine, the metadata manager, file
+                access rules, the scan of PostgreSQL tables, time travel
 src/planner/    planner hook body, CustomScan node, SQL deparser, subscripts
 src/types/      PostgreSQL <-> DuckDB type conversion, DuckLake types, detoast
-src/catalog/    DuckLake tables and DDL, catalog sync, metadata manager,
+src/catalog/    PostgreSQL-facing objects: table AM and DDL, catalog sync,
                 table options, fdw, secrets, SQL functions
 src/write/      direct insert (native writer), volatile buffer
 src/pg/         thin PostgreSQL wrappers and guards

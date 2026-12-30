@@ -13,10 +13,10 @@
  */
 
 #include "pgducklake/catalog/functions.hpp"
-#include "pgducklake/catalog/time_travel.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/types/ducklake_types.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
+#include "pgducklake/worker/time_travel.hpp"
 
 #include <cstring>
 

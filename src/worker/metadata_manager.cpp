@@ -1,6 +1,6 @@
 /* PostgreSQL-backed DuckLake metadata manager: DuckDB metadata requests -> SQL on ducklake_* tables. */
 
-#include "pgducklake/catalog/metadata_manager.hpp"
+#include "pgducklake/worker/metadata_manager.hpp"
 #include "pgducklake/catalog/catalog_sync.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/guc.hpp"

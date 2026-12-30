@@ -1,7 +1,6 @@
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/catalog/ducklake_secret.hpp"
 #include "pgducklake/catalog/functions.hpp"
-#include "pgducklake/catalog/metadata_manager.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/pg/error_data.hpp"
@@ -9,6 +8,7 @@
 #include "pgducklake/pg/wrappers.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/worker/file_access.hpp"
+#include "pgducklake/worker/metadata_manager.hpp"
 #include "pgducklake/write/direct_insert.hpp"
 
 #include <algorithm>

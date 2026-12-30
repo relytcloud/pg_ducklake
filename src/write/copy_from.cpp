@@ -3,8 +3,8 @@
 // table_multi_insert().
 
 #include "pgducklake/write/copy_from.hpp"
-#include "pgducklake/catalog/metadata_manager.hpp"
 #include "pgducklake/types/ducklake_types.hpp"
+#include "pgducklake/worker/metadata_manager.hpp"
 #include "pgducklake/write/inline_col_stats.hpp"
 #include "pgducklake/write/native_inline_writer.hpp"
 

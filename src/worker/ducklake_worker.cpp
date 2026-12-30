@@ -14,7 +14,6 @@
 
 #include "pgducklake/catalog/ducklake_fdw.hpp"
 #include "pgducklake/catalog/functions.hpp"
-#include "pgducklake/catalog/metadata_manager.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/pg/guards.hpp"
@@ -25,6 +24,7 @@
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/worker/file_access.hpp"
+#include "pgducklake/worker/metadata_manager.hpp"
 #include "pgducklake/worker/order_pushdown_optimizer.hpp"
 #include "pgducklake/worker/postgres_scan.hpp"
 #include "pgducklake/worker/worker_protocol.hpp"
