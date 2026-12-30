@@ -147,6 +147,14 @@ CREATE TABLE sort_drop_tbl (id int, val int) USING ducklake;
 CREATE INDEX ON sort_drop_tbl USING ducklake_sorted (val);
 DROP TABLE sort_drop_tbl;
 
+-- 21. Sort keys that need quoting: mixed case, a space, a keyword, a quote
+CREATE TABLE sort_quoted ("My Col" int, "order" int, "it's" text) USING ducklake;
+CREATE INDEX sort_quoted_idx ON sort_quoted USING ducklake_sorted ("My Col", "order" DESC, lower("it's"));
+SELECT * FROM ducklake.get_sort('sort_quoted'::regclass);
+INSERT INTO sort_quoted VALUES (2, 1, 'B'), (1, 2, 'A');
+SELECT * FROM sort_quoted ORDER BY "My Col";
+DROP TABLE sort_quoted;
+
 -- Cleanup
 DROP TABLE sort_idx_basic;
 DROP INDEX sort_idx_multi_renamed;

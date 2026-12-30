@@ -271,7 +271,7 @@ AppendNodeSQL(StringInfo buf, Node *node) {
 			first = false;
 			Node *field = (Node *)lfirst(lc);
 			if (IsA(field, String))
-				appendStringInfoString(buf, strVal(field));
+				appendStringInfoString(buf, duckdb::SQLIdentifier::ToString(strVal(field)).c_str());
 		}
 		return;
 	}
@@ -283,7 +283,7 @@ AppendNodeSQL(StringInfo buf, Node *node) {
 			if (!first)
 				appendStringInfoChar(buf, '.');
 			first = false;
-			appendStringInfoString(buf, strVal(lfirst(lc)));
+			appendStringInfoString(buf, duckdb::SQLIdentifier::ToString(strVal(lfirst(lc))).c_str());
 		}
 		appendStringInfoChar(buf, '(');
 		first = true;
@@ -421,7 +421,7 @@ GetCreateSortedIndexDef(IndexStmt *stmt) {
 		first = false;
 
 		if (elem->name)
-			appendStringInfoString(&query, elem->name);
+			appendStringInfoString(&query, duckdb::SQLIdentifier::ToString(elem->name).c_str());
 		else if (elem->expr)
 			AppendNodeSQL(&query, elem->expr);
 		else
