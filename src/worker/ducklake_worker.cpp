@@ -356,23 +356,6 @@ BackendRowsScan(duckdb::ClientContext &, duckdb::TableFunctionInput &input, duck
  * scan's SELECT through a cursor, so the rows are those its user, snapshot and
  * transaction see.
  */
-struct BackendTableBindData : public pgducklake::PostgresScanFunctionData {
-	BackendTableBindData(std::string schema_p, std::string table_p, uint64_t cardinality)
-	    : pgducklake::PostgresScanFunctionData(cardinality), schema(std::move(schema_p)), table(std::move(table_p)) {
-	}
-
-	duckdb::string
-	TableName() const override {
-		return table;
-	}
-	bool IndexSupportsOrder(duckdb::ClientContext &context, const duckdb::vector<AttrNumber> &order_attrs,
-	                        const duckdb::vector<pgducklake::PostgresOrderBySpec> &orders) const override;
-
-	std::string schema;
-	std::string table;
-	duckdb::vector<duckdb::string> column_names;
-};
-
 struct BackendTableScanState : public duckdb::GlobalTableFunctionState {
 	duckdb::unique_ptr<BackendCursor> cursor;
 	bool counts_only = false;
@@ -388,22 +371,6 @@ QuotePostgresIdentifier(const std::string &name) {
 std::string
 RelationRequest(const std::string &schema, const std::string &table) {
 	return schema + std::string(1, '\0') + table + std::string(1, '\0');
-}
-
-bool
-BackendTableBindData::IndexSupportsOrder(duckdb::ClientContext &context, const duckdb::vector<AttrNumber> &order_attrs,
-                                         const duckdb::vector<pgducklake::PostgresOrderBySpec> &orders) const {
-	std::string request = RelationRequest(schema, table);
-	for (duckdb::idx_t i = 0; i < orders.size(); i++) {
-		request += duckdb::StringUtil::Format("%d %d %d;", (int)order_attrs[i], (int)orders[i].order_type,
-		                                      (int)orders[i].null_order);
-	}
-	// "1", "0" or a QUERY_ERROR frame.
-	auto reply = pgducklake::WorkerSessionRequest(context, WORKER_REQUEST_INDEX_ORDER + request);
-	if (reply != "1" && reply != "0") {
-		pgducklake::DecodeErrorFrame(reply.data(), reply.size()).Throw();
-	}
-	return reply == "1";
 }
 
 duckdb::unique_ptr<duckdb::FunctionData>
@@ -425,7 +392,10 @@ BackendTableBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput 
 		pgducklake::DecodeErrorFrame(frame, frame_size).Throw();
 	}
 	auto columns = pgducklake::DecodeSchemaFrame(frame, frame_size);
-	auto bind_data = duckdb::make_uniq<BackendTableBindData>(schema, table, cardinality);
+	auto bind_data = duckdb::make_uniq<pgducklake::PostgresScanFunctionData>();
+	bind_data->schema = schema;
+	bind_data->table = table;
+	bind_data->cardinality = cardinality;
 	return_types = columns.types;
 	for (auto &name : columns.names) {
 		names.emplace_back(name);
@@ -436,10 +406,10 @@ BackendTableBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput 
 
 duckdb::unique_ptr<duckdb::GlobalTableFunctionState>
 BackendTableInit(duckdb::ClientContext &context, duckdb::TableFunctionInitInput &input) {
-	auto &bind_data = input.bind_data->Cast<BackendTableBindData>();
+	auto &bind_data = input.bind_data->Cast<pgducklake::PostgresScanFunctionData>();
 	duckdb::vector<duckdb::column_t> output_columns;
 	auto relation = QuotePostgresIdentifier(bind_data.schema) + "." + QuotePostgresIdentifier(bind_data.table);
-	auto query = pgducklake::PostgresScanQuery(input, relation, bind_data.column_names, output_columns);
+	auto query = pgducklake::PostgresScanQuery(input, relation, output_columns);
 
 	auto state = duckdb::make_uniq<BackendTableScanState>();
 	state->cursor = duckdb::make_uniq<BackendCursor>(context, WORKER_REQUEST_TABLE, query);
@@ -465,9 +435,6 @@ BackendTableScan(duckdb::ClientContext &, duckdb::TableFunctionInput &input, duc
 	state.uncounted -= count;
 }
 
-/* The name the order pushdown matches and EXPLAIN shows. */
-constexpr const char *kBackendTableFunction = "pgduckdb_postgres_scan";
-
 /* The deparser names PostgreSQL relations pgduckdb.<schema>.<table>; the worker attaches no such catalog. */
 duckdb::unique_ptr<duckdb::TableRef>
 BackendTableReplacementScan(duckdb::ClientContext &context, duckdb::ReplacementScanInput &input,
@@ -479,7 +446,8 @@ BackendTableReplacementScan(duckdb::ClientContext &context, duckdb::ReplacementS
 	arguments.push_back(duckdb::ConstantExpression::String(input.schema_name));
 	arguments.push_back(duckdb::ConstantExpression::String(input.table_name));
 	auto table = duckdb::make_uniq<duckdb::TableFunctionRef>();
-	table->function = duckdb::make_uniq<duckdb::FunctionExpression>(kBackendTableFunction, std::move(arguments));
+	table->function =
+	    duckdb::make_uniq<duckdb::FunctionExpression>(pgducklake::POSTGRES_SCAN_FUNCTION, std::move(arguments));
 	return std::move(table);
 }
 
@@ -511,14 +479,15 @@ RegisterBackendRowsFunction(duckdb::DatabaseInstance &db) {
 	duckdb::CreateTableFunctionInfo metadata_table_info(metadata_table);
 	catalog.CreateTableFunction(transaction, metadata_table_info);
 
-	duckdb::TableFunction table(kBackendTableFunction, {duckdb::LogicalType::VARCHAR, duckdb::LogicalType::VARCHAR},
-	                            BackendTableScan, BackendTableBind, BackendTableInit);
+	duckdb::TableFunction table(pgducklake::POSTGRES_SCAN_FUNCTION,
+	                            {duckdb::LogicalType::VARCHAR, duckdb::LogicalType::VARCHAR}, BackendTableScan,
+	                            BackendTableBind, BackendTableInit);
 	table.projection_pushdown = true;
 	table.filter_pushdown = true;
 	table.filter_prune = true;
 	table.pushdown_expression = pgducklake::PostgresScanPushdownExpression;
-	table.cardinality = pgducklake::PostgresScanTableFunction::PostgresScanCardinality;
-	table.to_string = pgducklake::PostgresScanTableFunction::ToString;
+	table.cardinality = pgducklake::PostgresScanCardinality;
+	table.to_string = pgducklake::PostgresScanToString;
 	duckdb::CreateTableFunctionInfo table_info(table);
 	catalog.CreateTableFunction(transaction, table_info);
 	auto &config = duckdb::DBConfig::GetConfig(db);
@@ -580,7 +549,7 @@ DescribeTable(const std::string &request) {
 	return std::string((const char *)&cardinality, sizeof(cardinality)) + frame;
 }
 
-/* Backend: BackendTableBindData::IndexSupportsOrder; the keys follow the relation as "<attno> <order> <nulls>;". */
+/* Backend: answers PostgresScanIndexSupportsOrder; the keys follow the relation as "<attno> <order> <nulls>;". */
 std::string
 IndexSupportsOrder(const std::string &request) {
 	try {
@@ -739,6 +708,23 @@ OverrideEnableLogging(duckdb::DatabaseInstance &db) {
 }
 
 } // namespace
+
+bool
+PostgresScanIndexSupportsOrder(duckdb::ClientContext &context, const PostgresScanFunctionData &bind_data,
+                               const duckdb::vector<AttrNumber> &order_attrs,
+                               const duckdb::vector<PostgresOrderBySpec> &orders) {
+	std::string request = RelationRequest(bind_data.schema, bind_data.table);
+	for (duckdb::idx_t i = 0; i < orders.size(); i++) {
+		request += duckdb::StringUtil::Format("%d %d %d;", (int)order_attrs[i], (int)orders[i].order_type,
+		                                      (int)orders[i].null_order);
+	}
+	// "1", "0" or a QUERY_ERROR frame.
+	auto reply = WorkerSessionRequest(context, WORKER_REQUEST_INDEX_ORDER + request);
+	if (reply != "1" && reply != "0") {
+		DecodeErrorFrame(reply.data(), reply.size()).Throw();
+	}
+	return reply == "1";
+}
 
 namespace {
 

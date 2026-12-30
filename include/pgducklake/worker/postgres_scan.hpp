@@ -23,40 +23,35 @@ struct PostgresOrderBySpec {
 	duckdb::string column_name;
 };
 
+// The worker's scan of a PostgreSQL relation, as EXPLAIN names it. Its bind data is a PostgresScanFunctionData.
+constexpr const char *POSTGRES_SCAN_FUNCTION = "pgduckdb_postgres_scan";
+
 struct PostgresScanFunctionData : public duckdb::TableFunctionData {
-	explicit PostgresScanFunctionData(uint64_t cardinality);
-	~PostgresScanFunctionData() override;
-	// The relation's name as EXPLAIN shows it.
-	virtual duckdb::string TableName() const = 0;
-	// True if a btree index returns the rows in the order of `orders`, whose
-	// columns have the attribute numbers `order_attrs`.
-	virtual bool IndexSupportsOrder(duckdb::ClientContext &context, const duckdb::vector<AttrNumber> &order_attrs,
-	                                const duckdb::vector<PostgresOrderBySpec> &orders) const = 0;
-	duckdb::vector<duckdb::string> complex_filters;
+	std::string schema;
+	std::string table;
+	// Quoted, one per table column, in DuckDB column order.
+	duckdb::vector<duckdb::string> column_names;
 	duckdb::vector<PostgresOrderBySpec> order_bys;
 	// Set when a Top-N (ORDER BY + LIMIT) is pushed: emit LIMIT/OFFSET in the scan query.
 	duckdb::optional_idx limit;
-	duckdb::idx_t offset;
-	uint64_t cardinality;
-
-private:
-	PostgresScanFunctionData(const PostgresScanFunctionData &) = delete;
-	PostgresScanFunctionData &operator=(const PostgresScanFunctionData &) = delete;
+	duckdb::idx_t offset = 0;
+	uint64_t cardinality = 0;
 };
 
-// TableFunction callbacks shared by scans whose bind data is a PostgresScanFunctionData.
-struct PostgresScanTableFunction {
-	static duckdb::unique_ptr<duckdb::NodeStatistics> PostgresScanCardinality(duckdb::ClientContext &context,
-	                                                                          const duckdb::FunctionData *data);
-	static duckdb::InsertionOrderPreservingMap<duckdb::string> ToString(duckdb::TableFunctionToStringInput &input);
-};
+// TableFunction::cardinality and TableFunction::to_string of the scan.
+duckdb::unique_ptr<duckdb::NodeStatistics> PostgresScanCardinality(duckdb::ClientContext &context,
+                                                                   const duckdb::FunctionData *data);
+duckdb::InsertionOrderPreservingMap<duckdb::string> PostgresScanToString(duckdb::TableFunctionToStringInput &input);
+// Worker: asks the session's backend whether a btree index of the scanned relation returns the rows in the
+// order of `orders`, whose columns have the attribute numbers `order_attrs`.
+bool PostgresScanIndexSupportsOrder(duckdb::ClientContext &context, const PostgresScanFunctionData &bind_data,
+                                    const duckdb::vector<AttrNumber> &order_attrs,
+                                    const duckdb::vector<PostgresOrderBySpec> &orders);
 
 // The scan's SELECT with its projection and pushed-down filters, order and limit, free
-// of PostgreSQL calls. The bind data is a PostgresScanFunctionData; `relation` and
-// `column_names` (one per table column, in DuckDB column order) are already quoted;
-// `output_columns` receives the table columns the query returns.
+// of PostgreSQL calls. `relation` is already quoted; `output_columns` receives the table
+// columns the query returns.
 duckdb::string PostgresScanQuery(const duckdb::TableFunctionInitInput &input, const duckdb::string &relation,
-                                 const duckdb::vector<duckdb::string> &column_names,
                                  duckdb::vector<duckdb::column_t> &output_columns);
 // True when the scan needs only the number of rows; PostgresScanQuery then counts them.
 bool PostgresScanCountsOnly(const duckdb::TableFunctionInitInput &input);

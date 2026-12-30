@@ -284,13 +284,10 @@ TryPushdownOrder(duckdb::ClientContext &context, unique_ptr<LogicalOperator> &op
 		return false;
 	}
 	auto &get = *get_ptr;
-	if (get.function.GetName().GetIdentifierName() != "pgduckdb_postgres_scan") {
+	if (get.function.GetName().GetIdentifierName() != POSTGRES_SCAN_FUNCTION) {
 		return false;
 	}
-	auto *bind_data = dynamic_cast<PostgresScanFunctionData *>(get.bind_data.get());
-	if (!bind_data) {
-		return false;
-	}
+	auto *bind_data = &get.bind_data->Cast<PostgresScanFunctionData>();
 	bind_data->order_bys.clear();
 	bind_data->limit = optional_idx();
 	bind_data->offset = 0;
@@ -320,7 +317,7 @@ TryPushdownOrder(duckdb::ClientContext &context, unique_ptr<LogicalOperator> &op
 		new_orders.push_back(spec);
 		order_attrs.push_back(static_cast<AttrNumber>(column_id.GetPrimaryIndex() + 1));
 	}
-	if (!bind_data->IndexSupportsOrder(context, order_attrs, new_orders)) {
+	if (!PostgresScanIndexSupportsOrder(context, *bind_data, order_attrs, new_orders)) {
 		pushdown_log("(PGDuckDB/OrderPushdown) Skipping pushdown: no matching index found for ORDER BY");
 		return false;
 	}

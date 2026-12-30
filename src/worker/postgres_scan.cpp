@@ -316,8 +316,9 @@ ExtractQueryFilters(const duckdb::Expression &expr, const char *column_name, boo
 
 duckdb::string
 PostgresScanQuery(const duckdb::TableFunctionInitInput &input, const duckdb::string &relation,
-                  const duckdb::vector<duckdb::string> &column_names,
                   duckdb::vector<duckdb::column_t> &output_columns) {
+	const auto &bind_data = input.bind_data->Cast<PostgresScanFunctionData>();
+	const auto &column_names = bind_data.column_names;
 	if (PostgresScanCountsOnly(input)) {
 		return "SELECT COUNT(*) FROM " + relation;
 	}
@@ -372,7 +373,6 @@ PostgresScanQuery(const duckdb::TableFunctionInitInput &input, const duckdb::str
 		scan_query << FilterJoin(query_filters, " AND ");
 	}
 
-	const auto &bind_data = input.bind_data->Cast<PostgresScanFunctionData>();
 	if (!bind_data.order_bys.empty()) {
 		scan_query << " ORDER BY ";
 		bool first_order = true;
@@ -405,23 +405,16 @@ PostgresScanCountsOnly(const duckdb::TableFunctionInitInput &input) {
 	return input.column_ids.size() == 1 && input.column_ids[0] == UINT64_MAX;
 }
 
-PostgresScanFunctionData::PostgresScanFunctionData(uint64_t _cardinality)
-    : complex_filters(), order_bys(), limit(), offset(0), cardinality(_cardinality) {
-}
-
-PostgresScanFunctionData::~PostgresScanFunctionData() {
-}
-
 bool
 PostgresScanPushdownExpression(duckdb::ClientContext &, const duckdb::LogicalGet &, duckdb::Expression &expr) {
 	return ExpressionToString(expr, "dummy") != std::nullopt;
 }
 
 duckdb::InsertionOrderPreservingMap<duckdb::string>
-PostgresScanTableFunction::ToString(duckdb::TableFunctionToStringInput &input) {
+PostgresScanToString(duckdb::TableFunctionToStringInput &input) {
 	auto &bind_data = input.bind_data->Cast<PostgresScanFunctionData>();
 	duckdb::InsertionOrderPreservingMap<duckdb::string> result;
-	result["Table"] = bind_data.TableName();
+	result["Table"] = bind_data.table;
 	if (!bind_data.order_bys.empty()) {
 		duckdb::vector<duckdb::string> order_descriptions;
 		order_descriptions.reserve(bind_data.order_bys.size());
@@ -445,7 +438,7 @@ PostgresScanTableFunction::ToString(duckdb::TableFunctionToStringInput &input) {
 }
 
 duckdb::unique_ptr<duckdb::NodeStatistics>
-PostgresScanTableFunction::PostgresScanCardinality(duckdb::ClientContext &, const duckdb::FunctionData *data) {
+PostgresScanCardinality(duckdb::ClientContext &, const duckdb::FunctionData *data) {
 	auto &bind_data = data->Cast<PostgresScanFunctionData>();
 	return duckdb::make_uniq<duckdb::NodeStatistics>(bind_data.cardinality, bind_data.cardinality);
 }
