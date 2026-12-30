@@ -50,3 +50,12 @@ SELECT * FROM ducklake.query($$
   SELECT name, secret_string FROM duckdb_secrets() WHERE name LIKE 'pgducklake_secret_%' ORDER BY name $$);
 DROP SERVER quoting_secret;
 SELECT srvname FROM pg_foreign_server WHERE srvname LIKE '%_secret';
+
+-- A secret whose server name needs quotes is dropped by the next secret refresh.
+CREATE SERVER "spaced secret" TYPE 'ducklake' FOREIGN DATA WRAPPER ducklake_secret
+  OPTIONS (metadata_path 'spaced', data_path '/tmp/spaced_secret');
+SELECT * FROM ducklake.query($$
+  SELECT name FROM duckdb_secrets() WHERE name LIKE 'pgducklake_secret_%' ORDER BY name $$);
+DROP SERVER "spaced secret";
+SELECT * FROM ducklake.query($$
+  SELECT name FROM duckdb_secrets() WHERE name LIKE 'pgducklake_secret_%' ORDER BY name $$);

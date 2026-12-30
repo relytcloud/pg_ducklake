@@ -332,7 +332,8 @@ WorkerConnection() {
 		    QueryOrThrow(context, "SELECT name FROM duckdb_secrets() WHERE name LIKE 'pgducklake_secret_%';");
 		while (auto chunk = secrets->Fetch()) {
 			for (size_t i = 0, s = chunk->size(); i < s; ++i) {
-				QueryOrThrow(context, duckdb::StringUtil::Format("DROP SECRET %s;", chunk->GetValue(0, i).ToString()));
+				QueryOrThrow(context,
+				             "DROP SECRET " + duckdb::SQLIdentifier::ToString(chunk->GetValue(0, i).ToString()));
 			}
 		}
 		auto queries = InvokeCPPFunc(pgducklake::ListCreateSecretQueries);
