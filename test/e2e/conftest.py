@@ -544,9 +544,9 @@ class Lake:
             ) + statements
         return self.cluster.psql(self.dbname, *statements)
 
-    def duckdb(self, read_only=False):
+    def duckdb(self, read_only=False, user="postgres"):
         """An external duckdb client attached to this lake's DuckLake
-        catalog through the PostgreSQL metadata server."""
+        catalog through the PostgreSQL metadata server as `user`."""
         con = duckdb.connect()
         try:
             for ext in ("ducklake", "postgres"):
@@ -567,7 +567,7 @@ class Lake:
         pw_opt = f" password={pw}" if pw else ""
         con.execute(
             f"ATTACH 'ducklake:postgres:host={self.cluster.host} "
-            f"port={self.cluster.port} dbname={self.dbname} user=postgres{pw_opt}' "
+            f"port={self.cluster.port} dbname={self.dbname} user={user}{pw_opt}' "
             f"AS lake ({options})"
         )
         return con

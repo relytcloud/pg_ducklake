@@ -978,6 +978,14 @@ PgDuckLakeMetadataManager::IsInitialized() {
 	return found;
 }
 
+/* What CREATE EXTENSION creates; the 1.2.0 upgrade script replaces it with the deferred trigger. */
+static const char *const INITIAL_SNAPSHOT_TRIGGER = R"(
+	CREATE OR REPLACE TRIGGER ducklake_snapshot_sync_trigger
+	AFTER INSERT ON ducklake.ducklake_snapshot
+	FOR EACH ROW
+	EXECUTE FUNCTION ducklake._snapshot_trigger()
+	)";
+
 /* Below the guard frame -- see CreateSPIResultBody. */
 static void
 EnsureSnapshotTriggerBody() {
@@ -987,23 +995,27 @@ EnsureSnapshotTriggerBody() {
 	duckdb::string error_message;
 	bool had_error = false;
 	int ret = SPIExecuteInSubtransaction(R"(
-		SELECT 1 FROM pg_trigger t
-		JOIN pg_class c ON t.tgrelid = c.oid
-		JOIN pg_namespace n ON c.relnamespace = n.oid
-		WHERE n.nspname = 'ducklake'
-		  AND c.relname = 'ducklake_snapshot'
-		  AND t.tgname = 'ducklake_snapshot_sync_trigger'
+		SELECT pg_catalog.to_regprocedure('ducklake._in_local_commit()') IS NOT NULL
+		WHERE NOT EXISTS (
+			SELECT FROM pg_catalog.pg_trigger
+			WHERE tgrelid = 'ducklake.ducklake_snapshot'::pg_catalog.regclass
+			  AND tgname = 'ducklake_snapshot_sync_trigger')
 		)",
 	                                     had_error, error_message);
 
-	if (!had_error && ret == SPI_OK_SELECT && SPI_processed == 0) {
-		// OR REPLACE: two backends can race the probe; the loser must not error on the duplicate trigger.
-		ret = SPIExecuteInSubtransaction(R"(
-		CREATE OR REPLACE TRIGGER ducklake_snapshot_sync_trigger
-		AFTER INSERT ON ducklake.ducklake_snapshot
-		FOR EACH ROW
-		EXECUTE FUNCTION ducklake._snapshot_trigger()
-		)",
+	if (!had_error && ret == SPI_OK_SELECT && SPI_processed == 1) {
+		bool isnull;
+		bool deferred = DatumGetBool(SPI_getbinval(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1, &isnull));
+		// As in pg_ducklake--1.1.0--1.2.0.sql.
+		ret = SPIExecuteInSubtransaction(deferred ? R"(
+			CREATE CONSTRAINT TRIGGER ducklake_snapshot_sync_trigger
+			AFTER INSERT ON ducklake.ducklake_snapshot
+			DEFERRABLE INITIALLY DEFERRED
+			FOR EACH ROW
+			WHEN (NOT ducklake._in_local_commit())
+			EXECUTE FUNCTION ducklake._snapshot_trigger()
+			)"
+		                                          : INITIAL_SNAPSHOT_TRIGGER,
 		                                 had_error, error_message);
 	}
 
@@ -1062,12 +1074,7 @@ void
 PgDuckLakeMetadataManager::InitializeDuckLake(bool has_explicit_schema, duckdb::DuckLakeEncryption encryption) {
 	DuckLakeMetadataManager::InitializeDuckLake(has_explicit_schema, encryption);
 	if (auto context = WorkerSessionContext()) {
-		auto result = BackendQueryResult(*context, R"(
-		CREATE OR REPLACE TRIGGER ducklake_snapshot_sync_trigger
-		AFTER INSERT ON ducklake.ducklake_snapshot
-		FOR EACH ROW
-		EXECUTE FUNCTION ducklake._snapshot_trigger()
-		)");
+		auto result = BackendQueryResult(*context, INITIAL_SNAPSHOT_TRIGGER);
 		if (result->HasError()) {
 			throw duckdb::IOException("EnsureSnapshotTrigger failed: %s", result->GetError());
 		}

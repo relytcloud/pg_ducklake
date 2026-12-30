@@ -9,6 +9,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 import asyncpg
+import duckdb
 import psycopg
 import pytest
 
@@ -1602,6 +1603,17 @@ async def test_external_table_change_rejects_prewritten_native_append(
         await wait_for_backend_lock(pg, loser_pid, loser_task)
 
         ddb = local_lake.duckdb()
+        if change == "drop":
+            # Mirroring the drop needs the lock on the table that the pending append holds: the
+            # drop gives up instead of keeping its snapshot, and every other commit, waiting.
+            with pytest.raises(duckdb.Error, match="lock timeout"):
+                ddb.execute(external_sql.format(table=table))
+            assert await blocker.fetchval(
+                "SELECT pg_advisory_unlock($1)", advisory_key
+            )
+            await loser_task
+            assert await pg.fetchval(f"SELECT count(*) FROM {table}") == 2
+            return
         ddb.execute(external_sql.format(table=table))
         assert await blocker.fetchval(
             "SELECT pg_advisory_unlock($1)", advisory_key
@@ -2110,29 +2122,228 @@ async def test_duckdb_filters_over_direct_insert_stats(local_lake, pg):
         ddb.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "the reverse sync runs in an AFTER INSERT row trigger on ducklake_snapshot, and a DuckLake commit "
-        "inserts that row before the rows the sync reads, so nothing a real client does is mirrored yet"
-    ),
-)
-async def test_external_ddl_is_mirrored(local_lake, pg):
-    """Tables and sort keys an external DuckDB client creates appear in pg_class."""
-    ddb = local_lake.duckdb()
-    try:
-        ddb.execute('CREATE TABLE lake.public.ext ("MixedCase" INTEGER, plain VARCHAR)')
-        ddb.execute("ALTER TABLE lake.public.ext SET SORTED BY (mixedcase DESC, plain)")
-    finally:
-        ddb.close()
-    assert await pg.fetchval("SELECT to_regclass('public.ext') IS NOT NULL")
-    assert await pg.fetchval(
+async def mirrored_tables(pg, schema="public"):
+    """The DuckLake tables of `schema` in pg_class."""
+    rows = await pg.fetch(
+        """
+        SELECT c.relname FROM pg_class c JOIN pg_am a ON a.oid = c.relam
+        WHERE c.relnamespace = to_regnamespace($1) AND a.amname = 'ducklake' ORDER BY 1
+        """,
+        schema,
+    )
+    return [r["relname"] for r in rows]
+
+
+async def mirrored_columns(pg, table):
+    rows = await pg.fetch(
+        """
+        SELECT attname, format_type(atttypid, atttypmod) AS type FROM pg_attribute
+        WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum
+        """,
+        table,
+    )
+    return [(r["attname"], r["type"]) for r in rows]
+
+
+async def sorted_index(pg, table):
+    return await pg.fetchval(
         """
         SELECT pg_get_indexdef(i.indexrelid)
         FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am a ON a.oid = c.relam
-        WHERE i.indrelid = 'public.ext'::regclass AND a.amname = 'ducklake_sorted'
-        """
-    ) == (
-        'CREATE INDEX "ext_MixedCase_plain_idx" ON public.ext USING ducklake_sorted '
-        '("MixedCase" DESC NULLS LAST, plain)'
+        WHERE i.indrelid = $1::regclass AND a.amname = 'ducklake_sorted'
+        """,
+        table,
     )
+
+
+async def test_external_ddl_is_mirrored(local_lake, pg):
+    """Tables and sort keys an external DuckDB client creates and drops follow in pg_class
+    when the client commits."""
+    ddb = local_lake.duckdb()
+    try:
+        # A new lake has no schema "public" until a table is created in it.
+        ddb.execute("CREATE SCHEMA IF NOT EXISTS lake.public")
+        ddb.execute('CREATE TABLE lake.public.ext ("MixedCase" INTEGER, plain VARCHAR NOT NULL)')
+        assert await mirrored_tables(pg) == ["ext"]
+        assert await mirrored_columns(pg, "public.ext") == [("MixedCase", "integer"), ("plain", "text")]
+        assert await pg.fetchval(
+            "SELECT attnotnull FROM pg_attribute WHERE attrelid = 'ext'::regclass AND attname = 'plain'"
+        )
+
+        ddb.execute("INSERT INTO lake.public.ext VALUES (1, 'one')")
+        assert [tuple(r) for r in await pg.fetch("SELECT * FROM ext")] == [(1, "one")]
+        await pg.execute("INSERT INTO ext VALUES (2, 'two')")
+        assert ddb.execute("SELECT count(*) FROM lake.public.ext").fetchone() == (2,)
+
+        ddb.execute("ALTER TABLE lake.public.ext SET SORTED BY (mixedcase DESC, plain)")
+        assert await sorted_index(pg, "public.ext") == (
+            'CREATE INDEX "ext_MixedCase_plain_idx" ON public.ext USING ducklake_sorted '
+            '("MixedCase" DESC NULLS LAST, plain)'
+        )
+        ddb.execute("ALTER TABLE lake.public.ext RESET SORTED BY")
+        assert await sorted_index(pg, "public.ext") is None
+
+        ddb.execute("CREATE SCHEMA lake.ext_schema")
+        assert not await pg.fetchval("SELECT to_regnamespace('ext_schema') IS NOT NULL")
+        ddb.execute("CREATE TABLE lake.ext_schema.t (a BIGINT)")
+        assert await mirrored_tables(pg, "ext_schema") == ["t"]
+
+        ddb.execute("DROP TABLE lake.public.ext")
+        assert await mirrored_tables(pg) == []
+    finally:
+        ddb.close()
+
+
+async def test_external_rename_is_mirrored_as_drop_and_create(local_lake, pg):
+    await pg.execute("CREATE TABLE before_rename (a int) USING ducklake")
+    ddb = local_lake.duckdb()
+    try:
+        ddb.execute("ALTER TABLE lake.public.before_rename RENAME TO after_rename")
+    finally:
+        ddb.close()
+    assert await mirrored_tables(pg) == ["after_rename"]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="the reverse sync mirrors tables and sort keys only: a column an external client adds, drops or "
+    "renames leaves the columns in pg_attribute as they were",
+)
+async def test_external_column_changes_are_mirrored(local_lake, pg):
+    await pg.execute("CREATE TABLE cols (a int, b text, c int) USING ducklake")
+    ddb = local_lake.duckdb()
+    try:
+        ddb.execute("ALTER TABLE lake.public.cols ADD COLUMN d DOUBLE")
+        ddb.execute("ALTER TABLE lake.public.cols DROP COLUMN b")
+        ddb.execute("ALTER TABLE lake.public.cols RENAME COLUMN c TO renamed")
+    finally:
+        ddb.close()
+    assert await mirrored_columns(pg, "public.cols") == [
+        ("a", "integer"),
+        ("renamed", "integer"),
+        ("d", "double precision"),
+    ]
+
+
+async def test_external_transaction_is_mirrored_at_commit(local_lake, pg):
+    """Several DDL statements of one external transaction are mirrored together, and only
+    once it commits."""
+    await pg.execute("CREATE TABLE dropped (a int) USING ducklake")
+    await pg.execute("CREATE TABLE replaced (a int) USING ducklake")
+    await pg.execute("CREATE TABLE kept (a int) USING ducklake")
+    ddb = local_lake.duckdb()
+    try:
+        ddb.execute("BEGIN")
+        ddb.execute("CREATE TABLE lake.public.created (a INTEGER, b VARCHAR)")
+        ddb.execute("ALTER TABLE lake.public.created SET SORTED BY (b)")
+        ddb.execute("CREATE TABLE lake.public.created_and_dropped (a INTEGER)")
+        ddb.execute("DROP TABLE lake.public.created_and_dropped")
+        ddb.execute("DROP TABLE lake.public.dropped")
+        ddb.execute("DROP TABLE lake.public.replaced")
+        ddb.execute("CREATE TABLE lake.public.replaced (other VARCHAR)")
+        assert await mirrored_tables(pg) == ["dropped", "kept", "replaced"]
+        ddb.execute("COMMIT")
+        assert await mirrored_tables(pg) == ["created", "kept", "replaced"]
+        assert await mirrored_columns(pg, "public.replaced") == [("other", "text")]
+        assert await sorted_index(pg, "public.created") == (
+            "CREATE INDEX created_b_idx ON public.created USING ducklake_sorted (b)"
+        )
+
+        ddb.execute("BEGIN")
+        ddb.execute("CREATE TABLE lake.public.rolled_back (a INTEGER)")
+        ddb.execute("DROP TABLE lake.public.kept")
+        ddb.execute("ROLLBACK")
+        assert await mirrored_tables(pg) == ["created", "kept", "replaced"]
+    finally:
+        ddb.close()
+    assert await pg.fetchval("SELECT count(*) FROM replaced") == 0
+
+
+async def test_concurrent_external_ddl_is_mirrored(local_lake, pg):
+    """Of two external transactions that commit at the same snapshot, DuckLake retries the
+    second: its table is mirrored when the tables differ, and nothing when they collide."""
+    await pg.execute("CREATE TABLE base (a int) USING ducklake")
+    first, second = local_lake.duckdb(), local_lake.duckdb()
+    try:
+        for name in ("one", "same"):
+            first.execute("BEGIN")
+            second.execute("BEGIN")
+            first.execute(f"CREATE TABLE lake.public.{name} (a INTEGER)")
+            second.execute(
+                f"CREATE TABLE lake.public.{'two' if name == 'one' else name} (b VARCHAR)"
+            )
+            first.execute("COMMIT")
+            if name == "one":
+                second.execute("COMMIT")
+            else:
+                with pytest.raises(duckdb.Error, match="same"):
+                    second.execute("COMMIT")
+    finally:
+        first.close()
+        second.close()
+    assert await mirrored_tables(pg) == ["base", "one", "same", "two"]
+    assert await mirrored_columns(pg, "public.same") == [("a", "integer")]
+
+
+async def test_external_ddl_not_mirrored_with_metadata_sync_off(local_lake, pg):
+    await pg.execute("CREATE TABLE base (a int) USING ducklake")
+    await pg.execute(
+        f"ALTER DATABASE {local_lake.dbname} SET ducklake.enable_metadata_sync = off"
+    )
+    ddb = local_lake.duckdb()
+    try:
+        ddb.execute("CREATE TABLE lake.public.unmirrored (a INTEGER)")
+        ddb.execute("DROP TABLE lake.public.base")
+    finally:
+        ddb.close()
+    assert await mirrored_tables(pg) == ["base"]
+
+
+async def test_external_commit_fails_when_mirroring_fails(local_lake, pg):
+    """The sync runs in the client's commit as the client's role: what PostgreSQL refuses
+    fails the commit, and DuckLake keeps its state too."""
+    await pg.execute("CREATE TABLE depended_on (a int) USING ducklake")
+    await pg.execute("CREATE VIEW dependent AS SELECT * FROM depended_on")
+    await pg.execute("CREATE ROLE ext_client LOGIN IN ROLE ducklake_superuser")
+    ddb = local_lake.duckdb()
+    try:
+        with pytest.raises(duckdb.Error, match="other objects depend on it"):
+            ddb.execute("DROP TABLE lake.public.depended_on")
+        assert ddb.execute("SELECT count(*) FROM lake.public.depended_on").fetchone() == (0,)
+    finally:
+        ddb.close()
+
+    ddb = local_lake.duckdb(user="ext_client")
+    try:
+        with pytest.raises(duckdb.Error, match="permission denied for schema public"):
+            ddb.execute("CREATE TABLE lake.public.mine (a INTEGER)")
+        with pytest.raises(duckdb.Error, match="must be owner of table depended_on"):
+            ddb.execute("DROP TABLE lake.public.depended_on")
+        await pg.execute("GRANT CREATE ON SCHEMA public TO ext_client")
+        ddb.execute("CREATE TABLE lake.public.mine (a INTEGER)")
+        ddb.execute("DROP TABLE lake.public.mine")
+        ddb.execute("CREATE TABLE lake.public.mine (a INTEGER)")
+    finally:
+        ddb.close()
+    assert await mirrored_tables(pg) == ["depended_on", "mine"]
+    assert await pg.fetchval(
+        "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'mine'::regclass"
+    ) == "ext_client"
+    await pg.execute("DROP OWNED BY ext_client")
+    await pg.execute("DROP ROLE ext_client")
+
+
+async def test_external_table_does_not_touch_a_table_of_its_name(local_lake, pg):
+    """A PostgreSQL table that is not a DuckLake table keeps the name: the external table
+    is not mirrored, and its commit succeeds."""
+    await pg.execute("CREATE TABLE base (a int) USING ducklake")
+    await pg.execute("CREATE TABLE taken (kept int)")
+    await pg.execute("INSERT INTO taken VALUES (1)")
+    ddb = local_lake.duckdb()
+    try:
+        ddb.execute("CREATE TABLE lake.public.taken (a VARCHAR)")
+        ddb.execute("ALTER TABLE lake.public.taken SET SORTED BY (a)")
+        ddb.execute("DROP TABLE lake.public.taken")
+    finally:
+        ddb.close()
+    assert [tuple(r) for r in await pg.fetch("SELECT * FROM taken")] == [(1,)]

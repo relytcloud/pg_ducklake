@@ -705,6 +705,8 @@ SyncSortKeys(const char *sid) {
 			prev_table = table_name;
 			Oid nsp_oid = get_namespace_oid(schema_name, true);
 			relid = OidIsValid(nsp_oid) ? get_relname_relid(table_name, nsp_oid) : InvalidOid;
+			if (OidIsValid(relid) && !IsDucklakeRelation(relid))
+				relid = InvalidOid;
 			unmirrored = NULL;
 		}
 		if (!OidIsValid(relid) || unmirrored)
@@ -735,7 +737,7 @@ SyncSortKeys(const char *sid) {
 		if (!OidIsValid(nsp_oid))
 			continue;
 		Oid relid = get_relname_relid(table, nsp_oid);
-		if (OidIsValid(relid))
+		if (OidIsValid(relid) && IsDucklakeRelation(relid))
 			DropSortedIndexForTable(relid);
 	}
 }

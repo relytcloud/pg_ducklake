@@ -1141,9 +1141,15 @@ SyncNewTables(const char *sid) {
 
 			/* Skip if table already exists in pg_class */
 			Oid nsp_oid = get_namespace_oid(schema_name, true);
-			skip_table = OidIsValid(nsp_oid) && OidIsValid(get_relname_relid(table_name, nsp_oid));
-			if (skip_table)
+			Oid relid = OidIsValid(nsp_oid) ? get_relname_relid(table_name, nsp_oid) : InvalidOid;
+			skip_table = OidIsValid(relid);
+			if (skip_table) {
+				if (!IsDucklakeRelation(relid))
+					ereport(WARNING, (errmsg("DuckLake table \"%s\" is not mirrored in PostgreSQL",
+					                         quote_qualified_identifier(schema_name, table_name)),
+					                  errdetail("A relation of that name exists and is not a DuckLake table.")));
 				continue;
+			}
 
 			if (strcmp(schema_name, "public") != 0) {
 				ret = SPI_exec(psprintf("CREATE SCHEMA IF NOT EXISTS %s", quote_identifier(schema_name)), 0);
@@ -1165,7 +1171,7 @@ SyncNewTables(const char *sid) {
 	CreateSyncedTable(&ddl);
 }
 
-/* Drop pg_class entries for tables whose end_snapshot = sid.
+/* Drop the DuckLake tables in pg_class whose end_snapshot = sid.
  * Caller must have an active SPI connection. */
 void
 SyncDroppedTables(const char *sid) {
@@ -1194,7 +1200,8 @@ SyncDroppedTables(const char *sid) {
 		Oid nsp_oid = get_namespace_oid(schema_name, true);
 		if (!OidIsValid(nsp_oid))
 			continue;
-		if (!OidIsValid(get_relname_relid(table_name, nsp_oid)))
+		Oid relid = get_relname_relid(table_name, nsp_oid);
+		if (!OidIsValid(relid) || !IsDucklakeRelation(relid))
 			continue;
 
 		char *drop_ddl = psprintf("DROP TABLE %s", quote_qualified_identifier(schema_name, table_name));

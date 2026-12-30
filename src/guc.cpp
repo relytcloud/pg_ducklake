@@ -171,12 +171,10 @@ InitGUCs() {
 	                         PGC_SUSET, GUC_NO_SHOW_ALL | GUC_NOT_IN_SAMPLE, NULL, NULL, NULL);
 
 	DefineCustomBoolVariable("ducklake.enable_metadata_sync",
-	                         "Enable reverse metadata sync from DuckDB to PostgreSQL. "
-	                         "When enabled (default), a snapshot trigger detects tables "
-	                         "created or dropped by external DuckDB clients and syncs "
-	                         "the corresponding pg_class entries. Disable this when all "
-	                         "DDL and DML goes through PostgreSQL, to avoid the per-commit "
-	                         "trigger overhead.",
+	                         "Mirror DDL that external DuckDB clients commit into the PostgreSQL catalog. "
+	                         "When enabled (default), a trigger deferred to the commit of such a client "
+	                         "creates and drops the pg_class entries of the tables it created or dropped "
+	                         "and the ducklake_sorted indexes of its sort keys.",
 	                         NULL, &enable_metadata_sync, true, PGC_USERSET, 0, NULL, NULL, NULL);
 
 	DefineCustomStringVariable("ducklake.superuser_role",

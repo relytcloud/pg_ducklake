@@ -199,3 +199,45 @@ async def test_migrate_1_0_catalog_to_1_1(v10_lake):
             )
     finally:
         ddb.close()
+
+
+async def snapshot_triggers(conn):
+    rows = await conn.fetch(
+        "SELECT pg_get_triggerdef(oid) AS def FROM pg_trigger "
+        "WHERE tgrelid = 'ducklake.ducklake_snapshot'::regclass AND NOT tgisinternal"
+    )
+    return [r["def"] for r in rows]
+
+
+async def test_update_defers_snapshot_trigger(v10_lake):
+    """ALTER EXTENSION UPDATE replaces the snapshot trigger of an older catalog, which
+    fires at the insert, with the one deferred to commit that mirrors external DDL."""
+    conn = await v10_lake.connect()
+    try:
+        assert await snapshot_triggers(conn) == [
+            "CREATE TRIGGER ducklake_snapshot_sync_trigger AFTER INSERT ON ducklake.ducklake_snapshot "
+            "FOR EACH ROW EXECUTE FUNCTION ducklake._snapshot_trigger()"
+        ]
+        await conn.execute("CREATE TABLE before_update (a int) USING ducklake")
+        await conn.execute("INSERT INTO before_update VALUES (1)")
+
+        await conn.execute("ALTER EXTENSION pg_ducklake UPDATE")
+        assert await snapshot_triggers(conn) == [
+            "CREATE CONSTRAINT TRIGGER ducklake_snapshot_sync_trigger AFTER INSERT ON ducklake.ducklake_snapshot "
+            "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((NOT ducklake._in_local_commit())) "
+            "EXECUTE FUNCTION ducklake._snapshot_trigger()"
+        ]
+        await conn.execute("CREATE TABLE after_update (a int) USING ducklake")
+        await conn.execute("INSERT INTO before_update VALUES (2)")
+        assert await conn.fetchval("SELECT count(*) FROM before_update") == 2
+
+        ddb = v10_lake.duckdb()
+        try:
+            ddb.execute("CREATE TABLE lake.public.external (a INTEGER)")
+            ddb.execute("DROP TABLE lake.public.before_update")
+        finally:
+            ddb.close()
+        assert await conn.fetchval("SELECT to_regclass('public.external') IS NOT NULL")
+        assert await conn.fetchval("SELECT to_regclass('public.before_update') IS NULL")
+    finally:
+        await conn.close()

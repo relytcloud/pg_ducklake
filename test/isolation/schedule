@@ -5,6 +5,7 @@ test: native_inline_retry
 test: native_inline_failures
 test: concurrent_inline_flush
 test: optimizer_lock_error
+test: metadata_sync
 
 test: ducklake/alter/set_not_null_without_stats
 test: ducklake/compaction/compaction_delete_conflict

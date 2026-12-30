@@ -132,3 +132,37 @@ BEGIN
     END IF;
 END
 $$;
+
+-- ============================================================
+-- Metadata sync
+-- ============================================================
+-- DuckDB clients that attach the catalog directly create and drop tables and
+-- set sort keys without PostgreSQL seeing a statement. A row trigger on
+-- ducklake.ducklake_snapshot calling ducklake._snapshot_trigger() (defined in
+-- 1.0.0) mirrors such a commit into the PostgreSQL catalog: CREATE TABLE ...
+-- USING ducklake for a new table, DROP TABLE for a dropped one, and a
+-- ducklake_sorted index for the sort keys. Other changes (columns, views,
+-- comments) are not mirrored. ducklake.enable_metadata_sync = off in the
+-- committing session skips it.
+--
+-- A DuckLake commit inserts its snapshot row first and the rows describing the
+-- change after it, so the trigger is a constraint trigger deferred to COMMIT.
+-- It runs as the committing role, and an error in it fails that commit; a
+-- transaction that runs SET CONSTRAINTS ... IMMEDIATE before it commits is not
+-- mirrored. Before 1.2.0 the trigger fired at the insert and missed what a
+-- DuckDB client committed.
+
+-- native: true while the calling backend writes the snapshot of a commit made
+-- through pg_ducklake. Such a commit is never mirrored.
+CREATE FUNCTION ducklake._in_local_commit()
+    RETURNS boolean
+    AS 'MODULE_PATHNAME', 'ducklake_in_local_commit'
+    LANGUAGE C;
+
+DROP TRIGGER IF EXISTS ducklake_snapshot_sync_trigger ON ducklake.ducklake_snapshot;
+CREATE CONSTRAINT TRIGGER ducklake_snapshot_sync_trigger
+    AFTER INSERT ON ducklake.ducklake_snapshot
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW
+    WHEN (NOT ducklake._in_local_commit())
+    EXECUTE FUNCTION ducklake._snapshot_trigger();
