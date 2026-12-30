@@ -51,6 +51,27 @@ See also the upstream
 `INSERT` is the exception because pg_ducklake validates it itself, before
 planning and again at execution for cached plans.
 
+## External DuckDB clients
+
+A DuckDB client that attaches the catalog directly connects as a PostgreSQL
+role and needs that role's privileges on the metadata tables, like any other
+use of DuckLake; DDL needs `CREATE` on schema `ducklake`, which
+`ducklake_superuser` has. When such a client commits DDL, the
+[metadata sync](settings.md#ducklakeenable_metadata_sync) runs the matching
+`CREATE TABLE ... USING ducklake`, `DROP TABLE` or `CREATE INDEX` in the
+client's transaction as that role, with no additional privileges:
+
+- A new table needs `CREATE` on its schema (which `public` does not grant by
+  default since PostgreSQL 15), a new schema `CREATE` on the database. The
+  table is owned by the connecting role.
+- Dropping a table, or setting its sort keys, needs ownership of the
+  PostgreSQL table.
+
+Otherwise the commit fails with PostgreSQL's error and DuckLake keeps its
+state. This is not a security boundary: `ducklake.enable_metadata_sync` can be
+switched off by the connecting role, and the role can change the metadata
+tables in any case (see [Known Gaps](#known-gaps)).
+
 ## Server files
 
 DuckDB runs in a background worker under the operating system user of the

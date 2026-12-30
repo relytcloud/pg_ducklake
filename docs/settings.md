@@ -248,7 +248,27 @@ sample configuration; must remain `off` outside controlled validation tests.
 
 ### `ducklake.enable_metadata_sync`
 
-Enable reverse metadata sync from DuckDB to PostgreSQL. When enabled (default), a snapshot trigger detects tables created or dropped by external DuckDB clients and creates/drops the corresponding `pg_class` entries. Disable this when all DDL and DML goes through PostgreSQL, to avoid the per-commit trigger overhead.
+Mirror DDL that external DuckDB clients commit into the PostgreSQL catalog. A DuckDB client that attaches the DuckLake catalog directly (`ATTACH 'ducklake:postgres:...'`) creates and drops tables without PostgreSQL seeing a statement. When enabled (default), a constraint trigger on `ducklake.ducklake_snapshot`, deferred to the client's `COMMIT`, then
+
+- creates a `USING ducklake` table, and its schema if missing, for each table the commit created, and drops the PostgreSQL table of each table it dropped. A renamed table is dropped and created under its new name. One transaction with several DDL statements is mirrored as a whole; a rolled back one not at all.
+- creates, replaces or drops the `ducklake_sorted` index of a table whose sort keys the commit set or reset. A sort key that is not a plain column is skipped with a warning.
+
+Column changes (`ADD COLUMN`, `DROP COLUMN`, `RENAME COLUMN`), views, comments and schemas without tables are not mirrored. Commits made through pg_ducklake are never mirrored: they come from the PostgreSQL catalog, except for DDL in `ducklake.raw_query()`, whose tables exist in DuckLake only.
+
+The sync is part of the client's transaction and runs as the role the client connected with, so it can fail the commit:
+
+| Situation | Result |
+|---|---|
+| The role may not run the statement (no `CREATE` on the schema, or on the database for a new schema; not the owner of the table to drop or to index) | The commit fails with PostgreSQL's error; see [access_control.md](access_control.md#external-duckdb-clients) |
+| Other objects, such as a view, depend on the table to drop | The commit fails |
+| A lock is not granted within `deadlock_timeout` (or `lock_timeout`, if shorter), for example to drop a table that a running statement or an open transaction uses | The commit fails with a lock timeout. The sync does not wait longer because the client has claimed its snapshot by then and every other DuckLake commit waits for it |
+| A relation of the table's name exists and is not a DuckLake table | Warning; the relation is left alone and the DuckLake table is not visible in PostgreSQL |
+| A column type PostgreSQL has no match for | The column is created as `text` |
+| A sort key PostgreSQL cannot hold as an index | Warning; the table gets no `ducklake_sorted` index |
+
+A transaction that runs `SET CONSTRAINTS ALL IMMEDIATE` before it writes its commit is not mirrored; DuckDB does not issue it.
+
+The setting is read in the session that commits, so switch it off where the external clients connect, for example with `ALTER ROLE ... SET` or `ALTER DATABASE ... SET`. A catalog created before 1.2.0 mirrors what external clients commit only after `ALTER EXTENSION pg_ducklake UPDATE`.
 
 - **Default**: `true`
 - **Access**: Per-session
