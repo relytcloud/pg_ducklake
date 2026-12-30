@@ -45,7 +45,7 @@ CREATE TABLE ducklake.volatile_buffer (
     relid oid PRIMARY KEY,
     generation bigint NOT NULL DEFAULT 0,
     flushed_snapshot bigint NOT NULL DEFAULT -1
-);
+) USING heap;
 
 DO $$
 DECLARE

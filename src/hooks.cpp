@@ -21,6 +21,7 @@ extern "C" {
 
 #include "access/relation.h"
 #include "access/table.h"
+#include "access/tableam.h"
 #include "access/xact.h"
 #include "catalog/heap.h"
 #include "catalog/namespace.h"
@@ -610,6 +611,30 @@ IsCommitUtilityStmt(PlannedStmt *pstmt) {
 	return stmt->kind == TRANS_STMT_COMMIT;
 }
 
+/* `access_method` is the USING clause of a relation with storage; without one PostgreSQL uses the default. */
+static bool
+IsDucklakeAccessMethod(const char *access_method) {
+	return strcmp(access_method ? access_method : default_table_access_method, PGDUCKLAKE_TABLE_AM) == 0;
+}
+
+/* Whether DefineRelation gives the new table the ducklake access method. */
+static bool
+CreatesDucklakeTable(CreateStmt *stmt) {
+	if (stmt->accessMethod)
+		return IsDucklakeAccessMethod(stmt->accessMethod);
+#if PG_VERSION_NUM >= 170000
+	/* A partition takes the access method of its parent, if that has one. */
+	if (stmt->partbound) {
+		Oid parent = RangeVarGetRelid(linitial_node(RangeVar, stmt->inhRelations), NoLock, true);
+		Oid parent_am = OidIsValid(parent) ? get_rel_relam(parent) : InvalidOid;
+		if (OidIsValid(parent_am))
+			return parent_am == get_table_am_oid(PGDUCKLAKE_TABLE_AM, true);
+	}
+#endif
+	/* A partitioned table has no storage. */
+	return stmt->partspec == NULL && IsDucklakeAccessMethod(NULL);
+}
+
 /* CREATE VIEW over a duckdb_row-returning function would store a single
  * duckdb_row column, losing the schema. Plan the body via DuckDB to learn
  * the real columns and rewrite it to typed subscripts over duckdb_query(). */
@@ -790,20 +815,20 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 	Query *preserved_ctas_query = NULL;
 	if (IsA(parsetree, CreateStmt) || IsA(parsetree, CreateTableAsStmt)) {
 		List **options_ref = NULL;
-		const char *access_method = NULL;
+		bool creates_ducklake_table = false;
 		if (IsA(parsetree, CreateStmt)) {
 			CreateStmt *stmt = castNode(CreateStmt, parsetree);
-			access_method = stmt->accessMethod;
+			creates_ducklake_table = CreatesDucklakeTable(stmt);
 			options_ref = &stmt->options;
 		} else {
 			CreateTableAsStmt *cstmt = castNode(CreateTableAsStmt, parsetree);
 			if (cstmt->into) {
-				access_method = cstmt->into->accessMethod;
+				creates_ducklake_table = IsDucklakeAccessMethod(cstmt->into->accessMethod);
 				options_ref = &cstmt->into->options;
 			}
 		}
 
-		if (access_method && strcmp(access_method, PGDUCKLAKE_TABLE_AM) == 0) {
+		if (creates_ducklake_table) {
 			bool is_ctas = IsA(parsetree, CreateTableAsStmt);
 			bool has_ducklake_options = options_ref && *options_ref != NIL;
 

@@ -35,6 +35,7 @@ extern "C" {
 #include "access/htup_details.h"
 #include "access/skey.h"
 #include "access/table.h"
+#include "access/tableam.h"
 #include "access/xact.h"
 #include "catalog/pg_class.h"
 #include "catalog/pg_namespace.h"
@@ -136,6 +137,11 @@ RunInSubtransaction(void (*run)(void *), void *arg, duckdb::string &error_messag
 	 * resolve them to the ducklake-schema UDFs deterministically, independent of the caller's search_path. */
 	if (!table_read) {
 		::set_config_option("search_path", "ducklake", PGC_USERSET, PGC_S_SESSION, GUC_ACTION_SAVE, true, 0, false);
+		/* DuckLake creates its metadata tables without USING; they cannot be DuckLake tables themselves. */
+		if (strcmp(default_table_access_method, PGDUCKLAKE_TABLE_AM) == 0) {
+			::set_config_option("default_table_access_method", "heap", PGC_USERSET, PGC_S_SESSION, GUC_ACTION_SAVE,
+			                    true, 0, false);
+		}
 	}
 
 	bool save_allow_subtransaction = allow_subtransaction;
