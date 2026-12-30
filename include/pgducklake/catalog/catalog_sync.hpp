@@ -4,12 +4,10 @@
 
 namespace pgducklake {
 
-/* Prevents circular triggers during metadata->PG sync; also tells the utility hook to
- * skip DuckDB execution when creating ducklake_sorted indexes during sync. */
-extern bool syncing_from_metadata;
+/* True while this backend applies DuckLake metadata changes to the PostgreSQL catalog. */
+extern bool in_metadata_sync;
 
-/* While set, the snapshot trigger skips the sync. Save, set and restore around inserts into
- * ducklake_snapshot that have no DDL changes to reverse-sync. */
-extern bool skip_snapshot_sync;
+/* True while this backend itself inserts the ducklake_snapshot row. */
+extern bool in_local_commit;
 
 } // namespace pgducklake

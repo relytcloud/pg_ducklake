@@ -729,7 +729,7 @@ RunPublicationAttempt(const NativeInlineWriteBatch &batch, const PublicationStat
                       const PreparedColumnStats &column_stats, uint64_t final_snapshot_id, uint64_t final_row_id) {
 	MemoryContext old_context = CurrentMemoryContext;
 	ResourceOwner old_owner = CurrentResourceOwner;
-	bool old_skip_snapshot_sync = skip_snapshot_sync;
+	bool old_in_local_commit = in_local_commit;
 	bool old_allow_subtransaction = allow_subtransaction;
 	volatile bool claimed = false;
 
@@ -752,9 +752,9 @@ RunPublicationAttempt(const NativeInlineWriteBatch &batch, const PublicationStat
 		SPI_connect();
 
 		/* The snapshot claim is the first protocol mutation in this attempt. */
-		skip_snapshot_sync = true;
+		in_local_commit = true;
 		int ret = SPI_execute(claim_query.data, false, 1);
-		skip_snapshot_sync = old_skip_snapshot_sync;
+		in_local_commit = old_in_local_commit;
 		if (ret != SPI_OK_INSERT_RETURNING) {
 			ereport(ERROR,
 			        (errcode(ERRCODE_INTERNAL_ERROR), errmsg("native inline writer: snapshot claim failed: %d", ret)));
@@ -844,7 +844,7 @@ RunPublicationAttempt(const NativeInlineWriteBatch &batch, const PublicationStat
 		MemoryContextSwitchTo(old_context);
 		ErrorData *edata = CopyErrorData();
 		FlushErrorState();
-		skip_snapshot_sync = old_skip_snapshot_sync;
+		in_local_commit = old_in_local_commit;
 		/* Child-owned SPI resources are released by subtransaction rollback. */
 		RollbackAndReleaseCurrentSubTransaction();
 		MemoryContextSwitchTo(old_context);
@@ -854,7 +854,7 @@ RunPublicationAttempt(const NativeInlineWriteBatch &batch, const PublicationStat
 	}
 	PG_END_TRY();
 
-	skip_snapshot_sync = old_skip_snapshot_sync;
+	in_local_commit = old_in_local_commit;
 	MemoryContextSwitchTo(old_context);
 	CurrentResourceOwner = old_owner;
 	allow_subtransaction = old_allow_subtransaction;

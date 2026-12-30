@@ -25,8 +25,8 @@ extern "C" {
 
 namespace pgducklake {
 
-bool syncing_from_metadata = false;
-bool skip_snapshot_sync = false;
+bool in_metadata_sync = false;
+bool in_local_commit = false;
 
 } // namespace pgducklake
 
@@ -40,9 +40,9 @@ DECLARE_PG_FUNCTION(ducklake_snapshot_trigger) {
 
 	TriggerData *trigdata = (TriggerData *)fcinfo->context;
 
-	/* skip_snapshot_sync paths have no DDL to reverse-sync; enable_metadata_sync
+	/* A local commit has no DDL to reverse-sync; enable_metadata_sync
 	 * off opts out of the per-commit sync overhead. */
-	if (pgducklake::skip_snapshot_sync || !pgducklake::enable_metadata_sync) {
+	if (pgducklake::in_local_commit || !pgducklake::enable_metadata_sync) {
 		return PointerGetDatum(trigdata->tg_trigtuple);
 	}
 
@@ -56,7 +56,8 @@ DECLARE_PG_FUNCTION(ducklake_snapshot_trigger) {
 	auto save_nestlevel = NewGUCNestLevel();
 	SetConfigOption("duckdb.force_execution", "false", PGC_USERSET, PGC_S_SESSION);
 
-	pgducklake::syncing_from_metadata = true;
+	bool save_in_metadata_sync = pgducklake::in_metadata_sync;
+	pgducklake::in_metadata_sync = true;
 
 	PG_TRY();
 	{
@@ -67,7 +68,7 @@ DECLARE_PG_FUNCTION(ducklake_snapshot_trigger) {
 	}
 	PG_FINALLY();
 	{
-		pgducklake::syncing_from_metadata = false;
+		pgducklake::in_metadata_sync = save_in_metadata_sync;
 	}
 	PG_END_TRY();
 

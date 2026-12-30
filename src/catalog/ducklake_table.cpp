@@ -534,7 +534,7 @@ ducklake_am_handler(FunctionCallInfo /*funcinfo*/) {
 }
 
 DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
-	if (pgducklake::syncing_from_metadata)
+	if (pgducklake::in_metadata_sync)
 		PG_RETURN_NULL();
 
 	if (!CALLED_AS_EVENT_TRIGGER(fcinfo))
@@ -681,7 +681,7 @@ DropTargetLivesInDuckDBCatalog(const char *schema_name, const char *table_name) 
 }
 
 DECLARE_PG_FUNCTION(ducklake_drop_table_trigger) {
-	if (pgducklake::syncing_from_metadata)
+	if (pgducklake::in_metadata_sync)
 		PG_RETURN_NULL();
 
 	if (!CALLED_AS_EVENT_TRIGGER(fcinfo))
@@ -787,7 +787,7 @@ FilterSkippedMissingOkAlters(AlterTableStmt *stmt, const CollectedCommand *colle
 }
 
 DECLARE_PG_FUNCTION(ducklake_alter_table_trigger) {
-	if (pgducklake::syncing_from_metadata)
+	if (pgducklake::in_metadata_sync)
 		PG_RETURN_NULL();
 
 	if (!CALLED_AS_EVENT_TRIGGER(fcinfo))
@@ -880,7 +880,7 @@ DECLARE_PG_FUNCTION(ducklake_alter_table_trigger) {
 }
 
 DECLARE_PG_FUNCTION(ducklake_comment_trigger) {
-	if (pgducklake::syncing_from_metadata)
+	if (pgducklake::in_metadata_sync)
 		PG_RETURN_NULL();
 
 	if (!CALLED_AS_EVENT_TRIGGER(fcinfo))

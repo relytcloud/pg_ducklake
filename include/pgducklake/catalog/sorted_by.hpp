@@ -9,9 +9,6 @@
 
 namespace pgducklake {
 
-// When true, the snapshot trigger skips sort-key sync because set_sort/reset_sort handle the pg_class index directly.
-extern bool sort_synced_from_pg;
-
 struct SortedIndexDrop {
 	Oid index_oid;
 	Oid table_oid;
@@ -22,7 +19,7 @@ void ApplyCreateSortedIndex(const std::string &query);
 std::vector<SortedIndexDrop> FindSortedIndexDrops(DropStmt *drop);
 void HandleDropSortedIndex(const std::vector<SortedIndexDrop> &drops);
 
-// Both require an active SPI connection with syncing_from_metadata = true.
+// Both require an active SPI connection with in_metadata_sync = true.
 void CreateSortedIndexForTable(Oid relid, const char *sort_spec);
 void DropSortedIndexForTable(Oid relid);
 

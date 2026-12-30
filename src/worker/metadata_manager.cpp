@@ -311,15 +311,15 @@ ExecuteMetadataCommitBody(const duckdb::string *query_ptr) {
 	int ret;
 
 	/* Skip the snapshot sync trigger: nothing to reverse-sync. */
-	bool save_skip_snapshot_sync = skip_snapshot_sync;
-	skip_snapshot_sync = true;
+	bool save_in_local_commit = in_local_commit;
+	in_local_commit = true;
 	PG_TRY();
 	{
 		ret = SPIExecuteInSubtransaction(*query_ptr, had_error, error_message);
 	}
 	PG_FINALLY();
 	{
-		skip_snapshot_sync = save_skip_snapshot_sync;
+		in_local_commit = save_in_local_commit;
 	}
 	PG_END_TRY();
 

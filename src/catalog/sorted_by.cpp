@@ -201,24 +201,18 @@ DECLARE_PG_FUNCTION(ducklake_set_sort) {
 
 	char *query = psprintf("ALTER TABLE %s SET SORTED BY (%s)", pgducklake_relation_name(relid), spec.data);
 
-	pgducklake::sort_synced_from_pg = true;
-	try {
-		pgducklake::QueryInWorker(query);
-	} catch (...) {
-		pgducklake::sort_synced_from_pg = false;
-		throw;
-	}
-	pgducklake::sort_synced_from_pg = false;
+	pgducklake::QueryInWorker(query);
 
 	SPI_connect();
-	pgducklake::syncing_from_metadata = true;
+	bool save_in_metadata_sync = pgducklake::in_metadata_sync;
+	pgducklake::in_metadata_sync = true;
 	PG_TRY();
 	{
 		pgducklake::CreateSortedIndexForTable(relid, spec.data);
 	}
 	PG_FINALLY();
 	{
-		pgducklake::syncing_from_metadata = false;
+		pgducklake::in_metadata_sync = save_in_metadata_sync;
 	}
 	PG_END_TRY();
 	SPI_finish();
@@ -235,24 +229,18 @@ DECLARE_PG_FUNCTION(ducklake_reset_sort) {
 
 	char *query = psprintf("ALTER TABLE %s RESET SORTED BY", pgducklake_relation_name(relid));
 
-	pgducklake::sort_synced_from_pg = true;
-	try {
-		pgducklake::QueryInWorker(query);
-	} catch (...) {
-		pgducklake::sort_synced_from_pg = false;
-		throw;
-	}
-	pgducklake::sort_synced_from_pg = false;
+	pgducklake::QueryInWorker(query);
 
 	SPI_connect();
-	pgducklake::syncing_from_metadata = true;
+	bool save_in_metadata_sync = pgducklake::in_metadata_sync;
+	pgducklake::in_metadata_sync = true;
 	PG_TRY();
 	{
 		pgducklake::DropSortedIndexForTable(relid);
 	}
 	PG_FINALLY();
 	{
-		pgducklake::syncing_from_metadata = false;
+		pgducklake::in_metadata_sync = save_in_metadata_sync;
 	}
 	PG_END_TRY();
 	SPI_finish();
@@ -263,8 +251,6 @@ DECLARE_PG_FUNCTION(ducklake_reset_sort) {
 } /* extern "C" */
 
 namespace pgducklake {
-
-bool sort_synced_from_pg = false;
 
 namespace {
 
@@ -459,7 +445,7 @@ GetCreateSortedIndexDef(IndexStmt *stmt) {
 
 void
 ApplyCreateSortedIndex(const std::string &query) {
-	if (syncing_from_metadata)
+	if (in_metadata_sync)
 		return;
 
 	elog(DEBUG1, "ducklake_sorted: %s", query.c_str());
@@ -572,7 +558,7 @@ CreateSortedIndexForTable(Oid relid, const char *sort_spec) {
 /* Called from the utility hook after PostgreSQL has executed the DROP INDEX. */
 void
 HandleDropSortedIndex(const std::vector<SortedIndexDrop> &drops) {
-	if (drops.empty() || syncing_from_metadata)
+	if (drops.empty() || in_metadata_sync)
 		return;
 
 	PushActiveSnapshot(GetTransactionSnapshot());
@@ -606,13 +592,9 @@ CreateSyncedSortedIndex(const char *schema_name, const char *table_name, StringI
 
 } // anonymous namespace
 
-/* Caller must have an active SPI connection with syncing_from_metadata = true. */
+/* Caller must have an active SPI connection with in_metadata_sync = true. */
 void
 SyncSortKeys(const char *sid) {
-	/* When sort was set from PG, the pg_class index is already handled; re-running here would deadlock. */
-	if (sort_synced_from_pg)
-		return;
-
 	/* New sort keys set */
 	char *query = psprintf(R"(
 		SELECT s.schema_name, t.table_name,
