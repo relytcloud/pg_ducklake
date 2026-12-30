@@ -1728,14 +1728,15 @@ BackendCatalogSubXactCallback(SubXactEvent event, SubTransactionId, SubTransacti
 static std::string
 DeparseForWorker(const Query *query) {
 	std::string sql;
-	SetDeparseCatalog(BackendCatalogName());
+	const char *saved_catalog = deparse_catalog;
+	deparse_catalog = BackendCatalogName();
 	PG_TRY();
 	{
 		sql = pgducklake::DeparseQuery(query);
 	}
 	PG_FINALLY();
 	{
-		SetDeparseCatalog(nullptr);
+		deparse_catalog = saved_catalog;
 	}
 	PG_END_TRY();
 	return sql;

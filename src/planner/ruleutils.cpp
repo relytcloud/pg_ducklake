@@ -49,12 +49,7 @@ extern "C" {} // extern "C"
 
 namespace pgducklake {
 
-static const char *deparse_catalog = PGDUCKLAKE_DUCKDB_CATALOG;
-
-void
-SetDeparseCatalog(const char *catalog) {
-	deparse_catalog = catalog ? catalog : PGDUCKLAKE_DUCKDB_CATALOG;
-}
+const char *deparse_catalog = PGDUCKLAKE_DUCKDB_CATALOG;
 
 } // namespace pgducklake
 

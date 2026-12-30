@@ -14,8 +14,8 @@ extern duckdb::ProfilerPrintFormat explain_format;
 PlannedStmt *PlanNode(Query *parse, int cursor_options, bool throw_error);
 // The DuckDB SQL that runs for `query`.
 std::string DeparseQuery(const Query *query);
-// DuckDB catalog that deparsed queries name for DuckLake tables; nullptr restores the default.
-void SetDeparseCatalog(const char *catalog);
+// DuckDB catalog that deparsed queries name for DuckLake tables.
+extern const char *deparse_catalog;
 bool IsPostgresTable(Oid relid);
 bool IsPostgresInsert(const Query *query);
 // Caller must ensure `query` modifies a Postgres table.
