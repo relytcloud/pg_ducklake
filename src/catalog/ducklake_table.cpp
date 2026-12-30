@@ -24,8 +24,8 @@
 #include <duckdb/catalog/catalog_entry.hpp>
 #include <duckdb/catalog/catalog_entry/schema_catalog_entry.hpp>
 #include <duckdb/catalog/entry_lookup_info.hpp>
+#include <duckdb/common/sql_identifier.hpp>
 #include <duckdb/common/string_util.hpp>
-#include <duckdb/parser/keyword_helper.hpp>
 #include <duckdb/planner/logical_operator.hpp>
 
 #include "pgducklake/pg/cpp_wrapper.hpp"
@@ -267,8 +267,8 @@ duckdb_finish_bulk_insert(Relation /*relation*/, int /*options*/) {
 /* Truncates via a DuckDB TRUNCATE, tied to the current transaction. */
 static void
 TruncateDuckLakeTable_Cpp(Oid relid) {
-	std::string truncate_ddl = std::string("TRUNCATE ") + pgducklake_relation_name(relid);
-	elog(DEBUG1, "Truncating DuckLake table: %s", truncate_ddl.c_str());
+	char *truncate_ddl = psprintf("TRUNCATE %s", pgducklake_relation_name(relid));
+	elog(DEBUG1, "Truncating DuckLake table: %s", truncate_ddl);
 	pgducklake::QueryInWorker(truncate_ddl);
 	pgducklake::TruncateVolatileBuffer(relid);
 }
@@ -568,17 +568,17 @@ DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
 		/* Reject variant columns on non-ducklake tables */
 		Oid variant_oid = pgducklake::VariantOid();
 		if (OidIsValid(variant_oid)) {
-			std::string check_sql = duckdb::StringUtil::Format(R"(
+			char *check_sql = psprintf(R"(
 			SELECT 1
-			FROM pg_catalog.pg_event_trigger_ddl_commands() cmds 
+			FROM pg_catalog.pg_event_trigger_ddl_commands() cmds
 			JOIN pg_catalog.pg_attribute a
-			  ON cmds.objid = a.attrelid 
-			WHERE cmds.object_type = 'table' 
-			  AND a.attnum > 0 AND NOT a.attisdropped 
+			  ON cmds.objid = a.attrelid
+			WHERE cmds.object_type = 'table'
+			  AND a.attnum > 0 AND NOT a.attisdropped
 			  AND a.atttypid = %u LIMIT 1
 			)",
-			                                                   variant_oid);
-			ret = SPI_exec(check_sql.c_str(), 1);
+			                           variant_oid);
+			ret = SPI_exec(check_sql, 1);
 			if (ret == SPI_OK_SELECT && SPI_processed > 0)
 				ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				                errmsg(R"(ducklake.variant type can only be used with ducklake access method)")));
@@ -620,13 +620,19 @@ DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
 		                                                        "access method")));
 	}
 
-	pgducklake::PendingCreateOptions pending = pgducklake::TakePendingCreateOptions();
 	// WITH (ducklake.table_path) wins over the setting, for the CREATE TABLE only.
-	const char *table_path = pending.has_table_path ? pending.table_path.c_str() : pgducklake::default_table_path;
+	const char *table_path = pgducklake::default_table_path;
+	bool volatile_buffer;
+	{
+		pgducklake::PendingCreateOptions pending = pgducklake::TakePendingCreateOptions();
+		if (pending.has_table_path)
+			table_path = pstrdup(pending.table_path.c_str());
+		volatile_buffer = pending.volatile_buffer;
+	}
 	pgducklake::PermittedTablePath(table_path, true);
 
-	std::string create_table_ddl(pgducklake::GetTableDef(relid));
-	elog(DEBUG1, "Creating DuckLake table: %s", create_table_ddl.c_str());
+	char *create_table_ddl = pstrdup(pgducklake::GetTableDef(relid).c_str());
+	elog(DEBUG1, "Creating DuckLake table: %s", create_table_ddl);
 
 	pgducklake::QueryInWorker(create_table_ddl, /*user_sql=*/false, /*force_transaction=*/false, table_path);
 
@@ -637,16 +643,15 @@ DECLARE_PG_FUNCTION(ducklake_create_table_trigger) {
 		Query *ctas_query = pgducklake::TakePendingCtasQuery();
 		if (!ctas_query)
 			elog(ERROR, "missing preserved Query for DuckLake CTAS");
-		const char *ctas_query_string = pgducklake_get_querydef(ctas_query);
-		std::string insert_string =
-		    std::string("INSERT INTO ") + pgducklake_relation_name(relid) + " " + ctas_query_string;
+		char *insert_string =
+		    psprintf("INSERT INTO %s %s", pgducklake_relation_name(relid), pgducklake_get_querydef(ctas_query));
 
-		elog(DEBUG1, "CTAS data population: %s", insert_string.c_str());
+		elog(DEBUG1, "CTAS data population: %s", insert_string);
 
 		pgducklake::QueryInWorker(insert_string);
 	}
 
-	if (pending.volatile_buffer)
+	if (volatile_buffer)
 		pgducklake::CreateVolatileBuffer(relid);
 
 	AtEOXact_GUC(false, save_nestlevel);
@@ -814,7 +819,7 @@ DECLARE_PG_FUNCTION(ducklake_alter_table_trigger) {
 		/* Reject variant columns added to non-ducklake tables */
 		Oid variant_oid = pgducklake::VariantOid();
 		if (OidIsValid(variant_oid)) {
-			std::string check_sql = duckdb::StringUtil::Format(R"(
+			char *check_sql = psprintf(R"(
 			SELECT 1
 			FROM pg_catalog.pg_event_trigger_ddl_commands() cmds
 			JOIN pg_catalog.pg_attribute a
@@ -822,8 +827,8 @@ DECLARE_PG_FUNCTION(ducklake_alter_table_trigger) {
 			WHERE cmds.object_type IN ('table', 'table column')
 			  AND a.attnum > 0 AND NOT a.attisdropped
 			  AND a.atttypid = %u LIMIT 1)",
-			                                                   variant_oid);
-			ret = SPI_exec(check_sql.c_str(), 1);
+			                           variant_oid);
+			ret = SPI_exec(check_sql, 1);
 			if (ret == SPI_OK_SELECT && SPI_processed > 0)
 				ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				                errmsg(R"(ducklake.variant type can only be used with ducklake access method)")));
@@ -844,9 +849,9 @@ DECLARE_PG_FUNCTION(ducklake_alter_table_trigger) {
 	Datum command_datum = SPI_getbinval(tuple, SPI_tuptable->tupdesc, 2, &isnull);
 	CollectedCommand *collected = isnull ? NULL : (CollectedCommand *)DatumGetPointer(command_datum);
 
-	std::string ddl_str;
+	char *ddl_str = NULL;
 	if (IsA(parsetree, RenameStmt)) {
-		ddl_str = pgducklake::GetRenameRelationDef(relid, (RenameStmt *)parsetree);
+		ddl_str = pstrdup(pgducklake::GetRenameRelationDef(relid, (RenameStmt *)parsetree).c_str());
 	} else if (IsA(parsetree, AlterTableStmt)) {
 		AlterTableStmt *filtered = FilterSkippedMissingOkAlters((AlterTableStmt *)parsetree, collected);
 		if (filtered->cmds == NIL) {
@@ -854,12 +859,12 @@ DECLARE_PG_FUNCTION(ducklake_alter_table_trigger) {
 			SPI_finish();
 			PG_RETURN_NULL();
 		}
-		ddl_str = pgducklake::GetAlterTableDef(relid, filtered);
+		ddl_str = pstrdup(pgducklake::GetAlterTableDef(relid, filtered).c_str());
 	} else {
 		elog(ERROR, "Unexpected parsetree type in ALTER TABLE trigger: %d", nodeTag(parsetree));
 	}
 
-	elog(DEBUG1, "ALTER TABLE DDL for DuckLake: %s", ddl_str.c_str());
+	elog(DEBUG1, "ALTER TABLE DDL for DuckLake: %s", ddl_str);
 
 	/* Buffered rows have the old columns, so they reach DuckLake before it is altered. */
 	bool alters_columns = !IsA(parsetree, RenameStmt) || ((RenameStmt *)parsetree)->renameType == OBJECT_COLUMN;
@@ -929,26 +934,27 @@ DECLARE_PG_FUNCTION(ducklake_comment_trigger) {
 	Datum subid_datum = SPI_getbinval(tuple, SPI_tuptable->tupdesc, 2, &isnull);
 	int32 objsubid = isnull ? 0 : DatumGetInt32(subid_datum);
 
-	std::string comment_ddl;
-	std::string rel_name(pgducklake_relation_name(relid));
+	const char *rel_name = pgducklake_relation_name(relid);
+	StringInfoData comment_ddl;
+	initStringInfo(&comment_ddl);
 
 	if (objsubid > 0) {
 		char *col_name = get_attname(relid, (AttrNumber)objsubid, false);
-		comment_ddl =
-		    "COMMENT ON COLUMN " + rel_name + "." + duckdb::KeywordHelper::WriteOptionallyQuoted(col_name) + " IS ";
+		appendStringInfo(&comment_ddl, "COMMENT ON COLUMN %s.%s IS ", rel_name,
+		                 duckdb::SQLIdentifier::ToString(col_name).c_str());
 	} else {
-		comment_ddl = "COMMENT ON TABLE " + rel_name + " IS ";
+		appendStringInfo(&comment_ddl, "COMMENT ON TABLE %s IS ", rel_name);
 	}
 
 	if (comment_stmt->comment != nullptr) {
-		comment_ddl += quote_literal_cstr(comment_stmt->comment);
+		appendStringInfoString(&comment_ddl, quote_literal_cstr(comment_stmt->comment));
 	} else {
-		comment_ddl += "NULL";
+		appendStringInfoString(&comment_ddl, "NULL");
 	}
 
-	elog(DEBUG1, "COMMENT DDL for DuckLake: %s", comment_ddl.c_str());
+	elog(DEBUG1, "COMMENT DDL for DuckLake: %s", comment_ddl.data);
 
-	pgducklake::QueryInWorker(comment_ddl);
+	pgducklake::QueryInWorker(comment_ddl.data);
 
 	AtEOXact_GUC(false, save_nestlevel);
 	SPI_finish();
@@ -988,12 +994,13 @@ RemovePendingCtasQuery(Query *query) {
 namespace {
 
 /* Map a DuckLake type string to a PG type string, falling back to "text". */
-std::string
+const char *
 DuckLakeTypeToPgType(const char *dl_type) {
+	Oid pg_type = InvalidOid;
+	int32_t typemod = -1;
+
 	try {
 		auto logical_type = duckdb::DuckLakeTypes::FromString(dl_type);
-		Oid pg_type = InvalidOid;
-		int32_t typemod = -1;
 
 		switch (logical_type.id()) {
 		case duckdb::LogicalTypeId::BOOLEAN:
@@ -1065,11 +1072,23 @@ DuckLakeTypeToPgType(const char *dl_type) {
 		default:
 			return "text";
 		}
-
-		return format_type_with_typemod(pg_type, typemod);
 	} catch (...) {
 		return "text";
 	}
+
+	return format_type_with_typemod(pg_type, typemod);
+}
+
+void
+CreateSyncedTable(StringInfo ddl) {
+	if (ddl->len == 0)
+		return;
+	appendStringInfoString(ddl, ") USING ducklake");
+	elog(DEBUG1, "Metadata sync: %s", ddl->data);
+	int ret = SPI_exec(ddl->data, 0);
+	if (ret != SPI_OK_UTILITY)
+		elog(ERROR, "SPI_exec CREATE TABLE failed: %s", SPI_result_code_string(ret));
+	resetStringInfo(ddl);
 }
 
 } // anonymous namespace
@@ -1078,7 +1097,7 @@ DuckLakeTypeToPgType(const char *dl_type) {
  * already in pg_class. Caller must have an active SPI connection. */
 void
 SyncNewTables(const char *sid) {
-	std::string query = duckdb::StringUtil::Format(R"(
+	char *query = psprintf(R"(
 		SELECT s.schema_name, t.table_name,
 		       c.column_name, c.column_type, c.nulls_allowed
 		FROM ducklake.ducklake_table t
@@ -1090,145 +1109,104 @@ SyncNewTables(const char *sid) {
 		  AND s.end_snapshot IS NULL
 		ORDER BY t.table_id, c.column_order
 		)",
-	                                               sid);
+	                       sid);
 
-	int ret = SPI_exec(query.c_str(), 0);
+	int ret = SPI_exec(query, 0);
 	if (ret != SPI_OK_SELECT)
 		elog(ERROR, "SPI_exec failed: %s", SPI_result_code_string(ret));
 
-	/* Save results -- SPI_exec invalidates previous tuptable */
-	struct ColInfo {
-		std::string schema_name, table_name, col_name, col_type;
-		bool not_null, has_col;
-	};
-	std::vector<ColInfo> cols;
-	for (uint64_t i = 0; i < SPI_processed; ++i) {
-		HeapTuple tup = SPI_tuptable->vals[i];
-		TupleDesc td = SPI_tuptable->tupdesc;
-		ColInfo ci;
-		char *v;
-		v = SPI_getvalue(tup, td, 1);
-		ci.schema_name = v ? v : "";
-		v = SPI_getvalue(tup, td, 2);
-		ci.table_name = v ? v : "";
-		v = SPI_getvalue(tup, td, 3);
-		ci.has_col = (v != nullptr);
-		ci.col_name = v ? v : "";
-		v = SPI_getvalue(tup, td, 4);
-		ci.col_type = v ? v : "";
-		v = SPI_getvalue(tup, td, 5);
-		ci.not_null = (v && strcmp(v, "f") == 0);
-		cols.push_back(std::move(ci));
-	}
+	/* The statements below replace SPI_tuptable; these rows stay valid until SPI_finish. */
+	SPITupleTable *rows = SPI_tuptable;
+	uint64 nrows = SPI_processed;
 
 	/* Group by table and emit CREATE TABLE DDL */
-	std::string prev_schema, prev_table, ddl;
+	const char *prev_schema = "";
+	const char *prev_table = "";
+	StringInfoData ddl;
+	initStringInfo(&ddl);
 	bool first_col = true;
 	bool skip_table = false;
 
-	auto emit_ddl = [&]() {
-		if (!ddl.empty() && !skip_table) {
-			ddl += ") USING ducklake";
-			elog(DEBUG1, "Metadata sync: %s", ddl.c_str());
-			ret = SPI_exec(ddl.c_str(), 0);
-			if (ret != SPI_OK_UTILITY)
-				elog(ERROR, "SPI_exec CREATE TABLE failed: %s", SPI_result_code_string(ret));
-		}
-		ddl.clear();
-		skip_table = false;
-	};
+	for (uint64 i = 0; i < nrows; ++i) {
+		HeapTuple tup = rows->vals[i];
+		TupleDesc td = rows->tupdesc;
+		char *v;
+		v = SPI_getvalue(tup, td, 1);
+		const char *schema_name = v ? v : "";
+		v = SPI_getvalue(tup, td, 2);
+		const char *table_name = v ? v : "";
+		const char *col_name = SPI_getvalue(tup, td, 3);
+		v = SPI_getvalue(tup, td, 4);
+		const char *col_type = v ? v : "";
+		v = SPI_getvalue(tup, td, 5);
+		bool not_null = v && strcmp(v, "f") == 0;
 
-	for (auto &ci : cols) {
-		if (ci.schema_name != prev_schema || ci.table_name != prev_table) {
-			emit_ddl();
+		if (strcmp(schema_name, prev_schema) != 0 || strcmp(table_name, prev_table) != 0) {
+			CreateSyncedTable(&ddl);
+			prev_schema = schema_name;
+			prev_table = table_name;
 
 			/* Skip if table already exists in pg_class */
-			Oid nsp_oid = get_namespace_oid(ci.schema_name.c_str(), true);
-			if (OidIsValid(nsp_oid) && OidIsValid(get_relname_relid(ci.table_name.c_str(), nsp_oid))) {
-				skip_table = true;
-				prev_schema = ci.schema_name;
-				prev_table = ci.table_name;
+			Oid nsp_oid = get_namespace_oid(schema_name, true);
+			skip_table = OidIsValid(nsp_oid) && OidIsValid(get_relname_relid(table_name, nsp_oid));
+			if (skip_table)
 				continue;
-			}
 
-			if (ci.schema_name != "public") {
-				std::string cs = "CREATE SCHEMA IF NOT EXISTS ";
-				cs += quote_identifier(ci.schema_name.c_str());
-				ret = SPI_exec(cs.c_str(), 0);
+			if (strcmp(schema_name, "public") != 0) {
+				ret = SPI_exec(psprintf("CREATE SCHEMA IF NOT EXISTS %s", quote_identifier(schema_name)), 0);
 				if (ret != SPI_OK_UTILITY)
 					elog(ERROR, "SPI_exec CREATE SCHEMA failed: %s", SPI_result_code_string(ret));
 			}
 
-			ddl = "CREATE TABLE ";
-			ddl += quote_identifier(ci.schema_name.c_str());
-			ddl += ".";
-			ddl += quote_identifier(ci.table_name.c_str());
-			ddl += " (";
+			appendStringInfo(&ddl, "CREATE TABLE %s (", quote_qualified_identifier(schema_name, table_name));
 			first_col = true;
-			prev_schema = ci.schema_name;
-			prev_table = ci.table_name;
 		}
 
-		if (skip_table || !ci.has_col)
+		if (skip_table || !col_name)
 			continue;
 
-		if (!first_col)
-			ddl += ", ";
-		ddl += quote_identifier(ci.col_name.c_str());
-		ddl += " ";
-		ddl += DuckLakeTypeToPgType(ci.col_type.c_str());
-		if (ci.not_null)
-			ddl += " NOT NULL";
+		appendStringInfo(&ddl, "%s%s %s%s", first_col ? "" : ", ", quote_identifier(col_name),
+		                 DuckLakeTypeToPgType(col_type), not_null ? " NOT NULL" : "");
 		first_col = false;
 	}
-	emit_ddl();
+	CreateSyncedTable(&ddl);
 }
 
 /* Drop pg_class entries for tables whose end_snapshot = sid.
  * Caller must have an active SPI connection. */
 void
 SyncDroppedTables(const char *sid) {
-	std::string query = duckdb::StringUtil::Format(R"(
+	char *query = psprintf(R"(
 		SELECT s.schema_name, t.table_name
 		FROM ducklake.ducklake_table t
 		JOIN ducklake.ducklake_schema s ON t.schema_id = s.schema_id
 		WHERE t.end_snapshot = %s
 		)",
-	                                               sid);
+	                       sid);
 
-	int ret = SPI_exec(query.c_str(), 0);
+	int ret = SPI_exec(query, 0);
 	if (ret != SPI_OK_SELECT)
 		elog(ERROR, "SPI_exec failed: %s", SPI_result_code_string(ret));
 
-	struct DropInfo {
-		std::string schema_name, table_name;
-	};
-	std::vector<DropInfo> drops;
-	for (uint64_t i = 0; i < SPI_processed; ++i) {
-		HeapTuple tup = SPI_tuptable->vals[i];
-		TupleDesc td = SPI_tuptable->tupdesc;
-		DropInfo di;
-		char *v;
-		v = SPI_getvalue(tup, td, 1);
-		di.schema_name = v ? v : "";
-		v = SPI_getvalue(tup, td, 2);
-		di.table_name = v ? v : "";
-		drops.push_back(std::move(di));
-	}
+	/* The statements below replace SPI_tuptable; these rows stay valid until SPI_finish. */
+	SPITupleTable *rows = SPI_tuptable;
+	uint64 nrows = SPI_processed;
 
-	for (auto &di : drops) {
-		Oid nsp_oid = get_namespace_oid(di.schema_name.c_str(), true);
+	for (uint64 i = 0; i < nrows; ++i) {
+		char *schema_name = SPI_getvalue(rows->vals[i], rows->tupdesc, 1);
+		char *table_name = SPI_getvalue(rows->vals[i], rows->tupdesc, 2);
+		if (!schema_name || !table_name)
+			continue;
+
+		Oid nsp_oid = get_namespace_oid(schema_name, true);
 		if (!OidIsValid(nsp_oid))
 			continue;
-		if (!OidIsValid(get_relname_relid(di.table_name.c_str(), nsp_oid)))
+		if (!OidIsValid(get_relname_relid(table_name, nsp_oid)))
 			continue;
 
-		std::string drop_ddl = "DROP TABLE ";
-		drop_ddl += quote_identifier(di.schema_name.c_str());
-		drop_ddl += ".";
-		drop_ddl += quote_identifier(di.table_name.c_str());
-		elog(DEBUG1, "Metadata sync: %s", drop_ddl.c_str());
-		ret = SPI_exec(drop_ddl.c_str(), 0);
+		char *drop_ddl = psprintf("DROP TABLE %s", quote_qualified_identifier(schema_name, table_name));
+		elog(DEBUG1, "Metadata sync: %s", drop_ddl);
+		ret = SPI_exec(drop_ddl, 0);
 		if (ret != SPI_OK_UTILITY)
 			elog(ERROR, "SPI_exec DROP TABLE failed: %s", SPI_result_code_string(ret));
 	}
