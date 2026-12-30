@@ -198,6 +198,30 @@ async def test_create_s3_secret_named_args(s3lake, s3):
         await conn.close()
 
 
+async def test_create_s3_secret_keeps_backslashes(s3lake):
+    # The helper's CREATE SERVER / CREATE USER MAPPING are parsed by
+    # PostgreSQL, where a backslash in a literal is an escape character when
+    # standard_conforming_strings is off.
+    conn = await s3lake.connect(configure=False)
+    try:
+        await _load_httpfs(conn)
+        await conn.execute("SET standard_conforming_strings = off")
+        name = await conn.fetchval(
+            "SELECT ducklake.create_s3_secret('s3', $1, $2, region => $3)",
+            "key'id",
+            "se\\cret\\",
+            "re\\gion",
+        )
+        assert await conn.fetchval(
+            "SELECT srvoptions FROM pg_foreign_server WHERE srvname = $1", name
+        ) == ["region=re\\gion"]
+        assert await conn.fetchval(
+            "SELECT umoptions FROM pg_user_mappings WHERE srvname = $1", name
+        ) == ["key_id=key'id", "secret=se\\cret\\"]
+    finally:
+        await conn.close()
+
+
 async def test_create_s3_secret_replaces_same_scope(s3lake, s3):
     # Re-running create_s3_secret with the same type and scope replaces the
     # secret (a stale duplicate would shadow it); another scope gets its own.

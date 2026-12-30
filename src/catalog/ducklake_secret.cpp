@@ -211,7 +211,7 @@ ReadOptions(FunctionCallInfo fcinfo, int start, std::initializer_list<const char
 		if (value[0] == '\0') {
 			continue;
 		}
-		appendStringInfo(&buf, "%s%s %s", buf.len > 0 ? ", " : "", name, duckdb::SQLString::ToString(value).c_str());
+		appendStringInfo(&buf, "%s%s %s", buf.len > 0 ? ", " : "", name, quote_literal_cstr(value));
 	}
 	return buf.data;
 }
@@ -467,11 +467,10 @@ DECLARE_PG_FUNCTION(ducklake_create_s3_secret) {
 		StringInfoData create_mapping_query;
 		initStringInfo(&create_mapping_query);
 		appendStringInfo(&create_mapping_query, "CREATE USER MAPPING FOR CURRENT_USER SERVER %s OPTIONS (KEY_ID %s",
-		                 quote_identifier(server_name), duckdb::SQLString::ToString(key).c_str());
-		appendStringInfo(&create_mapping_query, ", SECRET %s", duckdb::SQLString::ToString(secret).c_str());
+		                 quote_identifier(server_name), quote_literal_cstr(key));
+		appendStringInfo(&create_mapping_query, ", SECRET %s", quote_literal_cstr(secret));
 		if (session_token[0] != '\0') {
-			appendStringInfo(&create_mapping_query, ", session_token %s",
-			                 duckdb::SQLString::ToString(session_token).c_str());
+			appendStringInfo(&create_mapping_query, ", session_token %s", quote_literal_cstr(session_token));
 		}
 		appendStringInfoString(&create_mapping_query, ");");
 		auto ret = SPI_exec(create_mapping_query.data, 0);
@@ -506,7 +505,7 @@ DECLARE_PG_FUNCTION(ducklake_create_azure_secret) {
 		}
 	}
 	char *query = psprintf("CREATE USER MAPPING FOR CURRENT_USER SERVER %s OPTIONS (connection_string %s);",
-	                       quote_identifier(server_name), duckdb::SQLString::ToString(connection_string).c_str());
+	                       quote_identifier(server_name), quote_literal_cstr(connection_string));
 	auto ret = SPI_exec(query, 0);
 	if (ret != SPI_OK_UTILITY) {
 		elog(ERROR, "Could not create 'azure' USER MAPPING: %s", SPI_result_code_string(ret));
