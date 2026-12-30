@@ -3,12 +3,12 @@
 #include "pgducklake/pg/declarations.hpp"
 
 namespace duckdb {
-class DatabaseInstance;
+class ExtensionLoader;
 }
 
 namespace pgducklake {
 
-void RegisterDucklakeFunctions(duckdb::DatabaseInstance &db);
+void RegisterDucklakeFunctions(duckdb::ExtensionLoader &loader);
 
 /* True for ducklake-schema functions (prosrc='ducklake_only_function') that
  * must run in DuckDB; the C stub errors when called directly. */

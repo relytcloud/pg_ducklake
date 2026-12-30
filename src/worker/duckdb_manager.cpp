@@ -67,6 +67,20 @@ public:
 	void Load(duckdb::ExtensionLoader &loader) override;
 };
 
+// Everything pg_ducklake adds to the engine; loads after ducklake and postgres_scanner.
+class PgDucklakeExtension : public duckdb::Extension {
+public:
+	std::string
+	Name() override {
+		return "pg_ducklake";
+	}
+	void
+	Load(duckdb::ExtensionLoader &loader) override {
+		pgducklake::RegisterDucklakeFunctions(loader);
+		pgducklake::RegisterWorkerFunctions(loader);
+	}
+};
+
 namespace pgducklake {
 
 // Raw pointer: deleted only when initialization fails, never at process exit.
@@ -237,7 +251,7 @@ InitializeDatabase() {
 	// postgres_scanner's thread-local cache can pin every pooled connection to
 	// DuckDB scheduler threads, starving later binder work on the session threads.
 	DuckDBQueryOrThrow(context, "SET pg_pool_enable_thread_local_cache = false");
-	pgducklake::RegisterDucklakeFunctions(*context.db);
+	g_database->LoadStaticExtension<PgDucklakeExtension>();
 
 	// The worker can start before its database has a DuckLake; it attaches once there is one.
 	if (PgDuckLakeMetadataManager::IsInitialized()) {

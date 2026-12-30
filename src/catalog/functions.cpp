@@ -22,12 +22,12 @@
 
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
-#include <duckdb/catalog/catalog_transaction.hpp>
 #include <duckdb/catalog/default/default_functions.hpp>
 #include <duckdb/catalog/default/default_table_functions.hpp>
 #include <duckdb/common/types/interval.hpp>
 #include <duckdb/common/types/timestamp.hpp>
 #include <duckdb/main/database.hpp>
+#include <duckdb/main/extension/extension_loader.hpp>
 #include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -183,11 +183,8 @@ UnreachableExecute(ClientContext &, TableFunctionInput &, DataChunk &) {
 }
 
 static void
-RegisterTableFunctionSet(DatabaseInstance &db, TableFunctionSet &set) {
-	CreateTableFunctionInfo info(set);
-	auto &catalog = Catalog::GetSystemCatalog(db);
-	auto transaction = CatalogTransaction::GetSystemTransaction(db);
-	catalog.CreateTableFunction(transaction, info);
+RegisterTableFunctionSet(ExtensionLoader &loader, TableFunctionSet &set) {
+	loader.RegisterFunction(CreateTableFunctionInfo(set));
 }
 
 /* Reset bind input to just the catalog constant (the first positional arg of
@@ -279,13 +276,13 @@ TableDeletionsBind(ClientContext &context, TableFunctionBindInput &input, vector
 }
 
 static void
-RegisterDataChangeFeedSet(DatabaseInstance &db, const string &name, table_function_bind_t bind) {
+RegisterDataChangeFeedSet(ExtensionLoader &loader, const string &name, table_function_bind_t bind) {
 	TableFunctionSet set {Identifier(name)};
 	for (const auto &snapshot_type : {LogicalType::BIGINT, LogicalType::TIMESTAMP_TZ}) {
 		set.AddFunction(TableFunction({LogicalType::VARCHAR, LogicalType::VARCHAR, snapshot_type, snapshot_type},
 		                              UnreachableExecute, bind, UnreachableInit));
 	}
-	RegisterTableFunctionSet(db, set);
+	RegisterTableFunctionSet(loader, set);
 }
 
 /*
@@ -362,7 +359,7 @@ DEFINE_BIND_OP_SET(Flush, "ducklake_flush_inlined_data", BindOpNamedTable)
 #undef DEFINE_BIND_OP_SET
 
 static void
-RegisterBindOperatorSet(DatabaseInstance &db, const string &pg_name, table_function_bind_operator_t no_args_bind,
+RegisterBindOperatorSet(ExtensionLoader &loader, const string &pg_name, table_function_bind_operator_t no_args_bind,
                         table_function_bind_operator_t table_args_bind) {
 	TableFunctionSet set {Identifier(pg_name)};
 
@@ -374,41 +371,36 @@ RegisterBindOperatorSet(DatabaseInstance &db, const string &pg_name, table_funct
 	table_args.bind_operator = table_args_bind;
 	set.AddFunction(table_args);
 
-	RegisterTableFunctionSet(db, set);
+	RegisterTableFunctionSet(loader, set);
 }
 
-/* Register all DuckLake-function bridges on a fresh DuckDB instance (called
- * while the worker creates its engine). */
+/* Registers all DuckLake-function bridges. */
 void
-RegisterDucklakeFunctions(DatabaseInstance &db) {
-	auto &catalog = Catalog::GetSystemCatalog(db);
-	auto transaction = CatalogTransaction::GetSystemTransaction(db);
-
+RegisterDucklakeFunctions(ExtensionLoader &loader) {
 	ScalarFunction catalog_name("pgducklake_catalog", {}, LogicalType::VARCHAR, nullptr);
 	catalog_name.SetBindExpressionCallback([](FunctionBindExpressionInput &input) -> unique_ptr<Expression> {
 		return make_uniq<BoundConstantExpression>(duckdb::Value(SessionCatalogName(input.context)));
 	});
 	catalog_name.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
-	CreateScalarFunctionInfo catalog_name_info(catalog_name);
-	catalog.CreateFunction(transaction, catalog_name_info);
+	loader.RegisterFunction(CreateScalarFunctionInfo(catalog_name));
 
 	for (const auto &macro : pgducklake_wrapper_macros) {
 		auto info = DefaultTableFunctionGenerator::CreateTableMacroInfo(macro);
-		catalog.CreateFunction(transaction, *info);
+		loader.RegisterFunction(*info);
 	}
 
 	for (const auto &macro : pgducklake_scalar_macros) {
 		auto info = DefaultFunctionGenerator::CreateInternalMacroInfo(macro);
-		catalog.CreateFunction(transaction, *info);
+		loader.RegisterFunction(*info);
 	}
 
 	// time_travel(...): built in time_travel.cpp.
 	auto time_travel = GetTimeTravelFunctions();
-	RegisterTableFunctionSet(db, time_travel);
+	RegisterTableFunctionSet(loader, time_travel);
 
 	// table_insertions/deletions: preserve the replacement scan's virtual columns.
-	RegisterDataChangeFeedSet(db, "table_insertions", TableInsertionsBind);
-	RegisterDataChangeFeedSet(db, "table_deletions", TableDeletionsBind);
+	RegisterDataChangeFeedSet(loader, "table_insertions", TableInsertionsBind);
+	RegisterDataChangeFeedSet(loader, "table_deletions", TableDeletionsBind);
 
 	// cleanup_old_files(): no-args + interval overloads (.bind pattern).
 	{
@@ -416,20 +408,20 @@ RegisterDucklakeFunctions(DatabaseInstance &db) {
 		set.AddFunction(TableFunction({}, UnreachableExecute, CleanupOldFilesNoArgsBind, UnreachableInit));
 		set.AddFunction(
 		    TableFunction({LogicalType::INTERVAL}, UnreachableExecute, CleanupIntervalBind, UnreachableInit));
-		RegisterTableFunctionSet(db, set);
+		RegisterTableFunctionSet(loader, set);
 	}
 
 	// cleanup_orphaned_files(): no-args only (.bind pattern).
 	{
 		TableFunctionSet set {Identifier("cleanup_orphaned_files")};
 		set.AddFunction(TableFunction({}, UnreachableExecute, OrphanedNoArgsBind, UnreachableInit));
-		RegisterTableFunctionSet(db, set);
+		RegisterTableFunctionSet(loader, set);
 	}
 
 	// Compaction + flush: bind_operator sets (no-args + (text, text)).
-	RegisterBindOperatorSet(db, "merge_adjacent_files", MergeNoArgsBind, MergeTableArgsBind);
-	RegisterBindOperatorSet(db, "rewrite_data_files", RewriteNoArgsBind, RewriteTableArgsBind);
-	RegisterBindOperatorSet(db, "flush_inlined_data", FlushNoArgsBind, FlushTableArgsBind);
+	RegisterBindOperatorSet(loader, "merge_adjacent_files", MergeNoArgsBind, MergeTableArgsBind);
+	RegisterBindOperatorSet(loader, "rewrite_data_files", RewriteNoArgsBind, RewriteTableArgsBind);
+	RegisterBindOperatorSet(loader, "flush_inlined_data", FlushNoArgsBind, FlushTableArgsBind);
 }
 
 } // namespace pgducklake

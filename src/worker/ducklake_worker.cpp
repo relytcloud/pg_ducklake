@@ -54,6 +54,7 @@
 #include <duckdb/main/config.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/database_manager.hpp>
+#include <duckdb/main/extension/extension_loader.hpp>
 #include <duckdb/main/extension_entries.hpp>
 #include <duckdb/main/extension_helper.hpp>
 #include <duckdb/main/settings.hpp>
@@ -466,18 +467,11 @@ MetadataTableBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput
 }
 
 void
-RegisterBackendRowsFunction(duckdb::DatabaseInstance &db) {
-	auto &catalog = duckdb::Catalog::GetSystemCatalog(db);
-	auto transaction = duckdb::CatalogTransaction::GetSystemTransaction(db);
-
-	duckdb::TableFunction function("pgducklake_backend_rows", {duckdb::LogicalType::UBIGINT}, BackendRowsScan,
-	                               BackendRowsBind, BackendRowsInit);
-	duckdb::CreateTableFunctionInfo info(function);
-	catalog.CreateTableFunction(transaction, info);
-	duckdb::TableFunction metadata_table("pgducklake_metadata_table", {duckdb::LogicalType::VARCHAR}, BackendRowsScan,
-	                                     MetadataTableBind, BackendRowsInit);
-	duckdb::CreateTableFunctionInfo metadata_table_info(metadata_table);
-	catalog.CreateTableFunction(transaction, metadata_table_info);
+RegisterBackendRowsFunctions(duckdb::ExtensionLoader &loader) {
+	loader.RegisterFunction(duckdb::TableFunction("pgducklake_backend_rows", {duckdb::LogicalType::UBIGINT},
+	                                              BackendRowsScan, BackendRowsBind, BackendRowsInit));
+	loader.RegisterFunction(duckdb::TableFunction("pgducklake_metadata_table", {duckdb::LogicalType::VARCHAR},
+	                                              BackendRowsScan, MetadataTableBind, BackendRowsInit));
 
 	duckdb::TableFunction table(pgducklake::POSTGRES_SCAN_FUNCTION,
 	                            {duckdb::LogicalType::VARCHAR, duckdb::LogicalType::VARCHAR}, BackendTableScan,
@@ -488,13 +482,7 @@ RegisterBackendRowsFunction(duckdb::DatabaseInstance &db) {
 	table.pushdown_expression = pgducklake::PostgresScanPushdownExpression;
 	table.cardinality = pgducklake::PostgresScanCardinality;
 	table.to_string = pgducklake::PostgresScanToString;
-	duckdb::CreateTableFunctionInfo table_info(table);
-	catalog.CreateTableFunction(transaction, table_info);
-	auto &config = duckdb::DBConfig::GetConfig(db);
-	config.AddExtensionOption(duckdb::Identifier(CONNECTION_ID_SETTING), "Connection that runs the backend's queries",
-	                          duckdb::LogicalType::UBIGINT);
-	config.replacement_scans.emplace_back(BackendTableReplacementScan);
-	duckdb::OptimizerExtension::Register(config, pgducklake::PostgresOrderPushdownOptimizer());
+	loader.RegisterFunction(table);
 }
 
 /* Backend: the relation a request names (see RelationRequest), opened; `rest` receives what follows the name. */
@@ -604,20 +592,20 @@ SessionQueryBindReplace(duckdb::ClientContext &context, duckdb::TableFunctionBin
 	return builtin_query_bind_replace(context, input);
 }
 
-/* The text given to query() names the DuckLake like a backend does. */
 void
-OverrideQueryFunction(duckdb::DatabaseInstance &db) {
-	auto &catalog = duckdb::Catalog::GetSystemCatalog(db);
-	auto transaction = duckdb::CatalogTransaction::GetSystemTransaction(db);
-	auto entry = catalog.GetSchema(transaction, duckdb::Identifier(DEFAULT_SCHEMA))
-	                 .GetEntry(transaction, duckdb::CatalogType::TABLE_FUNCTION_ENTRY, duckdb::Identifier("query"));
-	duckdb::TableFunction function = *entry->Cast<duckdb::TableFunctionCatalogEntry>().functions.functions[0];
-	builtin_query_bind_replace = function.bind_replace;
-	function.bind_replace = SessionQueryBindReplace;
-	duckdb::CreateTableFunctionInfo info(function);
+ReplaceTableFunction(duckdb::ExtensionLoader &loader, duckdb::CreateTableFunctionInfo info) {
 	info.internal = true;
 	info.on_conflict = duckdb::OnCreateConflict::REPLACE_ON_CONFLICT;
-	catalog.CreateTableFunction(transaction, info);
+	loader.RegisterFunction(std::move(info));
+}
+
+/* The text given to query() names the DuckLake like a backend does. */
+void
+OverrideQueryFunction(duckdb::ExtensionLoader &loader) {
+	duckdb::TableFunction function = *loader.GetTableFunction(duckdb::Identifier("query")).functions.functions[0];
+	builtin_query_bind_replace = function.bind_replace;
+	function.bind_replace = SessionQueryBindReplace;
+	ReplaceTableFunction(loader, duckdb::CreateTableFunctionInfo(function));
 }
 
 duckdb::table_function_bind_t g_enable_logging_bind;
@@ -672,39 +660,24 @@ DeleteOrphanedFilesBind(duckdb::ClientContext &context, duckdb::TableFunctionBin
 }
 
 void
-OverrideDeleteOrphanedFiles(duckdb::DatabaseInstance &db) {
-	auto &catalog = duckdb::Catalog::GetSystemCatalog(db);
-	auto transaction = duckdb::CatalogTransaction::GetSystemTransaction(db);
-	auto entry = catalog.GetSchema(transaction, duckdb::Identifier(DEFAULT_SCHEMA))
-	                 .GetEntry(transaction, duckdb::CatalogType::TABLE_FUNCTION_ENTRY,
-	                           duckdb::Identifier("ducklake_delete_orphaned_files"));
-	duckdb::TableFunction function = *entry->Cast<duckdb::TableFunctionCatalogEntry>().functions.functions[0];
+OverrideDeleteOrphanedFiles(duckdb::ExtensionLoader &loader) {
+	duckdb::TableFunction function =
+	    *loader.GetTableFunction(duckdb::Identifier("ducklake_delete_orphaned_files")).functions.functions[0];
 	g_delete_orphaned_files_bind = function.bind;
 	function.bind = DeleteOrphanedFilesBind;
-	duckdb::CreateTableFunctionInfo info(function);
-	info.internal = true;
-	info.on_conflict = duckdb::OnCreateConflict::REPLACE_ON_CONFLICT;
-	catalog.CreateTableFunction(transaction, info);
+	ReplaceTableFunction(loader, duckdb::CreateTableFunctionInfo(function));
 }
 
 void
-OverrideEnableLogging(duckdb::DatabaseInstance &db) {
-	auto &catalog = duckdb::Catalog::GetSystemCatalog(db);
-	auto transaction = duckdb::CatalogTransaction::GetSystemTransaction(db);
-	auto entry =
-	    catalog.GetSchema(transaction, duckdb::Identifier(DEFAULT_SCHEMA))
-	        .GetEntry(transaction, duckdb::CatalogType::TABLE_FUNCTION_ENTRY, duckdb::Identifier("enable_logging"));
+OverrideEnableLogging(duckdb::ExtensionLoader &loader) {
 	duckdb::TableFunctionSet functions {duckdb::Identifier("enable_logging")};
-	for (auto &builtin : entry->Cast<duckdb::TableFunctionCatalogEntry>().functions.functions) {
+	for (auto &builtin : loader.GetTableFunction(duckdb::Identifier("enable_logging")).functions.functions) {
 		duckdb::TableFunction function = *builtin;
 		g_enable_logging_bind = function.bind;
 		function.bind = EnableLoggingBind;
 		functions.AddFunction(function);
 	}
-	duckdb::CreateTableFunctionInfo info(functions);
-	info.internal = true;
-	info.on_conflict = duckdb::OnCreateConflict::REPLACE_ON_CONFLICT;
-	catalog.CreateTableFunction(transaction, info);
+	ReplaceTableFunction(loader, duckdb::CreateTableFunctionInfo(functions));
 }
 
 } // namespace
@@ -1299,16 +1272,25 @@ LogEngineLimits(duckdb::Connection &con) {
 	                value(0).c_str(), value(1).c_str(), value(2).c_str(), value(3).c_str(), oom_score_adj.c_str())));
 }
 
+void
+RegisterWorkerFunctions(duckdb::ExtensionLoader &loader) {
+	RegisterBackendRowsFunctions(loader);
+	auto &config = duckdb::DBConfig::GetConfig(loader.GetDatabaseInstance());
+	config.AddExtensionOption(duckdb::Identifier(CONNECTION_ID_SETTING), "Connection that runs the backend's queries",
+	                          duckdb::LogicalType::UBIGINT);
+	config.replacement_scans.emplace_back(BackendTableReplacementScan);
+	duckdb::OptimizerExtension::Register(config, PostgresOrderPushdownOptimizer());
+	OverrideQueryFunction(loader);
+	OverrideEnableLogging(loader);
+	OverrideDeleteOrphanedFiles(loader);
+}
+
 duckdb::DuckDB &
 PrimeWorkerEngine() {
 	auto &database = WorkerDatabase();
 	// Each WorkerConnection() applies what changed since the last one; the first loads the secrets.
 	WorkerConnection();
-	RegisterBackendRowsFunction(*database.instance);
 	SetConnectionId(*WorkerConnection().context, WORKER_CONNECTION_ID);
-	OverrideQueryFunction(*database.instance);
-	OverrideEnableLogging(*database.instance);
-	OverrideDeleteOrphanedFiles(*database.instance);
 	ApplyWorkerDuckdbSettings(WorkerConnection());
 	ApplyOomScoreAdj();
 	LogEngineLimits(WorkerConnection());

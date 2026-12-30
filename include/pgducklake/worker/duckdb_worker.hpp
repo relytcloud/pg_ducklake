@@ -147,6 +147,9 @@ int WorkerCount();
 // Worker main thread, once at startup, inside a transaction: create and
 // configure the engine.
 duckdb::DuckDB &PrimeWorkerEngine();
+// The worker's table functions, replacement scan, optimizer, connection id
+// setting and the built-in functions it overrides.
+void RegisterWorkerFunctions(duckdb::ExtensionLoader &loader);
 // Worker main thread, outside any transaction, before a session is admitted.
 void BeforeWorkerSession();
 // Worker session thread: attach the backend's DuckLake and apply the shipped
