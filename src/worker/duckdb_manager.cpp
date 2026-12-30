@@ -317,20 +317,26 @@ WorkerConnection() {
 
 	// Re-emit S3/Azure secrets from the catalog when a SERVER/USER MAPPING changed.
 	if (!secrets_valid) {
-		auto secrets =
-		    QueryOrThrow(context, "SELECT name FROM duckdb_secrets() WHERE name LIKE 'pgducklake_secret_%';");
-		while (auto chunk = secrets->Fetch()) {
-			for (size_t i = 0, s = chunk->size(); i < s; ++i) {
-				QueryOrThrow(context,
-				             "DROP SECRET " + duckdb::SQLIdentifier::ToString(chunk->GetValue(0, i).ToString()));
-			}
-		}
-		auto queries = InvokeCPPFunc(pgducklake::ListCreateSecretQueries);
-		ListCell *lc;
-		foreach (lc, queries) {
-			QueryOrThrow(context, (const char *)lfirst(lc));
-		}
+		// Set before the catalog is read: a change that commits while it is read marks the secrets stale again.
 		secrets_valid = true;
+		try {
+			auto secrets =
+			    QueryOrThrow(context, "SELECT name FROM duckdb_secrets() WHERE name LIKE 'pgducklake_secret_%';");
+			while (auto chunk = secrets->Fetch()) {
+				for (size_t i = 0, s = chunk->size(); i < s; ++i) {
+					QueryOrThrow(context,
+					             "DROP SECRET " + duckdb::SQLIdentifier::ToString(chunk->GetValue(0, i).ToString()));
+				}
+			}
+			auto queries = PostgresFunctionGuard(pgducklake::ListCreateSecretQueries);
+			ListCell *lc;
+			foreach (lc, queries) {
+				QueryOrThrow(context, (const char *)lfirst(lc));
+			}
+		} catch (...) {
+			secrets_valid = false;
+			throw;
+		}
 	}
 	return *base_connection;
 }
