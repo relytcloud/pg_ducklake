@@ -62,6 +62,7 @@ test: import_foreign_schema
 test: secrets
 test: access_control
 test: file_access
+test: add_data_files
 test: quoted_names
 test: create_view_shapes
 test: scan_error_unwind

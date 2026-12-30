@@ -13,8 +13,11 @@
  */
 
 #include "pgducklake/constants.hpp"
+#include "pgducklake/direct_insert/direct_insert.hpp"
+#include "pgducklake/duckdb_manager.hpp"
 #include "pgducklake/duckdb_worker.hpp"
 #include "pgducklake/ducklake_types.hpp"
+#include "pgducklake/file_access.hpp"
 #include "pgducklake/functions.hpp"
 #include "pgducklake/time_travel.hpp"
 
@@ -28,6 +31,7 @@
 #include <duckdb/common/types/interval.hpp>
 #include <duckdb/common/types/timestamp.hpp>
 #include <duckdb/main/database.hpp>
+#include <duckdb/parser/keyword_helper.hpp>
 #include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -37,11 +41,19 @@ extern "C" {
 #include "postgres.h"
 
 #include "access/htup_details.h"
+#include "access/table.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_type.h"
+#include "commands/defrem.h"
 #include "fmgr.h"
+#include "miscadmin.h"
+#include "tcop/utility.h"
+#include "utils/acl.h"
+#include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
+#include "utils/rel.h"
 #include "utils/syscache.h"
 }
 
@@ -75,6 +87,66 @@ IsDucklakeOnlyFunction(Oid funcid) {
 	return std::strcmp(prosrc_str, "ducklake_only_function") == 0;
 }
 
+static std::string
+DataFileLiteral(Datum path) {
+	std::string file = TextDatumGetCString(path);
+	// The table owns the file from now on: maintenance deletes it once it is compacted away.
+	CheckPathAccess(file, FILE_ACCESS_WRITE, "add a server file to a DuckLake table");
+	return KeywordHelper::WriteQuoted(file);
+}
+
+static std::string
+DataFileListLiteral(::ArrayType *paths) {
+	Datum *elements;
+	bool *nulls;
+	int count;
+	deconstruct_array(paths, TEXTOID, -1, false, TYPALIGN_INT, &elements, &nulls, &count);
+	std::string list;
+	for (int i = 0; i < count; i++) {
+		if (nulls[i])
+			ereport(ERROR, (errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED), errmsg("paths must not contain NULL")));
+		list += (i ? ", " : "") + DataFileLiteral(elements[i]);
+	}
+	return "[" + list + "]::VARCHAR[]";
+}
+
+static void
+AddDataFiles(FunctionCallInfo fcinfo, bool is_list) {
+	if (PG_ARGISNULL(0) || PG_ARGISNULL(1))
+		ereport(ERROR, (errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED), errmsg("table and path must not be NULL")));
+	PreventCommandIfReadOnly("ducklake.add_data_files()");
+
+	Oid relid = PG_GETARG_OID(0);
+	::Relation rel = table_open(relid, RowExclusiveLock);
+	if (rel->rd_rel->relam != get_am_oid("ducklake", false))
+		ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
+		                errmsg("table \"%s\" is not a DuckLake table", RelationGetRelationName(rel))));
+	AclResult acl = pg_class_aclcheck(relid, GetUserId(), ACL_INSERT);
+	if (acl != ACLCHECK_OK)
+		aclcheck_error(acl, OBJECT_TABLE, RelationGetRelationName(rel));
+	RejectUnsupportedInsertTarget(rel);
+
+	std::string query = "CALL ducklake_add_data_files(";
+	query += KeywordHelper::WriteQuoted(PGDUCKLAKE_DUCKDB_CATALOG);
+	query += ", " + KeywordHelper::WriteQuoted(RelationGetRelationName(rel));
+	query += ", " + (is_list ? DataFileListLiteral((::ArrayType *)PG_DETOAST_DATUM(PG_GETARG_DATUM(1)))
+	                         : DataFileLiteral(PG_GETARG_DATUM(1)));
+	query += ", schema => " + KeywordHelper::WriteQuoted(get_namespace_name(RelationGetNamespace(rel)));
+	const char *options[] = {"allow_missing", "ignore_extra_columns", "hive_partitioning"};
+	for (int i = 0; i < 3; i++) {
+		if (!PG_ARGISNULL(i + 2))
+			query += std::string(", ") + options[i] + " => " + (PG_GETARG_BOOL(i + 2) ? "true" : "false");
+	}
+	query += ")";
+	table_close(rel, NoLock);
+
+	try {
+		QueryInWorker(query);
+	} catch (const std::exception &e) {
+		ereport(ERROR, (DuckDBErrorFields(e), errmsg("%s", DuckDBErrorMessage(e).c_str())));
+	}
+}
+
 } // namespace pgducklake
 
 // Marker stub: routing to DuckDB happens before fmgr reaches this body, so if
@@ -96,6 +168,16 @@ DECLARE_PG_FUNCTION(ducklake_function_mapping) {
 	                errhint("Use the (schema_name text, table_name text) form "
 	                        "for dynamic table references.")));
 	PG_RETURN_NULL();
+}
+
+DECLARE_PG_FUNCTION(ducklake_add_data_file) {
+	pgducklake::AddDataFiles(fcinfo, false);
+	PG_RETURN_VOID();
+}
+
+DECLARE_PG_FUNCTION(ducklake_add_data_files) {
+	pgducklake::AddDataFiles(fcinfo, true);
+	PG_RETURN_VOID();
 }
 }
 

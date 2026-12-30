@@ -23,6 +23,9 @@ struct DirectInsertContext {
 // enforcing PostgreSQL permissions and rejecting semantics neither writer preserves.
 bool CheckDucklakeInsertSafety(Query *parse);
 
+// ERROR if the table has triggers, rules or row-level security, which no DuckLake writer runs.
+void RejectUnsupportedInsertTarget(Relation rel);
+
 // DuckDB cannot bind PostgreSQL parameters in UNNEST. Reject before handing an
 // unmatched native shape to DuckDB.
 void RejectParameterizedUnnestFallback(Query *parse);

@@ -76,6 +76,45 @@ CREATE PROCEDURE ducklake.flush_volatile_buffer(tbl regclass)
     LANGUAGE C;
 
 -- ============================================================
+-- Adding data files
+-- ============================================================
+-- Register existing Parquet files as data of a table, without copying them:
+--   SELECT ducklake.add_data_files('events', 's3://bucket/events/*.parquet');
+-- A path may be a glob. Columns are matched by name. The table owns its files
+-- from then on: maintenance deletes a file once compaction has replaced it.
+-- Add each file only once and to one table. This is not checked: adding a file
+-- twice duplicates its rows, and deletes may then miss some of them.
+--   allow_missing: accept files that lack columns of the table; they read as
+--     the column's default.
+--   ignore_extra_columns: accept files with columns the table does not have.
+--   hive_partitioning: take columns from key=value directory names; NULL
+--     detects it.
+-- Needs the INSERT privilege on the table and, for a local path outside the
+-- DuckLake data directories, those of pg_read_server_files and
+-- pg_write_server_files. Tables with triggers, rules or row-level security are
+-- refused, like for INSERT.
+
+-- native
+CREATE FUNCTION ducklake.add_data_files(tbl regclass, path text,
+                                        allow_missing boolean DEFAULT false,
+                                        ignore_extra_columns boolean DEFAULT false,
+                                        hive_partitioning boolean DEFAULT NULL)
+    RETURNS void
+    SET search_path = pg_catalog, pg_temp
+    AS 'MODULE_PATHNAME', 'ducklake_add_data_file'
+    LANGUAGE C;
+
+-- native
+CREATE FUNCTION ducklake.add_data_files(tbl regclass, paths text[],
+                                        allow_missing boolean DEFAULT false,
+                                        ignore_extra_columns boolean DEFAULT false,
+                                        hive_partitioning boolean DEFAULT NULL)
+    RETURNS void
+    SET search_path = pg_catalog, pg_temp
+    AS 'MODULE_PATHNAME', 'ducklake_add_data_files'
+    LANGUAGE C;
+
+-- ============================================================
 -- Shared DuckDB worker
 -- ============================================================
 -- Backends do not run DuckDB themselves: one background worker per database

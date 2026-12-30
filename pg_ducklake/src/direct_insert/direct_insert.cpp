@@ -408,6 +408,14 @@ CheckQueryPermissionsAndRls(Query *query, bool skip_result_relation) {
 #endif
 }
 
+void
+RejectUnsupportedInsertTarget(Relation rel) {
+	if (rel->trigdesc != NULL || rel->rd_rules != NULL || rel->rd_rel->relrowsecurity)
+		ereport(ERROR,
+		        (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+		         errmsg("PostgreSQL triggers, rules, and row-level security are not supported for DuckLake INSERT")));
+}
+
 bool
 CheckDucklakeInsertSafety(Query *parse) {
 	if (parse->commandType != CMD_INSERT || parse->resultRelation == 0 ||
@@ -436,12 +444,7 @@ CheckDucklakeInsertSafety(Query *parse) {
 	 * plan bypasses ModifyTable. Repeat from ExecutorStart for cached plans. */
 	CheckQueryPermissionsAndRls(parse, true);
 
-	if (target_rel->trigdesc != NULL || target_rel->rd_rules != NULL || target_rel->rd_rel->relrowsecurity) {
-		relation_close(target_rel, AccessShareLock);
-		ereport(ERROR,
-		        (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-		         errmsg("PostgreSQL triggers, rules, and row-level security are not supported for DuckLake INSERT")));
-	}
+	RejectUnsupportedInsertTarget(target_rel);
 
 	relation_close(target_rel, AccessShareLock);
 	return true;
