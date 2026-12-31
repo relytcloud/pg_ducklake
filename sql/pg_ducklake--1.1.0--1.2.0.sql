@@ -35,6 +35,13 @@
 -- changes the columns. RETURNING on DELETE, UPDATE and MERGE, INSERT ... ON
 -- CONFLICT and MERGE ... WHEN NOT MATCHED BY SOURCE are not supported on these
 -- tables.
+-- ducklake.rewrite_data_files() and ducklake.merge_adjacent_files() lock the
+-- data files they rewrite until their transaction ends: a DELETE, UPDATE or
+-- MERGE of rows in those files waits, and fails with a serialization error if
+-- the compaction commits. They leave alone a file that has buffered deletes,
+-- which a flush has to write first, and need the READ COMMITTED isolation
+-- level. The maintenance worker compacts such a table a few files per
+-- transaction.
 
 -- One row per table with a volatile buffer. The buffer keeps two generations
 -- in the heap tables ducklake.volatile_data_<relid>_<slot> and
@@ -43,8 +50,8 @@
 -- and truncates its slot. A volatile_delete table has one row per data file
 -- with deleted rows: (data_file_id bigint PRIMARY KEY, row_count integer,
 -- positions bytea), where positions is a roaring bitmap of the deleted row
--- positions in that file and row_count its cardinality. flushed_snapshot is the snapshot created by the last
--- flush, or -1. Inside a transaction block a reader's DuckLake snapshot can
+-- positions in that file and row_count its cardinality. flushed_snapshot is
+-- the snapshot created by the last flush, or -1. Inside a transaction block a reader's DuckLake snapshot can
 -- predate a flush; such a statement fails with a serialization error instead of
 -- missing rows.
 CREATE TABLE ducklake.volatile_buffer (

@@ -57,3 +57,4 @@ test: shared_worker_lending
 test: cache_invalidation
 test: option_change_other_sessions
 test: volatile_buffer_deletes
+test: volatile_buffer_compaction

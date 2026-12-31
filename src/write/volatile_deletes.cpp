@@ -96,6 +96,76 @@ AddVolatileDeletes(ClientContext &session, DuckLakeTableEntry &table, vector<Duc
 	}
 }
 
+set<idx_t>
+LockVolatileCompactionSources(ClientContext &session, DuckLakeTableEntry &table, idx_t snapshot_id,
+                              const vector<idx_t> &data_file_ids) {
+	set<idx_t> held_back;
+	if (data_file_ids.empty()) {
+		return held_back;
+	}
+	auto relid = VolatileRelid(session, table);
+	if (!relid.IsValid()) {
+		return held_back;
+	}
+	auto query = [&](const string &sql) {
+		auto result = BackendQueryResult(session, sql);
+		if (result->HasError()) {
+			result->ThrowError("Failed to lock the data files of a compaction: ");
+		}
+		return result;
+	};
+	/* A flush takes the same table lock, so the generation stays and the frozen slot is not being written out. */
+	auto state = query(StringUtil::Format(R"(
+		LOCK TABLE %s.%s IN SHARE UPDATE EXCLUSIVE MODE;
+		SELECT generation, pg_catalog.current_setting('transaction_isolation') = 'read committed'
+		FROM "%s".volatile_buffer WHERE relid = %llu)",
+	                                      SQLQuotedIdentifier::ToString(table.ParentSchema().name.GetIdentifierName()),
+	                                      SQLQuotedIdentifier::ToString(table.name.GetIdentifierName()),
+	                                      PGDUCKLAKE_PG_SCHEMA, relid.GetIndex()));
+	int active = -1;
+	for (auto &row : *state) {
+		if (!row.GetValue<bool>(1)) {
+			throw InvalidInputException(
+			    "Compacting a table with a volatile buffer needs the READ COMMITTED isolation level");
+		}
+		active = row.GetValue<int64_t>(0) % 2;
+	}
+	if (active < 0) {
+		return held_back;
+	}
+	auto slot_table = [&](int slot) {
+		return StringUtil::Format("\"%s\".volatile_delete_%llu_%d", PGDUCKLAKE_PG_SCHEMA, relid.GetIndex(), slot);
+	};
+	string files;
+	for (auto id : data_file_ids) {
+		files += (files.empty() ? "" : ", ") + to_string(id);
+	}
+	files = "pg_catalog.unnest(ARRAY[" + files + "]::bigint[])";
+
+	// clang-format off
+	/* TODO: back off instead of always blocking: compact optimistically first, and lock only after losing repeatedly. */
+	query(StringUtil::Format(R"(
+		INSERT INTO %s
+		SELECT f, 0, ''::bytea FROM %s f ORDER BY 1
+		ON CONFLICT (data_file_id) DO NOTHING)",
+	                         slot_table(active), files));
+	// clang-format on
+	/* The placeholder rows are this transaction's own and go with it; writers still wait for it to end. */
+	auto result = query(StringUtil::Format(R"(
+		WITH locked AS (DELETE FROM %s WHERE row_count = 0 RETURNING data_file_id)
+		SELECT f FROM %s f
+		WHERE f NOT IN (SELECT data_file_id FROM locked)
+		   OR EXISTS (SELECT 1 FROM %s z WHERE z.data_file_id = f)
+		   OR NOT EXISTS (SELECT 1 FROM "%s".ducklake_data_file d WHERE d.data_file_id = f AND d.end_snapshot IS NULL)
+		   OR EXISTS (SELECT 1 FROM "%s".ducklake_delete_file d WHERE d.data_file_id = f AND d.begin_snapshot > %llu))",
+	                                       slot_table(active), files, slot_table(1 - active), PGDUCKLAKE_PG_SCHEMA,
+	                                       PGDUCKLAKE_PG_SCHEMA, snapshot_id));
+	for (auto &row : *result) {
+		held_back.insert(row.GetValue<idx_t>(0));
+	}
+	return held_back;
+}
+
 namespace {
 
 struct FlushPositionDeletesData : public TableFunctionData {
@@ -144,8 +214,8 @@ FlushPositionDeletes(ClientContext &context, const FlushPositionDeletesData &dat
 	if (data.slots == 0) {
 		return 0;
 	}
-	EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, data.table);
-	auto &table = catalog.GetEntry(context, data.schema, lookup).Cast<DuckLakeTableEntry>();
+	EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, QualifiedName(catalog.GetName(), data.schema, data.table));
+	auto &table = Catalog::GetEntry(context, lookup).Cast<DuckLakeTableEntry>();
 	auto table_id = table.GetTableId();
 	auto snapshot = transaction.GetSnapshot();
 	auto &metadata_manager = transaction.GetMetadataManager();
@@ -238,7 +308,7 @@ FlushPositionDeletesFunction(ClientContext &context, TableFunctionInput &input, 
 	}
 	state.done = true;
 	auto count = FlushPositionDeletes(context, input.bind_data->Cast<FlushPositionDeletesData>());
-	output.SetValue(0, 0, Value::BIGINT(NumericCast<int64_t>(count)));
+	output.data[0].SetValue(0, Value::BIGINT(NumericCast<int64_t>(count)));
 	output.SetChildCardinality(1);
 }
 

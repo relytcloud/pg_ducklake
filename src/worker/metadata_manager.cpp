@@ -914,6 +914,15 @@ PgDuckLakeMetadataManager::HasPositionDeletes(duckdb::DuckLakeTableEntry &table)
 	return context && HasVolatileBuffer(*context, table);
 }
 
+duckdb::set<duckdb::idx_t>
+PgDuckLakeMetadataManager::LockCompactionSources(duckdb::DuckLakeTableEntry &table, duckdb::DuckLakeSnapshot snapshot,
+                                                 const duckdb::vector<duckdb::idx_t> &data_file_ids) {
+	if (auto context = WorkerSessionContext()) {
+		return LockVolatileCompactionSources(*context, table, snapshot.snapshot_id, data_file_ids);
+	}
+	return duckdb::set<duckdb::idx_t>();
+}
+
 duckdb::unique_ptr<duckdb::QueryResult>
 PgDuckLakeMetadataManager::Execute(duckdb::string &query) {
 	return Query(query);

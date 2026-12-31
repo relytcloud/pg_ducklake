@@ -190,19 +190,43 @@ MaintainCatalog() {
 
 /* Phase 2: compaction (manipulates immutable parquet files). */
 
-/* Rewrite data files (remove deleted rows) + merge small files. */
+/* Compactions per transaction on a table with a volatile buffer, whose writers wait for the files being rewritten. */
+const int VOLATILE_COMPACTION_FILES = 8;
+
 bool
-CompactTable(const char *schema_name, const char *table_name) {
+HasRows(duckdb::QueryResult &result) {
+	for (auto &row : result) {
+		(void)row;
+		return true;
+	}
+	return false;
+}
+
+/*
+ * Rewrite data files (remove deleted rows) + merge small files. A table with a
+ * volatile buffer is compacted a few files at a time: *more tells the caller to
+ * run again in another transaction.
+ */
+bool
+CompactTable(const char *schema_name, const char *table_name, bool *more) {
 	std::string db(PGDUCKLAKE_DUCKDB_CATALOG);
 	std::string schema(schema_name);
 	std::string table(table_name);
 
+	Oid nsp = get_namespace_oid(schema_name, true);
+	Oid relid = OidIsValid(nsp) ? get_relname_relid(table_name, nsp) : InvalidOid;
+	pgducklake::VolatileBuffer buffer;
+	bool batched = OidIsValid(relid) && pgducklake::GetVolatileBuffer(relid, &buffer);
+	std::string limit = batched ? ", max_compacted_files => " + std::to_string(VOLATILE_COMPACTION_FILES) : "";
+	*more = false;
+
 	{
 		std::string query = "SELECT * FROM ducklake_rewrite_data_files(" + Q(db) + ", " + Q(table) +
 		                    ", schema=" + Q(schema) + ", delete_threshold => " +
-		                    std::to_string(pgducklake::vacuum_delete_threshold) + ")";
+		                    std::to_string(pgducklake::vacuum_delete_threshold) + limit + ")";
 		try {
-			pgducklake::QueryInWorker(query);
+			auto result = pgducklake::QueryInWorker(query);
+			*more = batched && HasRows(*result);
 		} catch (const std::exception &e) {
 			elog(WARNING, "ducklake maintenance: rewrite_data_files failed for \"%s\".\"%s\": %s", schema_name,
 			     table_name, pgducklake::DuckDBErrorMessage(e).c_str());
@@ -211,10 +235,11 @@ CompactTable(const char *schema_name, const char *table_name) {
 	}
 
 	{
-		std::string query =
-		    "SELECT * FROM ducklake_merge_adjacent_files(" + Q(db) + ", " + Q(table) + ", schema=" + Q(schema) + ")";
+		std::string query = "SELECT * FROM ducklake_merge_adjacent_files(" + Q(db) + ", " + Q(table) +
+		                    ", schema=" + Q(schema) + limit + ")";
 		try {
-			pgducklake::QueryInWorker(query);
+			auto result = pgducklake::QueryInWorker(query);
+			*more = *more || (batched && HasRows(*result));
 		} catch (const std::exception &e) {
 			elog(WARNING, "ducklake maintenance: merge_adjacent_files failed for \"%s\".\"%s\": %s", schema_name,
 			     table_name, pgducklake::DuckDBErrorMessage(e).c_str());
@@ -404,9 +429,10 @@ ducklake_maintenance_worker_main(Datum main_arg) {
 		PushActiveSnapshot(GetTransactionSnapshot());
 
 		volatile bool ok = false;
+		bool more = false;
 		PG_TRY();
 		{
-			ok = CompactTable(schemas[i], tables[i]);
+			ok = CompactTable(schemas[i], tables[i], &more);
 		}
 		PG_CATCH();
 		{
@@ -428,6 +454,8 @@ ducklake_maintenance_worker_main(Datum main_arg) {
 			CommitTransactionCommand();
 		else
 			AbortCurrentTransaction();
+		if (ok && more)
+			i--;
 	}
 
 	{

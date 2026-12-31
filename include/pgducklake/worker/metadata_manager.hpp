@@ -95,6 +95,9 @@ public:
 	void AddPositionDeletes(duckdb::DuckLakeTableEntry &table,
 	                        duckdb::vector<duckdb::DuckLakeFileListEntry> &files) override;
 	bool HasPositionDeletes(duckdb::DuckLakeTableEntry &table) override;
+	duckdb::set<duckdb::idx_t> LockCompactionSources(duckdb::DuckLakeTableEntry &table,
+	                                                 duckdb::DuckLakeSnapshot snapshot,
+	                                                 const duckdb::vector<duckdb::idx_t> &data_file_ids) override;
 
 	// DuckLake swaps managers per catalog format version; keep the SPI one.
 	duckdb::unique_ptr<duckdb::DuckLakeMetadataManager> CreateForVersion(duckdb::DuckLakeVersion version) override;
