@@ -11,6 +11,9 @@ void EnsureDuckLakeTable(Oid relid);
 bool IsDucklakeRelation(Relation rel);
 bool IsDucklakeRelation(Oid relid);
 
+/* ERROR if the table has triggers, rules or row-level security, which no DuckLake write runs. */
+void RejectUnsupportedInsertTarget(Relation rel);
+
 /* Preserve a CTAS query before PostgreSQL's planner destructively rewrites it.
  * The utility hook pushes it and the create-table event trigger consumes it. */
 void PushPendingCtasQuery(Query *query);

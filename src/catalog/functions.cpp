@@ -13,16 +13,26 @@
  */
 
 #include "pgducklake/catalog/functions.hpp"
+#include "pgducklake/catalog/ducklake_table.hpp"
+#include "pgducklake/constants.hpp"
 #include "pgducklake/types/ducklake_types.hpp"
+#include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
+#include "pgducklake/worker/file_access.hpp"
 #include "pgducklake/worker/time_travel.hpp"
 
 #include <cstring>
+#include <map>
+#include <string>
+#include <vector>
 
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/catalog/default/default_functions.hpp>
 #include <duckdb/catalog/default/default_table_functions.hpp>
+#include <duckdb/common/local_file_system.hpp>
+#include <duckdb/common/sql_identifier.hpp>
+#include <duckdb/common/string_util.hpp>
 #include <duckdb/common/types/interval.hpp>
 #include <duckdb/common/types/timestamp.hpp>
 #include <duckdb/main/database.hpp>
@@ -36,12 +46,21 @@ extern "C" {
 #include "postgres.h"
 
 #include "access/htup_details.h"
+#include "access/table.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_type.h"
+#include "commands/defrem.h"
+#include "executor/spi.h"
 #include "fmgr.h"
+#include "miscadmin.h"
 #include "nodes/execnodes.h"
+#include "tcop/utility.h"
+#include "utils/acl.h"
+#include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
+#include "utils/rel.h"
 #include "utils/syscache.h"
 }
 
@@ -78,6 +97,160 @@ IsDucklakeOnlyFunction(Oid funcid) {
 	char *prosrc_str = TextDatumGetCString(prosrc_datum);
 	ReleaseSysCache(tp);
 	return std::strcmp(prosrc_str, "ducklake_only_function") == 0;
+}
+
+static std::vector<std::string>
+DataFilePaths(FunctionCallInfo fcinfo, bool is_list) {
+	Datum path = PG_GETARG_DATUM(1);
+	bool path_null = false;
+	Datum *elements = &path;
+	bool *nulls = &path_null;
+	int count = 1;
+	if (is_list)
+		deconstruct_array((::ArrayType *)PG_DETOAST_DATUM(path), TEXTOID, -1, false, TYPALIGN_INT, &elements, &nulls,
+		                  &count);
+	std::vector<std::string> paths;
+	for (int i = 0; i < count; i++) {
+		if (nulls[i])
+			ereport(ERROR, (errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED), errmsg("paths must not contain NULL")));
+		paths.push_back(TextDatumGetCString(elements[i]));
+		// The table owns the file from now on: maintenance deletes it once it is compacted away.
+		CheckPathAccess(paths.back(), FILE_ACCESS_WRITE, "add a server file to a DuckLake table");
+	}
+	return paths;
+}
+
+// The spellings under which the catalog may know `file`; the first one is the same for all of them.
+static std::vector<std::string>
+FileSpellings(const std::string &file) {
+	static const std::vector<std::vector<std::string>> aliases = {{"s3://", "s3a://", "s3n://"}, {"gs://", "gcs://"}};
+	for (auto &schemes : aliases) {
+		for (auto &scheme : schemes) {
+			if (!StringUtil::StartsWith(file, scheme))
+				continue;
+			std::vector<std::string> spellings;
+			for (auto &alias : schemes)
+				spellings.push_back(alias + file.substr(scheme.size()));
+			return spellings;
+		}
+	}
+	if (FileSystem::IsRemoteFile(file))
+		return {file};
+	return {LocalFileSystem().CanonicalizePath(file, nullptr), file};
+}
+
+// ERROR if the catalog knows one of the files: deletes would miss rows, and one owner would delete it for both.
+static void
+RejectKnownDataFiles(const std::vector<std::string> &files) {
+	std::map<std::string, std::string> remote_files;
+	std::vector<Datum> spellings;
+	for (auto &file : files) {
+		auto names = FileSpellings(file);
+		for (auto &name : names)
+			spellings.push_back(CStringGetTextDatum(name.c_str()));
+		// DuckLake skips a file that is listed twice, but compares remote paths as text.
+		if (FileSystem::IsRemoteFile(file)) {
+			auto &first = remote_files.emplace(names[0], file).first->second;
+			if (first != file)
+				ereport(ERROR, (errcode(ERRCODE_DUPLICATE_OBJECT),
+				                errmsg("\"%s\" and \"%s\" are the same file", first.c_str(), file.c_str())));
+		}
+	}
+	Oid argtype = TEXTARRAYOID;
+	Datum arg =
+	    PointerGetDatum(construct_array(spellings.data(), (int)spellings.size(), TEXTOID, -1, false, TYPALIGN_INT));
+
+	SPI_connect();
+	int ret = SPI_execute_with_args(R"(
+WITH root AS (
+    SELECT value AS path FROM ducklake.ducklake_metadata WHERE key = 'data_path' AND scope IS NULL
+), tables AS (
+    SELECT t.table_id,
+           CASE WHEN t.path IS NOT NULL AND NOT t.path_is_relative THEN ''
+                WHEN s.path IS NOT NULL AND NOT s.path_is_relative THEN s.path
+                ELSE root.path || coalesce(s.path, '') END || coalesce(t.path, '') AS path
+    FROM ducklake.ducklake_table t JOIN ducklake.ducklake_schema s USING (schema_id), root
+), known AS (
+    SELECT CASE WHEN f.path_is_relative THEN t.path ELSE '' END || f.path AS path
+    FROM ducklake.ducklake_data_file f JOIN tables t USING (table_id)
+    UNION ALL
+    SELECT CASE WHEN f.path_is_relative THEN t.path ELSE '' END || f.path
+    FROM ducklake.ducklake_delete_file f JOIN tables t USING (table_id)
+    UNION ALL
+    SELECT CASE WHEN f.path_is_relative THEN root.path ELSE '' END || f.path
+    FROM ducklake.ducklake_files_scheduled_for_deletion f, root
+)
+SELECT path FROM known WHERE path = ANY ($1) LIMIT 1)",
+	                                1, &argtype, &arg, NULL, true, 1);
+	if (ret != SPI_OK_SELECT)
+		elog(ERROR, "could not look up data files: %s", SPI_result_code_string(ret));
+	if (SPI_processed > 0)
+		ereport(ERROR,
+		        (errcode(ERRCODE_DUPLICATE_OBJECT),
+		         errmsg("file \"%s\" already belongs to a DuckLake table",
+		                SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1)),
+		         errdetail("A file stays with its table until its snapshots are expired and it is cleaned up.")));
+	SPI_finish();
+}
+
+static void
+AddDataFiles(FunctionCallInfo fcinfo, bool is_list) {
+	if (PG_ARGISNULL(0) || PG_ARGISNULL(1))
+		ereport(ERROR, (errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED), errmsg("table and path must not be NULL")));
+	PreventCommandIfReadOnly("ducklake.add_data_files()");
+
+	Oid relid = PG_GETARG_OID(0);
+	::Relation rel = table_open(relid, RowExclusiveLock);
+	if (rel->rd_rel->relam != get_am_oid("ducklake", false))
+		ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
+		                errmsg("table \"%s\" is not a DuckLake table", RelationGetRelationName(rel))));
+	AclResult acl = pg_class_aclcheck(relid, GetUserId(), ACL_INSERT);
+	if (acl != ACLCHECK_OK)
+		aclcheck_error(acl, OBJECT_TABLE, RelationGetRelationName(rel));
+	RejectUnsupportedInsertTarget(rel);
+
+	std::vector<std::string> patterns = DataFilePaths(fcinfo, is_list);
+	std::string paths;
+	for (auto &pattern : patterns)
+		paths += (paths.empty() ? "" : ", ") + SQLString::ToString(pattern);
+	paths = "[" + paths + "]::VARCHAR[]";
+
+	std::string query = "CALL ducklake_add_data_files(";
+	query += SQLString::ToString(BackendCatalogName());
+	query += ", " + SQLString::ToString(RelationGetRelationName(rel));
+	query += ", " + paths;
+	query += ", schema => " + SQLString::ToString(get_namespace_name(RelationGetNamespace(rel)));
+	const char *options[] = {"allow_missing", "ignore_extra_columns", "hive_partitioning"};
+	for (int i = 0; i < 3; i++) {
+		if (!PG_ARGISNULL(i + 2))
+			query += std::string(", ") + options[i] + " => " + (PG_GETARG_BOOL(i + 2) ? "true" : "false");
+	}
+	query += ")";
+	table_close(rel, NoLock);
+
+	// DuckLake reads every Parquet file below a path that is a directory, which glob() does not list: such
+	// files would skip the check below, so a path has to match files itself.
+	std::vector<std::string> files;
+	for (auto &pattern : patterns) {
+		size_t matched = files.size();
+		try {
+			auto result = QueryInWorker("SELECT file FROM glob(" + SQLString::ToString(pattern) + ")", false, false,
+			                            nullptr, false);
+			for (auto &row : *result)
+				files.push_back(row.GetValue<std::string>(0));
+		} catch (const std::exception &e) {
+			ereport(ERROR, (DuckDBErrorFields(e), errmsg("%s", DuckDBErrorMessage(e).c_str())));
+		}
+		if (files.size() == matched)
+			ereport(ERROR, (errcode(ERRCODE_UNDEFINED_FILE), errmsg("no file matches \"%s\"", pattern.c_str()),
+			                errdetail("A path names a file or is a glob; a directory is not read.")));
+	}
+	RejectKnownDataFiles(files);
+	try {
+		QueryInWorker(query, false, false, nullptr, false);
+	} catch (const std::exception &e) {
+		ereport(ERROR, (DuckDBErrorFields(e), errmsg("%s", DuckDBErrorMessage(e).c_str())));
+	}
 }
 
 } // namespace pgducklake
@@ -124,6 +297,16 @@ DECLARE_PG_FUNCTION(ducklake_function_mapping) {
 	                errhint("Use the (schema_name text, table_name text) form "
 	                        "for dynamic table references.")));
 	PG_RETURN_NULL();
+}
+
+DECLARE_PG_FUNCTION(ducklake_add_data_file) {
+	pgducklake::AddDataFiles(fcinfo, false);
+	PG_RETURN_VOID();
+}
+
+DECLARE_PG_FUNCTION(ducklake_add_data_files) {
+	pgducklake::AddDataFiles(fcinfo, true);
+	PG_RETURN_VOID();
 }
 
 // Statistics functions of the removed native writer. Released SQL scripts create them, so they stay and report

@@ -1531,7 +1531,7 @@ CheckDispatchable(const Query *query) {
 }
 
 /* This backend's attach in the worker. Same length as PGDUCKLAKE_DUCKDB_CATALOG (see RewriteText). */
-static const char *
+const char *
 BackendCatalogName() {
 	static char name[sizeof(PGDUCKLAKE_DUCKDB_CATALOG)];
 	if (name[0] == '\0') {
@@ -1616,9 +1616,10 @@ WorkerFrame(std::string sql, bool check_table_path = false, bool ends_transactio
 }
 
 duckdb::unique_ptr<duckdb::QueryResult>
-QueryInWorker(const std::string &sql, bool user_sql, bool force_transaction, const char *table_path) {
+QueryInWorker(const std::string &sql, bool user_sql, bool force_transaction, const char *table_path,
+              bool rename_catalog) {
 	CheckWorkerTransactionFree();
-	std::string text = RenameCatalog(sql, BackendCatalogName());
+	std::string text = rename_catalog ? RenameCatalog(sql, BackendCatalogName()) : sql;
 	if (!worker_transaction_open && IsSubTransaction()) {
 		throw duckdb::NotImplementedException("SAVEPOINT and subtransactions are not supported in DuckDB");
 	}

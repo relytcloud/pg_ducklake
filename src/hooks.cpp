@@ -555,12 +555,7 @@ CheckDucklakeInsertSafety(Query *parse) {
 	/* DuckDB plans discard PostgreSQL's permission metadata. Repeated from ExecutorStart for cached plans. */
 	CheckQueryPermissionsAndRls(parse, true);
 
-	if (target_rel->trigdesc != NULL || target_rel->rd_rules != NULL || target_rel->rd_rel->relrowsecurity) {
-		relation_close(target_rel, AccessShareLock);
-		ereport(ERROR,
-		        (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-		         errmsg("PostgreSQL triggers, rules, and row-level security are not supported for DuckLake INSERT")));
-	}
+	pgducklake::RejectUnsupportedInsertTarget(target_rel);
 
 	relation_close(target_rel, AccessShareLock);
 	return true;

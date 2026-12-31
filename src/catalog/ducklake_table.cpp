@@ -1228,6 +1228,14 @@ IsDucklakeRelation(Oid relid) {
 }
 
 void
+RejectUnsupportedInsertTarget(Relation rel) {
+	if (rel->trigdesc != NULL || rel->rd_rules != NULL || rel->rd_rel->relrowsecurity)
+		ereport(ERROR,
+		        (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+		         errmsg("PostgreSQL triggers, rules, and row-level security are not supported for DuckLake INSERT")));
+}
+
+void
 EnsureDuckLakeTable(Oid relid) {
 	Relation rel = relation_open(relid, AccessShareLock);
 	bool is_ducklake = IsDucklakeRelation(rel);
