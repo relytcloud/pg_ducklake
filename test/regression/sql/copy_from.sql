@@ -3,14 +3,9 @@ CREATE TABLE copy_target (id int NOT NULL, name text DEFAULT 'default name', val
 COPY (SELECT i, 'row ' || i, i * 1.5 FROM generate_series(1, 3) i) TO '/tmp/pg_ducklake_testdata/copy_from.csv'
     WITH (FORMAT csv);
 
--- No data lines follow: the statement fails before COPY enters streaming mode.
-COPY copy_target FROM STDIN;
-COPY copy_target (id, name) FROM STDIN WITH (FORMAT csv);
+-- COPY FROM STDIN is asserted in test/e2e.
 COPY copy_target FROM '/tmp/pg_ducklake_testdata/copy_from.csv' WITH (FORMAT csv);
 COPY copy_target FROM PROGRAM 'cat /tmp/pg_ducklake_testdata/copy_from.csv' WITH (FORMAT csv);
-BEGIN;
-COPY copy_target FROM STDIN;
-ROLLBACK;
 BEGIN;
 COPY copy_target FROM '/tmp/pg_ducklake_testdata/copy_from.csv' WITH (FORMAT csv);
 ROLLBACK;

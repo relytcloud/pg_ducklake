@@ -1820,7 +1820,7 @@ ducklake_options_trigger(PG_FUNCTION_ARGS) {
 	}
 	pgducklake::options_written = true;
 	pgducklake::options_written_directly |= !pgducklake::serving_request;
-	return PointerGetDatum(nullptr);
+	return (Datum)0;
 }
 
 PG_FUNCTION_INFO_V1(ducklake_recycle_ddb);
