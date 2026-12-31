@@ -110,6 +110,8 @@ CREATE PROCEDURE ducklake.flush_volatile_buffer(tbl regclass)
 -- adding it twice would duplicate its rows and make deletes miss some of them.
 -- Files that open transactions added or are writing, this one included, are not
 -- seen: only add files that nothing else is using.
+-- In a table with a volatile buffer, rows of an added file can be updated or
+-- deleted only once the transaction that added it has committed.
 --   allow_missing: accept files that lack columns of the table; they read as
 --     the column's default.
 --   ignore_extra_columns: accept files with columns the table does not have.
