@@ -9,6 +9,7 @@
 #include "pgducklake/types/conversion.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/worker/worker_protocol.hpp"
+#include "pgducklake/write/volatile_deletes.hpp"
 
 #include <cstring>
 #include <optional>
@@ -897,6 +898,29 @@ PgDuckLakeMetadataManager::Query(duckdb::DuckLakeSnapshot snapshot, duckdb::stri
 	SubstitutePgCatalogPlaceholders(query);
 	SubstituteTransactionPlaceholders(snapshot, query);
 	return RunMetadataQuery(query);
+}
+
+void
+PgDuckLakeMetadataManager::AddPositionDeletes(duckdb::DuckLakeTableEntry &table,
+                                              duckdb::vector<duckdb::DuckLakeFileListEntry> &files) {
+	if (auto context = WorkerSessionContext()) {
+		AddVolatileDeletes(*context, table, files);
+	}
+}
+
+bool
+PgDuckLakeMetadataManager::HasPositionDeletes(duckdb::DuckLakeTableEntry &table) {
+	auto context = WorkerSessionContext();
+	return context && HasVolatileBuffer(*context, table);
+}
+
+duckdb::set<duckdb::idx_t>
+PgDuckLakeMetadataManager::LockCompactionSources(duckdb::DuckLakeTableEntry &table, duckdb::DuckLakeSnapshot snapshot,
+                                                 const duckdb::vector<duckdb::idx_t> &data_file_ids) {
+	if (auto context = WorkerSessionContext()) {
+		return LockVolatileCompactionSources(*context, table, snapshot.snapshot_id, data_file_ids);
+	}
+	return duckdb::set<duckdb::idx_t>();
 }
 
 duckdb::unique_ptr<duckdb::QueryResult>

@@ -1,0 +1,123 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1_begin s1_merge s2_del s1_commit s2_rows s2_files
+step s1_begin: BEGIN;
+step s1_merge: SELECT count(*) > 0 AS merged FROM ducklake.merge_adjacent_files('iso_vb_cmp'::regclass);
+merged
+------
+t     
+(1 row)
+
+step s2_del: DELETE FROM iso_vb_cmp WHERE id <= 5; <waiting ...>
+step s1_commit: COMMIT;
+step s2_del: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2_rows: SELECT count(*), sum(id) FROM iso_vb_cmp;
+count|sum
+-----+---
+   10| 55
+(1 row)
+
+step s2_files: 
+  SELECT count(*) AS data_files FROM ducklake.ducklake_data_file f JOIN ducklake.ducklake_table t USING (table_id)
+  WHERE t.table_name = 'iso_vb_cmp' AND f.end_snapshot IS NULL;
+
+data_files
+----------
+         1
+(1 row)
+
+
+starting permutation: s1_begin s1_merge s2_del s1_rollback s2_rows s2_files
+step s1_begin: BEGIN;
+step s1_merge: SELECT count(*) > 0 AS merged FROM ducklake.merge_adjacent_files('iso_vb_cmp'::regclass);
+merged
+------
+t     
+(1 row)
+
+step s2_del: DELETE FROM iso_vb_cmp WHERE id <= 5; <waiting ...>
+step s1_rollback: ROLLBACK;
+step s2_del: <... completed>
+step s2_rows: SELECT count(*), sum(id) FROM iso_vb_cmp;
+count|sum
+-----+---
+    5| 40
+(1 row)
+
+step s2_files: 
+  SELECT count(*) AS data_files FROM ducklake.ducklake_data_file f JOIN ducklake.ducklake_table t USING (table_id)
+  WHERE t.table_name = 'iso_vb_cmp' AND f.end_snapshot IS NULL;
+
+data_files
+----------
+         2
+(1 row)
+
+
+starting permutation: s2_begin s2_del s1_merge s2_commit s2_rows s2_files
+step s2_begin: BEGIN;
+step s2_del: DELETE FROM iso_vb_cmp WHERE id <= 5;
+step s1_merge: SELECT count(*) > 0 AS merged FROM ducklake.merge_adjacent_files('iso_vb_cmp'::regclass); <waiting ...>
+step s2_commit: COMMIT;
+step s1_merge: <... completed>
+merged
+------
+f     
+(1 row)
+
+step s2_rows: SELECT count(*), sum(id) FROM iso_vb_cmp;
+count|sum
+-----+---
+    5| 40
+(1 row)
+
+step s2_files: 
+  SELECT count(*) AS data_files FROM ducklake.ducklake_data_file f JOIN ducklake.ducklake_table t USING (table_id)
+  WHERE t.table_name = 'iso_vb_cmp' AND f.end_snapshot IS NULL;
+
+data_files
+----------
+         2
+(1 row)
+
+
+starting permutation: s2_del s1_merge s2_files s2_flush s1_rewrite s2_rows s2_files
+step s2_del: DELETE FROM iso_vb_cmp WHERE id <= 5;
+step s1_merge: SELECT count(*) > 0 AS merged FROM ducklake.merge_adjacent_files('iso_vb_cmp'::regclass);
+merged
+------
+f     
+(1 row)
+
+step s2_files: 
+  SELECT count(*) AS data_files FROM ducklake.ducklake_data_file f JOIN ducklake.ducklake_table t USING (table_id)
+  WHERE t.table_name = 'iso_vb_cmp' AND f.end_snapshot IS NULL;
+
+data_files
+----------
+         2
+(1 row)
+
+step s2_flush: CALL ducklake.flush_volatile_buffer('iso_vb_cmp');
+step s1_rewrite: SELECT count(*) > 0 AS rewritten FROM ducklake.rewrite_data_files('iso_vb_cmp'::regclass);
+rewritten
+---------
+t        
+(1 row)
+
+step s2_rows: SELECT count(*), sum(id) FROM iso_vb_cmp;
+count|sum
+-----+---
+    5| 40
+(1 row)
+
+step s2_files: 
+  SELECT count(*) AS data_files FROM ducklake.ducklake_data_file f JOIN ducklake.ducklake_table t USING (table_id)
+  WHERE t.table_name = 'iso_vb_cmp' AND f.end_snapshot IS NULL;
+
+data_files
+----------
+         1
+(1 row)
+
