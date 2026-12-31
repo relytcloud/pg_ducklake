@@ -46,9 +46,6 @@ sent to the worker or the end of the (sub)transaction, whichever comes first.
 
 `EXPLAIN` and `EXPLAIN ANALYZE` show the worker's plan.
 
-Inserts that the backend writes natively (see `ducklake.enable_direct_insert`)
-need no DuckDB and stay in the backend.
-
 ### Statements the worker cannot run
 
 These fail with an error instead of running some other way:
@@ -58,6 +55,10 @@ These fail with an error instead of running some other way:
   for example from a function that a parallel query calls;
 - any statement that needs DuckDB during recovery: the worker starts once
   recovery has ended, so a hot standby cannot read DuckLake tables;
+- `COPY <table> FROM` into a DuckLake table, whatever the source (`STDIN`, a
+  file, `PROGRAM`). `COPY` into a temporary table and then run
+  `INSERT INTO <table> SELECT ... FROM <temporary table>`; a table created
+  `WITH (ducklake.volatile_buffer = true)` accepts `COPY FROM` directly;
 - a write to DuckLake tables inside a subtransaction (after `SAVEPOINT`, in a
   PL/pgSQL `EXCEPTION` block). Reads work there;
 - `SAVEPOINT`, `ROLLBACK TO`, and anything else that opens a subtransaction,
@@ -100,8 +101,7 @@ temporary objects of the backend are gone, other backends are not affected.
 `ducklake.last_committed_snapshot()` belongs to the attach as well: it returns
 the snapshot of the last commit the worker made for the calling backend, and
 NULL before the first one and after `ducklake.recycle_ddb()`. Commits of other
-backends, rolled-back transactions and inserts the backend wrote natively do
-not change it.
+backends and rolled-back transactions do not change it.
 
 Secrets, databases a user attached with `ducklake.raw_query('ATTACH ...')` and
 the catalogs of `ducklake_fdw` servers are not per backend: the whole engine

@@ -287,13 +287,12 @@ async def test_prepared_statement_reuse(conn):
     assert await stmt.fetchval(100) == 6
 
 
-async def test_copy_from_stdin(conn, lake):
-    """COPY ... FROM STDIN goes through the inlined-data path: it requires
-    data inlining enabled plus the inlined data table; flushing afterwards
-    materializes parquet files on the lake storage."""
+async def test_copy_from_stdin_through_a_temporary_table(conn, lake):
+    """COPY FROM into a DuckLake table is not supported: the rows are copied
+    into a temporary table and inserted from it. They are inlined; flushing
+    afterwards materializes parquet files on the lake storage."""
     # Ordering is load-bearing: enable inlining and recycle the worker
-    # connection BEFORE creating the table. A table created while inlining is
-    # off never reads inlined rows back (COPY succeeds, SELECT returns nothing).
+    # connection BEFORE creating the table.
     await conn.execute("CALL ducklake.set_option('data_inlining_row_limit', 1000)")
     await conn.execute("CALL ducklake.recycle_ddb()")
     if lake.s3:
@@ -301,14 +300,17 @@ async def test_copy_from_stdin(conn, lake):
     await conn.execute(
         "CREATE TABLE t (id int, name text, val double precision) USING ducklake"
     )
-    await conn.fetch("SELECT count(*) FROM ducklake.ensure_inlined_data_table('t'::regclass)")
+    with pytest.raises(asyncpg.FeatureNotSupportedError, match="COPY FROM is not supported"):
+        await conn.copy_to_table("t", source=io.BytesIO(b"1,alice,1.5\n"), format="csv")
 
+    await conn.execute("CREATE TEMP TABLE t_stage (id int, name text, val double precision)")
     await conn.copy_to_table(
-        "t",
+        "t_stage",
         source=io.BytesIO(b"1,alice,1.5\n2,bob,2.5\n3,,3.5\n"),
         format="csv",
         null="",
     )
+    await conn.execute("INSERT INTO t SELECT * FROM t_stage")
     rows = await conn.fetch("SELECT id, name, val FROM t ORDER BY id")
     assert [tuple(r) for r in rows] == [
         (1, "alice", 1.5),

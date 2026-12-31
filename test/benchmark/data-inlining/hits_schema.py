@@ -115,7 +115,7 @@ CREATE TABLE hits (
     "CLID" INTEGER
 ) USING ducklake"""
 
-# Direct insert requires PREPARE/EXECUTE to produce real $N Param nodes.
+# PREPARE/EXECUTE produces real $N Param nodes.
 # PREPARE types must match the DDL column types.
 PREPARE_SQL = """\
 PREPARE di (

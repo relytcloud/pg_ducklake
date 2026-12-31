@@ -13,7 +13,7 @@
 
 ## Design Proposals
 
-- [RFC 001: PostgreSQL-Native DuckLake Writer](rfc-001-postgres-native-ducklake-writer.md) -- implemented insert-once writer and publication retry protocol
+- [RFC 001: PostgreSQL-Native DuckLake Writer](rfc-001-postgres-native-ducklake-writer.md) -- design of the native writer that was removed in 1.2.0
 
 ## How-to Guides
 

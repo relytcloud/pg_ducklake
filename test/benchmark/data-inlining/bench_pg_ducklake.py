@@ -5,7 +5,7 @@
 # ///
 #
 # Data inlining benchmark for pg_ducklake: BENCH_MODE=ducklake (default) does
-# direct insert via PREPARE/EXECUTE UNNEST, measuring queries before/after flush;
+# insert via PREPARE/EXECUTE UNNEST, measuring queries before/after flush;
 # BENCH_MODE=heap is the plain-PG baseline. Queries shared via hits_schema.py.
 
 import json
@@ -60,12 +60,11 @@ def coerce_binary_to_string(table):
 
 
 def insert_ducklake(conn, table, actual_rows):
-    """Direct insert via PREPARE/EXECUTE UNNEST into ducklake table."""
+    """Insert via PREPARE/EXECUTE UNNEST into ducklake table."""
     conn.execute(CREATE_TABLE_SQL)
     conn.execute(
         f"CALL ducklake.set_option('data_inlining_row_limit', {actual_rows + 1})"
     )
-    conn.execute("SET ducklake.enable_direct_insert = true")
     conn.execute(PREPARE_SQL)
 
     t0 = time.monotonic()
@@ -118,8 +117,7 @@ def main():
     conn = psycopg.connect(PG_CONNSTR, autocommit=True)
 
     settings = {}
-    for guc in ("ducklake.worker_memory_limit", "ducklake.worker_threads",
-                "ducklake.enable_direct_insert"):
+    for guc in ("ducklake.worker_memory_limit", "ducklake.worker_threads"):
         try:
             settings[guc] = conn.execute(
                 "SELECT current_setting(%s)", [guc]
@@ -132,7 +130,7 @@ def main():
     conn.execute("DROP TABLE IF EXISTS hits")
 
     num_batches = (actual_rows + BATCH_SIZE - 1) // BATCH_SIZE
-    label = "heap INSERT" if is_heap else "direct insert"
+    label = "heap INSERT" if is_heap else "ducklake INSERT"
     log(f"Inserting {actual_rows} rows in {num_batches} batches of {BATCH_SIZE} "
         f"({label})...")
 

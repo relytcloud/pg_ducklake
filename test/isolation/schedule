@@ -1,8 +1,6 @@
 test: explicit_transaction_commit
 test: concurrent_writes
 test: concurrent_cross_table_writes
-test: native_inline_retry
-test: native_inline_failures
 test: concurrent_inline_flush
 test: optimizer_lock_error
 test: metadata_sync
@@ -57,3 +55,4 @@ test: shared_worker_concurrent
 test: shared_worker_pages
 test: shared_worker_lending
 test: cache_invalidation
+test: option_change_other_sessions

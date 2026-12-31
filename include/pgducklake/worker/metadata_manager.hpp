@@ -127,20 +127,4 @@ protected:
 	                                          duckdb::string &inlined_table_queries) override;
 };
 
-/* Direct-insert planner-time state. GetTableInliningInfo() returns true only for
- * TI_OK; callers needing the reason use GetTableInliningState() directly. */
-enum TableInliningState {
-	TI_OK = 0,
-	TI_NO_TABLE,                /* table not found in ducklake metadata */
-	TI_NO_INLINED_TABLE,        /* data_inlining_row_limit not set / <= 0 */
-	TI_SCHEMA_VERSION_MISMATCH, /* inlined schema_version != max schema_version */
-};
-
-/* Also returns data_inlining_row_limit when state == TI_OK; row_limit_out may
- * be NULL. */
-TableInliningState GetTableInliningState(Oid table_oid, uint64_t *table_id_out, uint64_t *schema_version_out,
-                                         int64_t *row_limit_out);
-
-bool GetTableInliningInfo(Oid table_oid, uint64_t *table_id_out, uint64_t *schema_version_out);
-
 } // namespace pgducklake

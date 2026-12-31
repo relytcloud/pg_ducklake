@@ -52,17 +52,14 @@ in inlined data tables (the in-catalog row store controlled by
 - **Native**: The PG column type can represent the full DuckDB value range.
   Values are stored as-is in the inlined data table.
 - **Not native**: The PG column type differs from the source type.  DuckDB
-  handles read/write conversion transparently; the native writer
-  (`enable_direct_insert`) converts before inserting into the inlined table.
+  handles read/write conversion transparently.
 - **No inline**: The type does not support data inlining.  Rows are always
   written to Parquet files.
 
 ## Known Limitations
 
 - **`variant`**: Inlined values are stored as Parquet Variant bytes (metadata
-  followed by value), which only DuckDB encodes.  Inserts into a table with a
-  `variant` column therefore never take the native writer
-  (`enable_direct_insert`) path.
+  followed by value), which only DuckDB encodes.
 - **`varchar` with embedded null bytes**: DuckDB VARCHAR can contain null bytes
   (e.g. `'ABC' || chr(0) || '123'`), but PostgreSQL TEXT/VARCHAR cannot.
   Querying such values through pg_ducklake fails with

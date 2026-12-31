@@ -3,6 +3,8 @@
 #include "pgducklake/types/conversion.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
 
+#include <algorithm>
+
 #include "duckdb.hpp"
 
 extern "C" {
@@ -424,6 +426,12 @@ CoerceTargetListToQueryTypes(Query *query, List *duckdb_targetlist) {
 	}
 }
 
+static bool
+HasUnknownType(const duckdb::vector<duckdb::LogicalType> &types) {
+	return std::any_of(types.begin(), types.end(),
+	                   [](const duckdb::LogicalType &type) { return type.id() == duckdb::LogicalTypeId::UNKNOWN; });
+}
+
 static Plan *
 CreatePlan(Query *query, bool throw_error, bool duckdb_types) {
 	int elevel = throw_error ? ERROR : WARNING;
@@ -436,6 +444,21 @@ CreatePlan(Query *query, bool throw_error, bool duckdb_types) {
 	if (described && !schema.bound_all_parameters) {
 		query = (Query *)CastExternParams((Node *)query, NULL);
 		described = DescribeQuery(query, schema, error);
+	}
+
+	/* Still no result types, e.g. for FROM unnest($1) or a numeric parameter that gets no cast. */
+	if (described && HasUnknownType(schema.types)) {
+		/* DML on a DuckLake table without RETURNING returns its row count whatever the parameters are. */
+		if (query->commandType == CMD_SELECT || query->returningList != NIL || IsPostgresInsert(query)) {
+			ereport(elevel, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			                 errmsg("DuckDB cannot determine the result types of this query before its parameters "
+			                        "are bound"),
+			                 errhint("A parameter that is a table function argument, as in FROM unnest($1), or that "
+			                         "has the type numeric can cause this.")));
+			return nullptr;
+		}
+		schema.types = {duckdb::LogicalType::BIGINT};
+		schema.names = {"Count"};
 	}
 
 	if (!described) {

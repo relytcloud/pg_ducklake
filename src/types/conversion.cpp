@@ -1733,11 +1733,11 @@ ConvertArrayParameter(Datum value, Oid element_type) {
 		if (nulls[i])
 			continue;
 		values[i] = ConvertPostgresParameterToDuckValue(elements[i], element_type);
-		child_type = values[i].type();
+		/* The type of a numeric depends on its value. */
+		child_type = duckdb::LogicalType::DefaultForceMaxLogicalType(child_type, values[i].type());
 	}
 	for (int i = 0; i < count; i++) {
-		if (nulls[i])
-			values[i] = duckdb::Value(child_type);
+		values[i] = nulls[i] ? duckdb::Value(child_type) : values[i].DefaultCastAs(child_type);
 	}
 	return duckdb::Value::LIST(child_type, std::move(values));
 }
@@ -1783,6 +1783,10 @@ ConvertPostgresParameterToDuckValue(Datum value, Oid postgres_type) {
 		return ConvertNumericParameter(value);
 	case UUIDOID:
 		return duckdb::Value::UUID(DatumGetUUID(value));
+	case BYTEAOID: {
+		bytea *bytes = DatumGetByteaPP(value);
+		return duckdb::Value::BLOB((duckdb::const_data_ptr_t)VARDATA_ANY(bytes), VARSIZE_ANY_EXHDR(bytes));
+	}
 	default: {
 		Oid element_type = get_element_type(postgres_type);
 		if (OidIsValid(element_type))

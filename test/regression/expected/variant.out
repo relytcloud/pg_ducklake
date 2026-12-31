@@ -207,7 +207,7 @@ SELECT v -> 'counts' ->> 1 FROM variant_test WHERE id = 7;
 (1 row)
 
 -- ============================================================
--- 3d. Inlined variant rows: UPDATE, DELETE, COPY and flush
+-- 3d. Inlined variant rows: UPDATE, DELETE and flush
 -- ============================================================
 UPDATE variant_test SET v = '{"name": "bob"}' WHERE id = 4;
 DELETE FROM variant_test WHERE id = 1;
@@ -217,9 +217,6 @@ SELECT id, v FROM variant_test WHERE id IN (1, 4) ORDER BY id;
   4 | {"name": "bob"}
 (1 row)
 
--- The native COPY writer cannot encode variant values
-COPY variant_test FROM STDIN;
-ERROR:  COPY FROM STDIN is not supported for DuckLake tables with a ducklake.variant column
 SELECT * FROM ducklake.flush_inlined_data('variant_test'::regclass);
  schema_name |  table_name  | rows_flushed 
 -------------+--------------+--------------

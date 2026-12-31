@@ -138,6 +138,8 @@ struct WorkerStats {
 };
 // Registry entry for the current database; false while no worker is registered.
 bool GetWorkerStats(WorkerStats &stats);
+// Generation of the DuckLake options of the current database; `bump` after a commit that changed one.
+uint64_t OptionsGeneration(bool bump = false);
 // Workers of the cluster that run or start, the calling one included.
 int WorkerCount();
 

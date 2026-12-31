@@ -10,8 +10,6 @@
 #include "pgducklake/types/ducklake_types.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
-#include "pgducklake/write/copy_from.hpp"
-#include "pgducklake/write/direct_insert.hpp"
 #include "pgducklake/write/volatile_buffer.hpp"
 
 #include <string>
@@ -480,6 +478,94 @@ PlanDuckDBQuery(Query *parse, int cursor_options) {
 	return stmt;
 }
 
+static void CheckQueryPermissionsAndRls(Query *query, bool skip_result_relation);
+
+static bool
+CheckNestedQueryWalker(Node *node, void *unused) {
+	if (node == NULL)
+		return false;
+
+	if (IsA(node, Query)) {
+		CheckQueryPermissionsAndRls(castNode(Query, node), false);
+		return false;
+	}
+
+#if PG_VERSION_NUM >= 160000
+	return expression_tree_walker(node, CheckNestedQueryWalker, unused);
+#else
+	return expression_tree_walker(node, (bool (*)())((void *)CheckNestedQueryWalker), unused);
+#endif
+}
+
+static void
+CheckQueryPermissionsAndRls(Query *query, bool skip_result_relation) {
+	/* Permission metadata is local to each Query level until the standard
+	 * planner flattens it. DuckDB bypasses that planner, so check every level. */
+#if PG_VERSION_NUM >= 160000
+	ExecCheckPermissions(query->rtable, query->rteperminfos, true);
+#else
+	ExecCheckRTPerms(query->rtable, true);
+#endif
+
+	int rtindex = 0;
+	ListCell *lc;
+	foreach (lc, query->rtable) {
+		RangeTblEntry *rte = lfirst_node(RangeTblEntry, lc);
+		rtindex++;
+		if (rte->rtekind != RTE_RELATION || (skip_result_relation && rtindex == query->resultRelation))
+			continue;
+
+		Relation rel = relation_open(rte->relid, AccessShareLock);
+		bool has_rls = rel->rd_rel->relrowsecurity;
+		relation_close(rel, AccessShareLock);
+		if (has_rls)
+			ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			                errmsg("row-level security is not supported for relations read by DuckLake INSERT")));
+	}
+
+#if PG_VERSION_NUM >= 160000
+	query_tree_walker(query, CheckNestedQueryWalker, NULL, 0);
+#else
+	query_tree_walker(query, (bool (*)())((void *)CheckNestedQueryWalker), NULL, 0);
+#endif
+}
+
+/*
+ * True for an INSERT into a DuckLake table, after enforcing PostgreSQL permissions on every query level and
+ * rejecting what DuckDB cannot preserve.
+ */
+static bool
+CheckDucklakeInsertSafety(Query *parse) {
+	if (parse->commandType != CMD_INSERT || parse->resultRelation == 0 ||
+	    list_length(parse->rtable) < parse->resultRelation) {
+		return false;
+	}
+
+	RangeTblEntry *target_rte = (RangeTblEntry *)list_nth(parse->rtable, parse->resultRelation - 1);
+	if (target_rte->rtekind != RTE_RELATION) {
+		return false;
+	}
+
+	Relation target_rel = relation_open(target_rte->relid, AccessShareLock);
+	if (!pgducklake::IsDucklakeRelation(target_rel)) {
+		relation_close(target_rel, AccessShareLock);
+		return false;
+	}
+
+	/* DuckDB plans discard PostgreSQL's permission metadata. Repeated from ExecutorStart for cached plans. */
+	CheckQueryPermissionsAndRls(parse, true);
+
+	if (target_rel->trigdesc != NULL || target_rel->rd_rules != NULL || target_rel->rd_rel->relrowsecurity) {
+		relation_close(target_rel, AccessShareLock);
+		ereport(ERROR,
+		        (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+		         errmsg("PostgreSQL triggers, rules, and row-level security are not supported for DuckLake INSERT")));
+	}
+
+	relation_close(target_rel, AccessShareLock);
+	return true;
+}
+
 static PlannedStmt *
 #if PG_VERSION_NUM >= 190000
 DucklakePlannerHook(Query *parse, const char *query_string, int cursor_options, ParamListInfo bound_params,
@@ -487,10 +573,9 @@ DucklakePlannerHook(Query *parse, const char *query_string, int cursor_options, 
 #else
 DucklakePlannerHook(Query *parse, const char *query_string, int cursor_options, ParamListInfo bound_params) {
 #endif
-	/* This must precede every native/fallback gate. DuckDB plans do not retain
-	 * PostgreSQL permission metadata and neither writer runs PostgreSQL-only
-	 * triggers, rules, or RLS policies. */
-	bool is_ducklake_insert = pgducklake::CheckDucklakeInsertSafety(parse);
+	/* DuckDB plans do not retain PostgreSQL permission metadata, and DuckDB runs no
+	 * PostgreSQL triggers, rules, or RLS policies. */
+	bool is_ducklake_insert = CheckDucklakeInsertSafety(parse);
 
 	/* An INSERT into a table with a volatile buffer becomes an INSERT into a heap table. */
 	Oid volatile_relid = is_ducklake_insert ? pgducklake::RewriteVolatileInsert(parse) : InvalidOid;
@@ -503,15 +588,6 @@ DucklakePlannerHook(Query *parse, const char *query_string, int cursor_options, 
 		stmt->relationOids = lappend_oid(stmt->relationOids, volatile_relid);
 		return stmt;
 	}
-
-	if (pgducklake::enable_direct_insert) {
-		PlannedStmt *direct_insert_plan = pgducklake::TryCreateDirectInsertPlan(parse);
-		if (direct_insert_plan)
-			return direct_insert_plan;
-	}
-
-	if (is_ducklake_insert)
-		pgducklake::RejectParameterizedUnnestFallback(parse);
 
 	parse = RewriteVariantOperators(parse);
 	parse = RewriteRegclassFunctions(parse);
@@ -547,58 +623,37 @@ DucklakePlannerHook(Query *parse, const char *query_string, int cursor_options, 
 }
 
 static Query *
-FindDucklakeInsertQuery(Plan *plan, bool *is_native) {
+FindDucklakeInsertQuery(Plan *plan) {
 	if (!plan)
 		return NULL;
 
 	if (IsA(plan, CustomScan)) {
 		CustomScan *scan = castNode(CustomScan, plan);
-		if (scan->methods == &pgducklake::direct_insert_scan_methods) {
-			Node *query = (Node *)llast(scan->custom_private);
-			if (query && IsA(query, Query)) {
-				*is_native = true;
-				return castNode(Query, query);
-			}
-		}
 		if (scan->methods == &pgducklake::scan_methods && scan->custom_private != NIL) {
 			Node *query = (Node *)linitial(scan->custom_private);
-			if (query && IsA(query, Query) && castNode(Query, query)->commandType == CMD_INSERT) {
-				*is_native = false;
+			if (query && IsA(query, Query) && castNode(Query, query)->commandType == CMD_INSERT)
 				return castNode(Query, query);
-			}
 		}
 		ListCell *lc;
 		foreach (lc, scan->custom_plans) {
-			Query *query = FindDucklakeInsertQuery((Plan *)lfirst(lc), is_native);
+			Query *query = FindDucklakeInsertQuery((Plan *)lfirst(lc));
 			if (query)
 				return query;
 		}
 	}
 
-	Query *query = FindDucklakeInsertQuery(outerPlan(plan), is_native);
+	Query *query = FindDucklakeInsertQuery(outerPlan(plan));
 	if (query)
 		return query;
-	return FindDucklakeInsertQuery(innerPlan(plan), is_native);
+	return FindDucklakeInsertQuery(innerPlan(plan));
 }
 
 static void
 DucklakeExecutorStartHook(QueryDesc *query_desc, int eflags) {
-	bool is_native = false;
-	Query *query = FindDucklakeInsertQuery(query_desc->plannedstmt->planTree, &is_native);
-	if (query) {
-		/* Repeat against the current role and relcache state. Cached DuckDB and
-		 * native plans otherwise bypass changes made after planning. */
-		pgducklake::CheckDucklakeInsertSafety(query);
-
-		if (is_native && (!pgducklake::enable_direct_insert || IsTransactionBlock() || IsolationUsesXactSnapshot())) {
-			pgducklake::RejectParameterizedUnnestFallback(query);
-			PlannedStmt *fallback = pgducklake::PlanNode((Query *)copyObjectImpl(query), CURSOR_OPT_PARALLEL_OK, true);
-			if (!fallback)
-				ereport(ERROR,
-				        (errcode(ERRCODE_INTERNAL_ERROR), errmsg("could not create DuckDB INSERT fallback plan")));
-			query_desc->plannedstmt = fallback;
-		}
-	}
+	/* Repeat against the current role and relcache state, which a cached plan predates. */
+	Query *query = FindDucklakeInsertQuery(query_desc->plannedstmt->planTree);
+	if (query)
+		CheckDucklakeInsertSafety(query);
 
 	prev_executor_start_hook(query_desc, eflags);
 }
@@ -825,12 +880,14 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 		Relation rel = table_openrv(copy_stmt->relation, AccessShareLock);
 		bool is_ducklake = pgducklake::IsDucklakeRelation(rel);
 		table_close(rel, AccessShareLock);
-		/* COPY <ducklake_table> FROM STDIN -- handle before pg_duckdb rejects it */
-		if (is_ducklake && copy_stmt->is_from && copy_stmt->filename == NULL) {
-			uint64 processed = pgducklake::DucklakeCopyFromStdin(copy_stmt, query_string);
-			if (qc)
-				SetQueryCompletion(qc, CMDTAG_COPY, processed);
-			return;
+		/* COPY <ducklake_table> FROM would insert into the table access method, which stores no rows. */
+		if (is_ducklake && copy_stmt->is_from) {
+			ereport(ERROR,
+			        (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			         errmsg("COPY FROM is not supported for DuckLake table \"%s\"", copy_stmt->relation->relname),
+			         errhint("COPY into a temporary table and then run INSERT INTO %s SELECT ... FROM the temporary "
+			                 "table. Tables created WITH (ducklake.volatile_buffer = true) accept COPY FROM directly.",
+			                 quote_identifier(copy_stmt->relation->relname))));
 		}
 		/* COPY <ducklake_table> TO would scan the table access method, which holds no rows. */
 		if (is_ducklake && !copy_stmt->is_from) {

@@ -16,7 +16,7 @@ test: temp_table
 test: insert_unnest
 test: insert_values
 test: insert_values_stable
-test: native_producer_semantics
+test: insert_safety
 test: copy_from
 test: copy_to
 test: insert_cte
@@ -26,15 +26,13 @@ test: insert_select_duckdb_row
 test: ctas
 test: matview_select_into
 test: gucs
+test: deprecated_native_writer
 test: guc_reserved_prefix
 test: default_table_path
 test: options
 test: data_inlining_row_limit
 test: create_with_options
 test: create_with_options_failed
-test: direct_insert_stats
-test: native_writer_stats
-test: direct_insert_metadata
 test: inlined_scan_stats_guard
 test: inlined_data_schema_change
 test: alter_partition_inlining

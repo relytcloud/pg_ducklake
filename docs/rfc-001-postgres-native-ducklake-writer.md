@@ -1,6 +1,6 @@
 # RFC 001: PostgreSQL-Native DuckLake Writer
 
-Status: Implemented
+Status: Removed in 1.2.0. Every write goes through the [shared DuckDB worker](shared_worker.md); the settings and statistics functions remain as deprecated no-ops.
 
 ## Summary
 

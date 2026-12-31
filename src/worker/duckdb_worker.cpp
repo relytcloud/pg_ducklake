@@ -92,6 +92,7 @@ struct WorkerEntry {
 	pg_atomic_uint64 lent_pages;       // pages lent with them; same
 	int active_sessions;
 	uint64 total_sessions;
+	uint64 options_generation; // bumped by each commit that changed a DuckLake option
 	uint32 mailbox_head;
 	uint32 mailbox_count;
 	MailboxEntry mailbox[MAILBOX_CAP];
@@ -1188,7 +1189,6 @@ RunSessionQuery(WorkerSession &s) {
 	if (s.frame.describe_only) {
 		return {EncodeSchemaFrame(schema), EncodeDoneFrame()};
 	}
-	PushFrame(s, EncodeSchemaFrame(schema));
 
 	duckdb::identifier_map_t<duckdb::BoundParameterData> named_values;
 	for (auto &param : s.frame.params) {
@@ -1201,6 +1201,18 @@ RunSessionQuery(WorkerSession &s) {
 	if (submitted->HasError()) {
 		submitted->ThrowError();
 	}
+	// The parameter values give the result the types the prepare could not infer.
+	bool untyped = std::any_of(schema.types.begin(), schema.types.end(), [](const duckdb::LogicalType &type) {
+		return type.id() == duckdb::LogicalTypeId::UNKNOWN;
+	});
+	if (untyped && submitted->MetadataAvailable()) {
+		schema.types = submitted->GetTypes();
+		schema.names.clear();
+		for (auto &name : submitted->GetNames()) {
+			schema.names.push_back(name.GetIdentifierName());
+		}
+	}
+	PushFrame(s, EncodeSchemaFrame(schema));
 	duckdb::QueryResultStream<> stream(std::move(submitted));
 	PageWriter writer;
 	while (auto chunk = stream.Fetch()) {
@@ -1718,6 +1730,18 @@ GetWorkerStats(WorkerStats &stats) {
 	}
 	SpinLockRelease(&worker_shmem->lock);
 	return found;
+}
+
+uint64_t
+OptionsGeneration(bool bump) {
+	if (!worker_shmem) {
+		return 0;
+	}
+	SpinLockAcquire(&worker_shmem->lock);
+	WorkerEntry *entry = FindEntry(MyDatabaseId);
+	uint64_t generation = entry ? (entry->options_generation += bump) : 0;
+	SpinLockRelease(&worker_shmem->lock);
+	return generation;
 }
 
 std::vector<std::pair<std::string, duckdb::Value>>

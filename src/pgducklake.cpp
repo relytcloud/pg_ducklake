@@ -9,9 +9,6 @@
 #include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/worker/file_access.hpp"
 #include "pgducklake/worker/metadata_manager.hpp"
-#include "pgducklake/write/direct_insert.hpp"
-#include "pgducklake/write/native_inline_writer.hpp"
-#include "pgducklake/write/native_writer_queue.hpp"
 #include "pgducklake/write/volatile_buffer.hpp"
 
 #include <filesystem>
@@ -87,9 +84,6 @@ ShmemRequest() {
 #endif
 	RequestAddinShmemSpace(pgducklake::MaintenanceShmemSize());
 	RequestAddinShmemSpace(pgducklake::DuckdbWorkerShmemSize());
-	RequestAddinShmemSpace(pgducklake::DirectInsertStatsShmemSize());
-	RequestAddinShmemSpace(pgducklake::NativeWriterStatsShmemSize());
-	RequestAddinShmemSpace(pgducklake::NativeWriterQueueShmemSize());
 }
 
 static void
@@ -100,9 +94,6 @@ ShmemStartup() {
 	LWLockAcquire(AddinShmemInitLock, LW_EXCLUSIVE);
 	pgducklake::MaintenanceShmemInit();
 	pgducklake::DuckdbWorkerShmemInit();
-	pgducklake::DirectInsertStatsShmemInit();
-	pgducklake::NativeWriterStatsShmemInit();
-	pgducklake::NativeWriterQueueShmemInit();
 	LWLockRelease(AddinShmemInitLock);
 }
 
@@ -140,7 +131,6 @@ _PG_init(void) {
 	pgducklake::InitMaintenanceWorker();
 	pgducklake::InitDuckdbWorker();
 	pgducklake::RegisterScanNode();
-	pgducklake::RegisterDirectInsertNode();
 	pgducklake::InitHooks();
 	pgducklake::InitSecrets();
 	pgducklake::InitVolatileBuffer();

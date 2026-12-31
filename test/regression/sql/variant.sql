@@ -91,15 +91,11 @@ SELECT v -> 'counts' ->> 0 FROM variant_test WHERE id = 7;
 SELECT v -> 'counts' ->> 1 FROM variant_test WHERE id = 7;
 
 -- ============================================================
--- 3d. Inlined variant rows: UPDATE, DELETE, COPY and flush
+-- 3d. Inlined variant rows: UPDATE, DELETE and flush
 -- ============================================================
 UPDATE variant_test SET v = '{"name": "bob"}' WHERE id = 4;
 DELETE FROM variant_test WHERE id = 1;
 SELECT id, v FROM variant_test WHERE id IN (1, 4) ORDER BY id;
-
--- The native COPY writer cannot encode variant values
-COPY variant_test FROM STDIN;
-\.
 
 SELECT * FROM ducklake.flush_inlined_data('variant_test'::regclass);
 SELECT count(*) AS data_files FROM ducklake.list_files('variant_test'::regclass);
