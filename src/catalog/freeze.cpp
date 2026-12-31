@@ -9,6 +9,7 @@
  *   CALL ducklake.freeze('/path/to/output.ducklake');
  */
 
+#include "pgducklake/catalog/metadata_schema.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
@@ -107,7 +108,7 @@ DECLARE_PG_FUNCTION(ducklake_freeze) {
 	auto frozen_db = pgducklake::FrozenDB();
 	batch +=
 	    duckdb::StringUtil::Format("ATTACH %s AS %s;\n", duckdb::SQLString::ToString(output_path).c_str(), frozen_db);
-	Oid metadata_schema = get_namespace_oid(PGDUCKLAKE_PG_SCHEMA, false);
+	Oid metadata_schema = pgducklake::MetadataSchemaOid();
 	for (auto &table : pgducklake::metadata_tables) {
 		// A catalog in an older format lacks the tables later formats added.
 		if (!OidIsValid(get_relname_relid(table, metadata_schema))) {

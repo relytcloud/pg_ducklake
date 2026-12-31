@@ -3,6 +3,7 @@
  */
 
 #include "pgducklake/catalog/ducklake_secret.hpp"
+#include "pgducklake/catalog/metadata_schema.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
@@ -47,7 +48,7 @@ AttachCatalog(bool migrate = false) {
 	duckdb::string options;
 	if (migrate) {
 		options += ", DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION true";
-	} else if (creating_extension) {
+	} else if (creating_extension && !pgducklake::PgDuckLakeMetadataManager::IsInitialized()) {
 		/* First-time init: pass DATA_PATH so DuckLake stores it in catalog metadata. */
 		auto data_path = pgducklake::DatabaseDataDirectory();
 		try {
@@ -150,10 +151,7 @@ DECLARE_PG_FUNCTION(ducklake_initialize) {
 		                                                          "CREATE EXTENSION")));
 	}
 
-	if (pgducklake::PgDuckLakeMetadataManager::IsInitialized()) {
-		ereport(ERROR,
-		        (errcode(ERRCODE_DUPLICATE_SCHEMA), errmsg("DuckLake reserved schema \"ducklake\" is already in use")));
-	}
+	pgducklake::CreateMetadataSchema();
 
 	AttachCatalog();
 	PG_RETURN_VOID();
@@ -171,8 +169,9 @@ DECLARE_PG_FUNCTION(ducklake_upgrade_ducklake_1_0_to_1_1) {
 	}
 
 	SPI_connect();
-	int ret =
-	    SPI_execute("SELECT value FROM ducklake.ducklake_metadata WHERE key = 'version' AND scope IS NULL", true, 1);
+	int ret = SPI_execute(psprintf("SELECT value FROM %s.ducklake_metadata WHERE key = 'version' AND scope IS NULL",
+	                               pgducklake::MetadataSchemaIdentifier()),
+	                      true, 1);
 	bool needs_migration = false;
 	if (ret == SPI_OK_SELECT && SPI_processed == 1) {
 		char *version = SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1);
@@ -183,7 +182,12 @@ DECLARE_PG_FUNCTION(ducklake_upgrade_ducklake_1_0_to_1_1) {
 		PG_RETURN_VOID();
 	}
 
+	/* Tables that the migration adds to an adopted catalog must outlive the extension. PostgreSQL
+	 * resets creating_extension itself on error. */
+	if (pgducklake::MetadataSchemaIsAdopted())
+		creating_extension = false;
 	AttachCatalog(true);
+	creating_extension = true;
 	PG_RETURN_VOID();
 }
 

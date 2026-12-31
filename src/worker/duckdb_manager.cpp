@@ -1,6 +1,7 @@
 #include "pgducklake/worker/duckdb_manager.hpp"
 #include "pgducklake/catalog/ducklake_secret.hpp"
 #include "pgducklake/catalog/functions.hpp"
+#include "pgducklake/catalog/metadata_schema.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/pg/error_data.hpp"
@@ -294,10 +295,12 @@ AttachWorkerDuckLake() {
 	};
 	set_threads(1);
 	try {
-		DuckDBQueryOrThrow(*base_connection->context,
-		                   "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " PGDUCKLAKE_DUCKDB_CATALOG
-		                   " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED
-		                   ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG ")");
+		duckdb::string metadata_schema = MetadataSchemaName();
+		PgDuckLakeMetadataManager::SetAttachedSchema(metadata_schema);
+		DuckDBQueryOrThrow(*base_connection->context, "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG
+		                                              ":' AS " PGDUCKLAKE_DUCKDB_CATALOG " (METADATA_SCHEMA " +
+		                                                  duckdb::SQLString::ToString(metadata_schema) +
+		                                                  ", METADATA_CATALOG " PGDUCKLAKE_DUCKDB_CATALOG ")");
 	} catch (...) {
 		set_threads(config.options.maximum_threads);
 		throw;

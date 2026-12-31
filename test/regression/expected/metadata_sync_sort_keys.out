@@ -44,7 +44,7 @@ INSERT INTO ducklake.ducklake_snapshot_changes (snapshot_id, changes_made)
 VALUES (:cur_snap + 2, 'altered_table:' || :tid);
 COMMIT;
 WARNING:  sort key "TRY_CAST("needs quoting" AS INTEGER)" of DuckLake table "public.sync_sorted" is not mirrored as a ducklake_sorted index
-DETAIL:  Only sort keys made of plain column references are mirrored.
+DETAIL:  Only sort keys made of plain references to columns of an indexable type are mirrored.
 SELECT sync_sorted_index();
  sync_sorted_index 
 -------------------

@@ -1,5 +1,6 @@
 #include "pgducklake/write/volatile_buffer.hpp"
 #include "pgducklake/catalog/ducklake_table.hpp"
+#include "pgducklake/catalog/metadata_schema.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/planner/planner.hpp"
@@ -453,9 +454,10 @@ AddTombstones(Oid relid, Oid delete_relid, FilePositions *victims) {
 		elog(ERROR, "SPI_execute failed: %s: %s", SPI_result_code_string(ret), upsert);
 
 	/* The tombstone rows are locked now: a compaction either sees them or has already replaced the files. */
-	SpiQueryLatest(R"(
-		SELECT 1 FROM ducklake.ducklake_data_file
+	SpiQueryLatest(psprintf(R"(
+		SELECT 1 FROM %s.ducklake_data_file
 		WHERE data_file_id = ANY($1) AND end_snapshot IS NULL)",
+	                        MetadataSchemaIdentifier()),
 	               1, argtypes, args);
 	if (SPI_processed != (uint64)files)
 		ereport(ERROR, (errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
@@ -1334,9 +1336,9 @@ void
 RecordFlush(Oid relid) {
 	SpiExec(psprintf(R"(
 		UPDATE ducklake.volatile_buffer
-		SET flushed_snapshot = (SELECT max(snapshot_id) FROM ducklake.ducklake_snapshot)
+		SET flushed_snapshot = (SELECT max(snapshot_id) FROM %s.ducklake_snapshot)
 		WHERE relid = %u)",
-	                 relid),
+	                 MetadataSchemaIdentifier(), relid),
 	        SPI_OK_UPDATE);
 }
 

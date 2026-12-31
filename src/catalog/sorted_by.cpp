@@ -9,6 +9,7 @@
 #include "pgducklake/catalog/sorted_by.hpp"
 #include "pgducklake/catalog/catalog_sync.hpp"
 #include "pgducklake/catalog/ducklake_table.hpp"
+#include "pgducklake/catalog/metadata_schema.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/planner/ddl_ruleutils.hpp"
 #include "pgducklake/worker/duckdb_manager.hpp"
@@ -577,7 +578,8 @@ HandleDropSortedIndex(const std::vector<SortedIndexDrop> &drops) {
 
 namespace {
 
-/* The table column a DuckDB sort expression names, or NULL when it is not a plain column reference. */
+/* The table column a DuckDB sort expression names, or NULL when it is not a plain reference to a column that
+ * ducklake_sorted can index. */
 const char *
 SortKeyColumn(Oid relid, const char *expression) {
 	StringInfoData name;
@@ -603,6 +605,8 @@ SortKeyColumn(Oid relid, const char *expression) {
 		Form_pg_attribute attr = TupleDescAttr(desc, i);
 		if (attr->attisdropped || pg_strcasecmp(NameStr(attr->attname), name.data) != 0)
 			continue;
+		if (!OidIsValid(GetDefaultOpClass(attr->atttypid, get_am_oid(PGDUCKLAKE_SORTED_AM, false))))
+			continue;
 		column = pstrdup(NameStr(attr->attname));
 		if (strcmp(column, name.data) == 0)
 			break;
@@ -620,7 +624,7 @@ CreateSyncedSortedIndex(Oid relid, StringInfo idx_cols, const char *unmirrored) 
 		    WARNING,
 		    (errmsg("sort key \"%s\" of DuckLake table \"%s\" is not mirrored as a ducklake_sorted index", unmirrored,
 		            quote_qualified_identifier(get_namespace_name(get_rel_namespace(relid)), get_rel_name(relid))),
-		     errdetail("Only sort keys made of plain column references are mirrored.")));
+		     errdetail("Only sort keys made of plain references to columns of an indexable type are mirrored.")));
 	} else if (OidIsValid(relid) && idx_cols->len > 0) {
 		CreateSortedIndexForTable(relid, idx_cols->data);
 	}
@@ -629,23 +633,27 @@ CreateSyncedSortedIndex(Oid relid, StringInfo idx_cols, const char *unmirrored) 
 
 } // anonymous namespace
 
-/* Caller must have an active SPI connection with in_metadata_sync = true. */
+/* sid is NULL to sync all current sort keys.
+ * Caller must have an active SPI connection with in_metadata_sync = true. */
 void
 SyncSortKeys(const char *sid) {
+	const char *metadata = MetadataSchemaIdentifier();
+
 	/* New sort keys set */
 	char *query = psprintf(R"(
 		SELECT s.schema_name, t.table_name,
 		       se.expression, se.sort_direction, se.null_order
-		FROM ducklake.ducklake_sort_info si
-		JOIN ducklake.ducklake_sort_expression se USING (sort_id)
-		JOIN ducklake.ducklake_table t ON si.table_id = t.table_id
-		JOIN ducklake.ducklake_schema s ON t.schema_id = s.schema_id
-		WHERE si.begin_snapshot = %s
+		FROM %s.ducklake_sort_info si
+		JOIN %s.ducklake_sort_expression se USING (sort_id)
+		JOIN %s.ducklake_table t ON si.table_id = t.table_id
+		JOIN %s.ducklake_schema s ON t.schema_id = s.schema_id
+		WHERE %s
 		  AND t.end_snapshot IS NULL
 		  AND s.end_snapshot IS NULL
 		ORDER BY t.table_id, se.sort_key_index
 		)",
-	                       sid);
+	                       metadata, metadata, metadata, metadata,
+	                       sid ? psprintf("si.begin_snapshot = %s", sid) : "si.end_snapshot IS NULL");
 
 	int ret = SPI_exec(query, 0);
 	if (ret != SPI_OK_SELECT)
@@ -658,19 +666,19 @@ SyncSortKeys(const char *sid) {
 	/* Sort keys reset */
 	query = psprintf(R"(
 		SELECT DISTINCT s.schema_name, t.table_name
-		FROM ducklake.ducklake_sort_info si
-		JOIN ducklake.ducklake_table t ON si.table_id = t.table_id
-		JOIN ducklake.ducklake_schema s ON t.schema_id = s.schema_id
+		FROM %s.ducklake_sort_info si
+		JOIN %s.ducklake_table t ON si.table_id = t.table_id
+		JOIN %s.ducklake_schema s ON t.schema_id = s.schema_id
 		WHERE si.end_snapshot = %s
 		  AND t.end_snapshot IS NULL
 		  AND s.end_snapshot IS NULL
 		  AND NOT EXISTS (
-		    SELECT 1 FROM ducklake.ducklake_sort_info si2
+		    SELECT 1 FROM %s.ducklake_sort_info si2
 		    WHERE si2.table_id = si.table_id
 		      AND si2.begin_snapshot = %s
 		  )
 		)",
-	                 sid, sid);
+	                 metadata, metadata, metadata, sid ? sid : "NULL", metadata, sid ? sid : "NULL");
 
 	ret = SPI_exec(query, 0);
 	if (ret != SPI_OK_SELECT)

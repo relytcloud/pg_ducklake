@@ -4,7 +4,7 @@
  * Sync framework: DuckDB metadata -> PG catalog.
  *
  * DuckDB clients that attach the DuckLake catalog directly commit DDL without PostgreSQL seeing a statement.
- * ducklake_snapshot_trigger, a constraint trigger on ducklake.ducklake_snapshot deferred to commit, mirrors the
+ * ducklake_snapshot_trigger, a constraint trigger on the ducklake_snapshot table deferred to commit, mirrors the
  * tables and sort keys of each snapshot such a client inserted into the PostgreSQL catalog, as the committing
  * role. An error fails that commit.
  */

@@ -1,6 +1,7 @@
 #include "pgducklake/write/volatile_deletes.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/worker/duckdb_worker.hpp"
+#include "pgducklake/worker/metadata_manager.hpp"
 
 #include <unordered_map>
 
@@ -150,16 +151,17 @@ LockVolatileCompactionSources(ClientContext &session, DuckLakeTableEntry &table,
 		ON CONFLICT (data_file_id) DO NOTHING)",
 	                         slot_table(active), files));
 	// clang-format on
+	auto metadata = SQLQuotedIdentifier::ToString(PgDuckLakeMetadataManager::AttachedSchema());
 	/* The placeholder rows are this transaction's own and go with it; writers still wait for it to end. */
-	auto result = query(StringUtil::Format(R"(
+	auto result =
+	    query(StringUtil::Format(R"(
 		WITH locked AS (DELETE FROM %s WHERE row_count = 0 RETURNING data_file_id)
 		SELECT f FROM %s f
 		WHERE f NOT IN (SELECT data_file_id FROM locked)
 		   OR EXISTS (SELECT 1 FROM %s z WHERE z.data_file_id = f)
-		   OR NOT EXISTS (SELECT 1 FROM "%s".ducklake_data_file d WHERE d.data_file_id = f AND d.end_snapshot IS NULL)
-		   OR EXISTS (SELECT 1 FROM "%s".ducklake_delete_file d WHERE d.data_file_id = f AND d.begin_snapshot > %llu))",
-	                                       slot_table(active), files, slot_table(1 - active), PGDUCKLAKE_PG_SCHEMA,
-	                                       PGDUCKLAKE_PG_SCHEMA, snapshot_id));
+		   OR NOT EXISTS (SELECT 1 FROM %s.ducklake_data_file d WHERE d.data_file_id = f AND d.end_snapshot IS NULL)
+		   OR EXISTS (SELECT 1 FROM %s.ducklake_delete_file d WHERE d.data_file_id = f AND d.begin_snapshot > %llu))",
+	                             slot_table(active), files, slot_table(1 - active), metadata, metadata, snapshot_id));
 	for (auto &row : *result) {
 		held_back.insert(row.GetValue<idx_t>(0));
 	}

@@ -104,7 +104,7 @@ Last updated: 2026-06-16
 - [x] `ducklake_list_files()`: `ducklake.list_files()`
 - [x] `ducklake_table_info()`: `ducklake.table_info()`
 - [ ] `ducklake_add_data_files()`: Register external Parquet files
-- [x] Metadata tables (queryable): All `ducklake_*` tables in `ducklake` schema
+- [x] Metadata tables (queryable): All `ducklake_*` tables in the `ducklake` schema, or the one set by `ducklake.metadata_schema`
 
 ## Migration
 

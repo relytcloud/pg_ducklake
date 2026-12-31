@@ -100,6 +100,124 @@ CREATE PROCEDURE ducklake.flush_volatile_buffer(tbl regclass)
     LANGUAGE C;
 
 -- ============================================================
+-- Metadata schema
+-- ============================================================
+-- The ducklake_* metadata tables live in the schema that the
+-- ducklake.metadata_schema setting named when the extension was created, by
+-- default ducklake. Everything else in this extension stays in ducklake.
+-- A catalog that already existed there is adopted: it is not an extension
+-- member, so it outlives DROP EXTENSION.
+
+-- native: the schema that holds the ducklake_* metadata tables.
+CREATE FUNCTION ducklake.metadata_schema()
+    RETURNS text
+    SET search_path = pg_catalog, pg_temp
+    LANGUAGE C STABLE PARALLEL SAFE
+    AS 'MODULE_PATHNAME', 'ducklake_metadata_schema';
+
+CREATE OR REPLACE FUNCTION ducklake.get_partition(
+    scope regclass,
+    OUT partition_key_index bigint,
+    OUT column_name varchar,
+    OUT transform varchar
+)
+RETURNS SETOF record
+LANGUAGE plpgsql STABLE PARALLEL SAFE ROWS 16
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    RETURN QUERY EXECUTE format($query$
+        SELECT pc.partition_key_index, c.column_name, pc.transform
+        FROM %1$I.ducklake_partition_info pi
+        JOIN %1$I.ducklake_partition_column pc USING (partition_id)
+        JOIN %1$I.ducklake_column c
+          ON pc.column_id = c.column_id AND pc.table_id = c.table_id
+        JOIN %1$I.ducklake_table t ON pi.table_id = t.table_id
+        JOIN %1$I.ducklake_schema s ON t.schema_id = s.schema_id
+        WHERE t.table_name = (SELECT relname FROM pg_class WHERE oid = $1)
+          AND s.schema_name = (SELECT nspname FROM pg_namespace
+                                WHERE oid = (SELECT relnamespace FROM pg_class WHERE oid = $1))
+          AND pi.end_snapshot IS NULL
+          AND c.end_snapshot IS NULL
+          AND t.end_snapshot IS NULL
+          AND s.end_snapshot IS NULL
+        ORDER BY pc.partition_key_index
+    $query$, ducklake.metadata_schema()) USING scope;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION ducklake.get_sort(
+    scope regclass,
+    OUT sort_key_index bigint,
+    OUT expression varchar,
+    OUT direction varchar,
+    OUT null_order varchar
+)
+RETURNS SETOF record
+LANGUAGE plpgsql STABLE PARALLEL SAFE ROWS 16
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    RETURN QUERY EXECUTE format($query$
+        SELECT se.sort_key_index, se.expression, se.sort_direction, se.null_order
+        FROM %1$I.ducklake_sort_info si
+        JOIN %1$I.ducklake_sort_expression se USING (sort_id)
+        JOIN %1$I.ducklake_table t ON si.table_id = t.table_id
+        JOIN %1$I.ducklake_schema s ON t.schema_id = s.schema_id
+        WHERE t.table_name = (SELECT relname FROM pg_class WHERE oid = $1)
+          AND s.schema_name = (SELECT nspname FROM pg_namespace
+                                WHERE oid = (SELECT relnamespace FROM pg_class WHERE oid = $1))
+          AND si.end_snapshot IS NULL
+          AND t.end_snapshot IS NULL
+          AND s.end_snapshot IS NULL
+        ORDER BY se.sort_key_index
+    $query$, ducklake.metadata_schema()) USING scope;
+END
+$$;
+
+-- native: creates the tables of an adopted catalog; false if it is not adopted.
+CREATE FUNCTION ducklake._sync_adopted_catalog()
+    RETURNS boolean
+    SET search_path = pg_catalog, pg_temp
+    LANGUAGE C
+    AS 'MODULE_PATHNAME', 'ducklake_sync_adopted_catalog';
+
+-- The earlier scripts grant the predefined roles access to schema ducklake only.
+DO $$
+DECLARE
+    metadata_tables text;
+    metadata_schema text := ducklake.metadata_schema();
+    superuser_role text := current_setting('ducklake.superuser_role');
+    role_name text;
+BEGIN
+    PERFORM ducklake._sync_adopted_catalog();
+    IF metadata_schema = 'ducklake' THEN
+        RETURN;
+    END IF;
+    -- An adopted schema can hold unrelated tables.
+    SELECT string_agg(format('%I.%I', metadata_schema, c.relname), ', ') INTO metadata_tables
+    FROM pg_catalog.pg_class c
+    WHERE c.relnamespace = (SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = metadata_schema)
+      AND c.relkind = 'r' AND c.relname LIKE 'ducklake\_%';
+    FOREACH role_name IN ARRAY ARRAY[
+        superuser_role,
+        current_setting('ducklake.writer_role'),
+        current_setting('ducklake.reader_role')
+    ] LOOP
+        IF role_name != '' AND EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = role_name) THEN
+            EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', metadata_schema, role_name);
+            EXECUTE format('GRANT ALL ON %s TO %I', metadata_tables, role_name);
+            -- Also for an adopted catalog: other clients keep adding inlined data tables to it.
+            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT ALL ON TABLES TO %I', metadata_schema, role_name);
+        END IF;
+    END LOOP;
+    IF superuser_role != '' AND EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = superuser_role) THEN
+        EXECUTE format('GRANT CREATE ON SCHEMA %I TO %I', metadata_schema, superuser_role);
+    END IF;
+END
+$$;
+
+-- ============================================================
 -- Shared DuckDB worker
 -- ============================================================
 -- Backends do not run DuckDB themselves: one background worker per database
@@ -161,8 +279,8 @@ $$;
 -- Metadata sync
 -- ============================================================
 -- DuckDB clients that attach the catalog directly create and drop tables and
--- set sort keys without PostgreSQL seeing a statement. A row trigger on
--- ducklake.ducklake_snapshot calling ducklake._snapshot_trigger() (defined in
+-- set sort keys without PostgreSQL seeing a statement. A row trigger on the
+-- ducklake_snapshot table calling ducklake._snapshot_trigger() (defined in
 -- 1.0.0) mirrors such a commit into the PostgreSQL catalog: CREATE TABLE ...
 -- USING ducklake for a new table, DROP TABLE for a dropped one, and a
 -- ducklake_sorted index for the sort keys. Other changes (columns, views,
@@ -183,19 +301,27 @@ CREATE FUNCTION ducklake._in_local_commit()
     AS 'MODULE_PATHNAME', 'ducklake_in_local_commit'
     LANGUAGE C;
 
-DROP TRIGGER IF EXISTS ducklake_snapshot_sync_trigger ON ducklake.ducklake_snapshot;
-CREATE CONSTRAINT TRIGGER ducklake_snapshot_sync_trigger
-    AFTER INSERT ON ducklake.ducklake_snapshot
-    DEFERRABLE INITIALLY DEFERRED
-    FOR EACH ROW
-    WHEN (NOT ducklake._in_local_commit())
-    EXECUTE FUNCTION ducklake._snapshot_trigger();
+DO $$
+DECLARE
+    metadata_schema text := ducklake.metadata_schema();
+BEGIN
+    EXECUTE format('DROP TRIGGER IF EXISTS ducklake_snapshot_sync_trigger ON %I.ducklake_snapshot', metadata_schema);
+    EXECUTE format($trigger$
+        CREATE CONSTRAINT TRIGGER ducklake_snapshot_sync_trigger
+            AFTER INSERT ON %I.ducklake_snapshot
+            DEFERRABLE INITIALLY DEFERRED
+            FOR EACH ROW
+            WHEN (NOT ducklake._in_local_commit())
+            EXECUTE FUNCTION ducklake._snapshot_trigger()
+    $trigger$, metadata_schema);
+END
+$$;
 
 -- ============================================================
 -- DuckLake options
 -- ============================================================
 -- Each session loads the DuckLake options (ducklake.set_option) once. A row
--- trigger on ducklake.ducklake_metadata, where they are stored, notes that the
+-- trigger on the ducklake_metadata table, where they are stored, notes that the
 -- transaction changed one; once it commits, every other session loads the
 -- options again with its next statement, or after its open transaction if that
 -- has written to a DuckLake table.
@@ -204,10 +330,16 @@ CREATE FUNCTION ducklake._options_trigger()
     AS 'MODULE_PATHNAME', 'ducklake_options_trigger'
     LANGUAGE C;
 
-CREATE TRIGGER ducklake_options_trigger
-    AFTER INSERT OR UPDATE OR DELETE ON ducklake.ducklake_metadata
-    FOR EACH ROW
-    EXECUTE FUNCTION ducklake._options_trigger();
+DO $$
+BEGIN
+    EXECUTE format($trigger$
+        CREATE TRIGGER ducklake_options_trigger
+            AFTER INSERT OR UPDATE OR DELETE ON %I.ducklake_metadata
+            FOR EACH ROW
+            EXECUTE FUNCTION ducklake._options_trigger()
+    $trigger$, ducklake.metadata_schema());
+END
+$$;
 
 -- Deprecated: the native writer (direct insert) was removed in 1.2.0.
 -- ducklake.direct_insert_stats() and ducklake.native_writer_stats() return no

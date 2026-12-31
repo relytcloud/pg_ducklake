@@ -14,6 +14,7 @@ extern "C" {
 namespace pgducklake {
 
 char *default_table_path = nullptr;
+char *metadata_schema = nullptr;
 char *allowed_directories = nullptr;
 char *azure_transport_option_type = nullptr;
 double vacuum_delete_threshold = 0.1;
@@ -99,6 +100,11 @@ InitGUCs() {
 	                           "Comma-separated absolute paths. Outside them a statement touches local files only if "
 	                           "its role has pg_read_server_files or pg_write_server_files.",
 	                           &allowed_directories, "", PGC_SIGHUP, 0, CheckAllowedDirectoriesHook, NULL, NULL);
+	DefineCustomStringVariable("ducklake.metadata_schema",
+	                           "Schema that CREATE EXTENSION pg_ducklake creates for the DuckLake metadata tables.",
+	                           "Has no effect once the extension is installed; see ducklake.metadata_schema() for the "
+	                           "schema in use.",
+	                           &metadata_schema, "ducklake", PGC_USERSET, 0, NULL, NULL, NULL);
 
 	DefineCustomStringVariable("ducklake.azure_transport_option_type",
 	                           "Set the azure_transport_option_type for DuckDB Azure extension. Can be used to "

@@ -1,4 +1,5 @@
 #include "pgducklake/worker/file_access.hpp"
+#include "pgducklake/catalog/metadata_schema.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/pg/error_data.hpp"
@@ -121,7 +122,7 @@ StoredDataPath(bool &known) {
 		return "";
 	}
 	known = true;
-	Oid schema = get_namespace_oid(PGDUCKLAKE_PG_SCHEMA, true);
+	Oid schema = get_namespace_oid(MetadataSchemaName(), true);
 	Oid table = OidIsValid(schema) ? get_relname_relid("ducklake_metadata", schema) : InvalidOid;
 	if (!OidIsValid(table)) {
 		return "";

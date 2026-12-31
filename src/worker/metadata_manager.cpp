@@ -2,6 +2,7 @@
 
 #include "pgducklake/worker/metadata_manager.hpp"
 #include "pgducklake/catalog/catalog_sync.hpp"
+#include "pgducklake/catalog/metadata_schema.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/pg/guards.hpp"
@@ -27,6 +28,8 @@
 #include <duckdb/main/client_context.hpp>
 #include <storage/ducklake_catalog.hpp>
 #include <storage/ducklake_table_entry.hpp>
+
+#include <mutex>
 
 extern "C" {
 #include "postgres.h"
@@ -293,14 +296,31 @@ CreateSPIResult(const duckdb::string &query) {
 	}
 }
 
+/* Schema of the attached catalogs' metadata tables; every attach of a database uses the same one. */
+static std::mutex attached_schema_mutex;
+static duckdb::string attached_schema = PGDUCKLAKE_PG_SCHEMA;
+
+void
+PgDuckLakeMetadataManager::SetAttachedSchema(const duckdb::string &schema_name) {
+	std::lock_guard<std::mutex> lock(attached_schema_mutex);
+	attached_schema = schema_name;
+}
+
+duckdb::string
+PgDuckLakeMetadataManager::AttachedSchema() {
+	std::lock_guard<std::mutex> lock(attached_schema_mutex);
+	return attached_schema;
+}
+
 /* Avoids transaction.GetCatalog(): during init the AttachedDatabase is not yet reachable via db_manager. */
 static void
 SubstitutePgCatalogPlaceholders(duckdb::string &query) {
+	auto schema = PgDuckLakeMetadataManager::AttachedSchema();
 	query = duckdb::DuckLakeUtil::ReplacePlaceholders(
-	    query, {{"{METADATA_CATALOG}", "\"" PGDUCKLAKE_PG_SCHEMA "\""},
+	    query, {{"{METADATA_CATALOG}", duckdb::SQLQuotedIdentifier::ToString(schema)},
 	            {"{METADATA_CATALOG_NAME_IDENTIFIER}", "\"" PGDUCKLAKE_DUCKDB_CATALOG "\""},
 	            {"{METADATA_CATALOG_NAME_LITERAL}", "'" PGDUCKLAKE_DUCKDB_CATALOG "'"},
-	            {"{METADATA_SCHEMA_NAME_LITERAL}", "'" PGDUCKLAKE_PG_SCHEMA "'"}});
+	            {"{METADATA_SCHEMA_NAME_LITERAL}", duckdb::SQLString::ToString(schema)}});
 }
 
 /*
@@ -967,7 +987,7 @@ PgDuckLakeMetadataManager::ExecuteInTransaction(duckdb::string &query) {
 bool
 PgDuckLakeMetadataManager::IsInitialized() {
 
-	auto tup = SearchSysCache1(NAMESPACENAME, CStringGetDatum(PGDUCKLAKE_PG_SCHEMA));
+	auto tup = SearchSysCache1(NAMESPACENAME, CStringGetDatum(MetadataSchemaName()));
 
 	if (!HeapTupleIsValid(tup))
 		return false;
@@ -1002,13 +1022,47 @@ PgDuckLakeMetadataManager::IsInitialized() {
 	return found;
 }
 
-/* What CREATE EXTENSION creates; the 1.2.0 upgrade script replaces it with the deferred trigger. */
-static const char *const INITIAL_SNAPSHOT_TRIGGER = R"(
-	CREATE OR REPLACE TRIGGER ducklake_snapshot_sync_trigger
-	AFTER INSERT ON ducklake.ducklake_snapshot
-	FOR EACH ROW
-	EXECUTE FUNCTION ducklake._snapshot_trigger()
-	)";
+/* One row if the snapshot table in the quoted schema lacks the trigger: whether to create the deferred one. */
+static duckdb::string
+SnapshotTriggerProbe(const duckdb::string &schema) {
+	return duckdb::StringUtil::Format(R"(
+		SELECT pg_catalog.to_regprocedure('ducklake._in_local_commit()') IS NOT NULL
+		WHERE NOT EXISTS (
+			SELECT FROM pg_catalog.pg_trigger
+			WHERE tgrelid = %s::pg_catalog.regclass
+			  AND tgname = 'ducklake_snapshot_sync_trigger')
+		)",
+	                                  duckdb::SQLString::ToString(schema + ".ducklake_snapshot"));
+}
+
+/* CREATE EXTENSION starts with the plain trigger; pg_ducklake--1.1.0--1.2.0.sql replaces it with the deferred one. */
+static duckdb::string
+CreateSnapshotTrigger(const duckdb::string &schema, bool deferred) {
+	return duckdb::StringUtil::Format(deferred ? R"(
+		CREATE CONSTRAINT TRIGGER ducklake_snapshot_sync_trigger
+		AFTER INSERT ON %s.ducklake_snapshot
+		DEFERRABLE INITIALLY DEFERRED
+		FOR EACH ROW
+		WHEN (NOT ducklake._in_local_commit())
+		EXECUTE FUNCTION ducklake._snapshot_trigger()
+		)"
+	                                           : R"(
+		CREATE OR REPLACE TRIGGER ducklake_snapshot_sync_trigger
+		AFTER INSERT ON %s.ducklake_snapshot
+		FOR EACH ROW
+		EXECUTE FUNCTION ducklake._snapshot_trigger()
+		)",
+	                                  schema);
+}
+
+static void
+CreateSnapshotTriggerInBackend(duckdb::ClientContext &context, bool deferred) {
+	auto schema = duckdb::SQLQuotedIdentifier::ToString(PgDuckLakeMetadataManager::AttachedSchema());
+	auto result = BackendQueryResult(context, CreateSnapshotTrigger(schema, deferred));
+	if (result->HasError()) {
+		throw duckdb::IOException("EnsureSnapshotTrigger failed: %s", result->GetError());
+	}
+}
 
 /* Below the guard frame -- see CreateSPIResultBody. */
 static void
@@ -1018,29 +1072,13 @@ EnsureSnapshotTriggerBody() {
 
 	duckdb::string error_message;
 	bool had_error = false;
-	int ret = SPIExecuteInSubtransaction(R"(
-		SELECT pg_catalog.to_regprocedure('ducklake._in_local_commit()') IS NOT NULL
-		WHERE NOT EXISTS (
-			SELECT FROM pg_catalog.pg_trigger
-			WHERE tgrelid = 'ducklake.ducklake_snapshot'::pg_catalog.regclass
-			  AND tgname = 'ducklake_snapshot_sync_trigger')
-		)",
-	                                     had_error, error_message);
+	auto schema = duckdb::SQLQuotedIdentifier::ToString(MetadataSchemaName());
+	int ret = SPIExecuteInSubtransaction(SnapshotTriggerProbe(schema), had_error, error_message);
 
 	if (!had_error && ret == SPI_OK_SELECT && SPI_processed == 1) {
 		bool isnull;
 		bool deferred = DatumGetBool(SPI_getbinval(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1, &isnull));
-		// As in pg_ducklake--1.1.0--1.2.0.sql.
-		ret = SPIExecuteInSubtransaction(deferred ? R"(
-			CREATE CONSTRAINT TRIGGER ducklake_snapshot_sync_trigger
-			AFTER INSERT ON ducklake.ducklake_snapshot
-			DEFERRABLE INITIALLY DEFERRED
-			FOR EACH ROW
-			WHEN (NOT ducklake._in_local_commit())
-			EXECUTE FUNCTION ducklake._snapshot_trigger()
-			)"
-		                                          : INITIAL_SNAPSHOT_TRIGGER,
-		                                 had_error, error_message);
+		ret = SPIExecuteInSubtransaction(CreateSnapshotTrigger(schema, deferred), had_error, error_message);
 	}
 
 	AtEOXact_GUC(false, save_nestlevel);
@@ -1069,16 +1107,29 @@ bool
 PgDuckLakeMetadataManager::MetadataExists() {
 	// A worker session attaches a backend's catalog, which only that backend may see yet.
 	if (auto context = WorkerSessionContext()) {
-		auto result = BackendQueryResult(*context, R"(
+		auto result = BackendQueryResult(*context, duckdb::StringUtil::Format(R"(
 		SELECT 1 FROM pg_catalog.pg_class c
 		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = 'ducklake' AND c.relkind = 'r' AND starts_with(c.relname, 'ducklake_')
+		WHERE n.nspname = %s AND c.relkind = 'r' AND starts_with(c.relname, 'ducklake_')
 		LIMIT 1
-		)");
+		)",
+		                                                                      duckdb::SQLString(AttachedSchema())));
 		if (result->HasError()) {
 			result->ThrowError();
 		}
-		return result->Fetch() != nullptr;
+		if (!result->Fetch()) {
+			return false;
+		}
+		// A catalog that another client created has no trigger yet.
+		result =
+		    BackendQueryResult(*context, SnapshotTriggerProbe(duckdb::SQLQuotedIdentifier::ToString(AttachedSchema())));
+		if (result->HasError()) {
+			result->ThrowError();
+		}
+		if (auto row = result->Fetch()) {
+			CreateSnapshotTriggerInBackend(*context, row->GetValue(0, 0).GetValue<bool>());
+		}
+		return true;
 	}
 	// Base MetadataExists probes ducklake_metadata, aborting the PG txn when absent; scan pg_class instead.
 	RequireWorkerSpiAccess();
@@ -1098,10 +1149,7 @@ void
 PgDuckLakeMetadataManager::InitializeDuckLake(bool has_explicit_schema, duckdb::DuckLakeEncryption encryption) {
 	DuckLakeMetadataManager::InitializeDuckLake(has_explicit_schema, encryption);
 	if (auto context = WorkerSessionContext()) {
-		auto result = BackendQueryResult(*context, INITIAL_SNAPSHOT_TRIGGER);
-		if (result->HasError()) {
-			throw duckdb::IOException("EnsureSnapshotTrigger failed: %s", result->GetError());
-		}
+		CreateSnapshotTriggerInBackend(*context, false);
 		return;
 	}
 	RequireWorkerSpiAccess();

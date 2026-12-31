@@ -14,6 +14,7 @@
 
 #include "pgducklake/catalog/ducklake_fdw.hpp"
 #include "pgducklake/catalog/functions.hpp"
+#include "pgducklake/catalog/metadata_schema.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/pg/guards.hpp"
@@ -461,10 +462,10 @@ duckdb::unique_ptr<duckdb::FunctionData>
 MetadataTableBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput &input,
                   duckdb::vector<duckdb::LogicalType> &return_types, duckdb::vector<duckdb::Identifier> &names) {
 	auto bind_data = duckdb::make_uniq<BackendRowsBindData>();
-	bind_data->query =
-	    duckdb::make_shared_ptr<BackendQuery>(context, WORKER_REQUEST_TABLE,
-	                                          "SELECT * FROM \"" PGDUCKLAKE_PG_SCHEMA "\"." +
-	                                              QuotePostgresIdentifier(input.inputs[0].GetValue<std::string>()));
+	bind_data->query = duckdb::make_shared_ptr<BackendQuery>(
+	    context, WORKER_REQUEST_TABLE,
+	    "SELECT * FROM " + QuotePostgresIdentifier(PgDuckLakeMetadataManager::AttachedSchema()) + "." +
+	        QuotePostgresIdentifier(input.inputs[0].GetValue<std::string>()));
 	return_types = bind_data->query->types;
 	names = bind_data->query->names;
 	return std::move(bind_data);
@@ -774,12 +775,13 @@ RegisterSessionConnection(duckdb::ClientContext &context, const std::string &cat
 	SetConnectionId(context, id);
 }
 
-/* A backend tag is "<catalog>:<pid>:<generation>:<attach options>"; the backend changes the generation to ask
- * for a fresh attach. */
+/* A backend tag is "<catalog>:<pid>:<generation>:<length of the metadata schema>:<metadata schema><attach
+ * options>"; the backend changes the generation to ask for a fresh attach. */
 struct BackendTag {
 	std::string catalog;
 	int pid;
 	std::string generation;
+	std::string metadata_schema;
 	std::string attach_options;
 };
 
@@ -788,11 +790,19 @@ ParseBackendTag(const std::string &tag) {
 	auto catalog_end = tag.find(':');
 	auto pid_end = tag.find(':', catalog_end + 1);
 	auto generation_end = tag.find(':', pid_end + 1);
-	if (catalog_end == std::string::npos || pid_end == std::string::npos || generation_end == std::string::npos) {
+	auto length_end = tag.find(':', generation_end + 1);
+	if (catalog_end == std::string::npos || pid_end == std::string::npos || generation_end == std::string::npos ||
+	    length_end == std::string::npos) {
+		pgducklake::pg::ThrowProtocolError("malformed duckdb worker backend tag");
+	}
+	// The schema name can hold any character, so its length delimits it.
+	auto schema_length = std::stoul(tag.substr(generation_end + 1, length_end - generation_end - 1));
+	if (length_end + 1 + schema_length > tag.size()) {
 		pgducklake::pg::ThrowProtocolError("malformed duckdb worker backend tag");
 	}
 	return {tag.substr(0, catalog_end), std::stoi(tag.substr(catalog_end + 1, pid_end - catalog_end - 1)),
-	        tag.substr(pid_end + 1, generation_end - pid_end - 1), tag.substr(generation_end + 1)};
+	        tag.substr(pid_end + 1, generation_end - pid_end - 1), tag.substr(length_end + 1, schema_length),
+	        tag.substr(length_end + 1 + schema_length)};
 }
 
 /*
@@ -818,9 +828,10 @@ EnsureBackendCatalog(duckdb::Connection &con, const BackendTag &tag) {
 	auto name = duckdb::SQLIdentifier::ToString(tag.catalog);
 	DuckDBQueryOrThrow(*attach.context, "DETACH DATABASE IF EXISTS " + name);
 	// Its own metadata catalog: no session touches another attach.
+	PgDuckLakeMetadataManager::SetAttachedSchema(tag.metadata_schema);
 	DuckDBQueryOrThrow(*attach.context, "ATTACH 'ducklake:" PGDUCKLAKE_DUCKDB_CATALOG ":' AS " + name +
-	                                        " (METADATA_SCHEMA " PGDUCKLAKE_PG_SCHEMA_QUOTED ", METADATA_CATALOG " +
-	                                        name + tag.attach_options + ")");
+	                                        " (METADATA_SCHEMA " + duckdb::SQLString::ToString(tag.metadata_schema) +
+	                                        ", METADATA_CATALOG " + name + tag.attach_options + ")");
 	std::lock_guard<std::mutex> lock(backend_catalogs_mutex);
 	backend_catalogs[tag.catalog].generation = tag.generation;
 }
@@ -1564,7 +1575,7 @@ static bool worker_catalog_dropped = false;
 
 /* The options generation this backend's attach has loaded. */
 static uint64_t attach_options_generation = 0;
-/* This transaction wrote ducklake.ducklake_metadata; `directly`: not through this backend's attach. */
+/* This transaction wrote the ducklake_metadata table; `directly`: not through this backend's attach. */
 static bool options_written = false;
 static bool options_written_directly = false;
 
@@ -1575,6 +1586,9 @@ InvalidateWorkerCatalog() {
 
 static std::string backend_attach_options;
 
+/* Kept for the frames sent where the catalogs cannot be read. */
+static std::string backend_metadata_schema = PGDUCKLAKE_PG_SCHEMA;
+
 /* The role's file access with the last statement; its transaction ends with it. */
 static uint32_t transaction_file_access = 0;
 
@@ -1582,6 +1596,14 @@ static uint32_t transaction_file_access = 0;
 static pgducklake::QueryFrame
 WorkerFrame(std::string sql, bool check_table_path = false, bool ends_transaction = false,
             const char *table_path = default_table_path) {
+	if (!ends_transaction) {
+		std::string metadata_schema = MetadataSchemaName();
+		if (metadata_schema != backend_metadata_schema) {
+			// The extension was created again with another schema, possibly by another session.
+			backend_metadata_schema = std::move(metadata_schema);
+			worker_catalog_dropped = true;
+		}
+	}
 	if (!worker_transaction_open && !ends_transaction) {
 		// Resolves the schema, so that its invalidation is recognized from here on.
 		DucklakeNamespaceOid();
@@ -1599,8 +1621,9 @@ WorkerFrame(std::string sql, bool check_table_path = false, bool ends_transactio
 	pgducklake::QueryFrame frame;
 	frame.sql = std::move(sql);
 	frame.backend_tag = duckdb::StringUtil::Format(
-	    "%s:%d:%lld.%llu:%s", BackendCatalogName(), (int)MyProcPid, (long long)MyStartTimestamp,
-	    (unsigned long long)backend_catalog_generation, backend_attach_options);
+	    "%s:%d:%lld.%llu:%llu:%s%s", BackendCatalogName(), (int)MyProcPid, (long long)MyStartTimestamp,
+	    (unsigned long long)backend_catalog_generation, (unsigned long long)backend_metadata_schema.size(),
+	    backend_metadata_schema, backend_attach_options);
 	frame.in_transaction = worker_transaction_open;
 	frame.connection_epoch = worker_connection_epoch;
 	frame.settings.emplace_back("TimeZone", duckdb::Value(GetConfigOption("TimeZone", false, true)));
@@ -1811,7 +1834,7 @@ extern "C" {
  * entry point: it is a ducklake_only_function SQL stub the planner rewrites
  * (DucklakeFunctionName) to DuckDB's query() table function.
  */
-/* Row trigger on ducklake.ducklake_metadata: the commit of this transaction makes other sessions attach again. */
+/* Row trigger on the ducklake_metadata table: the commit of this transaction makes other sessions attach again. */
 PG_FUNCTION_INFO_V1(ducklake_options_trigger);
 Datum
 ducklake_options_trigger(PG_FUNCTION_ARGS) {

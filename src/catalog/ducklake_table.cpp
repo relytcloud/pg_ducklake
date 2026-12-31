@@ -6,6 +6,7 @@
 #include "pgducklake/catalog/ducklake_table.hpp"
 #include "pgducklake/catalog/catalog_sync.hpp"
 #include "pgducklake/catalog/create_options.hpp"
+#include "pgducklake/catalog/metadata_schema.hpp"
 #include "pgducklake/constants.hpp"
 #include "pgducklake/guc.hpp"
 #include "pgducklake/planner/ddl_ruleutils.hpp"
@@ -686,12 +687,13 @@ DECLARE_PG_FUNCTION(ducklake_drop_table_trigger) {
 	pgducklake::ForgetDroppedVolatileBuffers();
 
 	/* Can't use pg_class here: the tables are already dropped. */
-	int ret = SPI_exec(R"(
+	const char *metadata = pgducklake::MetadataSchemaIdentifier();
+	int ret = SPI_exec(psprintf(R"(
 		SELECT cmds.schema_name, cmds.object_name,
 		       EXISTS (
 		         SELECT 1
-		         FROM ducklake.ducklake_table AS tbl
-		         JOIN ducklake.ducklake_schema AS schema
+		         FROM %s.ducklake_table AS tbl
+		         JOIN %s.ducklake_schema AS schema
 		           ON tbl.schema_id = schema.schema_id
 		         WHERE tbl.table_name = cmds.object_name
 		           AND schema.schema_name = cmds.schema_name
@@ -701,6 +703,7 @@ DECLARE_PG_FUNCTION(ducklake_drop_table_trigger) {
 		FROM pg_catalog.pg_event_trigger_dropped_objects() cmds
 		WHERE cmds.object_type = 'table'
 		)",
+	                            metadata, metadata),
 	                   0);
 
 	if (ret != SPI_OK_SELECT) {
@@ -1086,23 +1089,31 @@ CreateSyncedTable(StringInfo ddl) {
 
 } // anonymous namespace
 
-/* Emit CREATE TABLE ... USING ducklake for tables with begin_snapshot = sid not
- * already in pg_class. Caller must have an active SPI connection. */
+/* Emit CREATE TABLE ... USING ducklake for tables with begin_snapshot = sid, or all
+ * current tables if sid is NULL, not already in pg_class. Caller must have an active SPI connection. */
 void
 SyncNewTables(const char *sid) {
+	const char *metadata = MetadataSchemaIdentifier();
 	char *query = psprintf(R"(
 		SELECT s.schema_name, t.table_name,
-		       c.column_name, c.column_type, c.nulls_allowed
-		FROM ducklake.ducklake_table t
-		JOIN ducklake.ducklake_schema s ON t.schema_id = s.schema_id
-		LEFT JOIN ducklake.ducklake_column c ON t.table_id = c.table_id
+		       c.column_name, COALESCE(e.column_type, c.column_type), c.nulls_allowed,
+		       e.column_type IS NOT NULL
+		FROM %s.ducklake_table t
+		JOIN %s.ducklake_schema s ON t.schema_id = s.schema_id
+		LEFT JOIN %s.ducklake_column c ON t.table_id = c.table_id
 		  AND c.parent_column IS NULL
 		  AND c.end_snapshot IS NULL
-		WHERE t.begin_snapshot = %s
+		LEFT JOIN %s.ducklake_column e ON c.column_type = 'list'
+		  AND e.table_id = c.table_id
+		  AND e.parent_column = c.column_id
+		  AND e.column_type NOT IN ('list', 'struct', 'map')
+		  AND e.end_snapshot IS NULL
+		WHERE %s
 		  AND s.end_snapshot IS NULL
 		ORDER BY t.table_id, c.column_order
 		)",
-	                       sid);
+	                       metadata, metadata, metadata, metadata,
+	                       sid ? psprintf("t.begin_snapshot = %s", sid) : "t.end_snapshot IS NULL");
 
 	int ret = SPI_exec(query, 0);
 	if (ret != SPI_OK_SELECT)
@@ -1133,6 +1144,8 @@ SyncNewTables(const char *sid) {
 		const char *col_type = v ? v : "";
 		v = SPI_getvalue(tup, td, 5);
 		bool not_null = v && strcmp(v, "f") == 0;
+		v = SPI_getvalue(tup, td, 6);
+		bool is_array = v && strcmp(v, "t") == 0;
 
 		if (strcmp(schema_name, prev_schema) != 0 || strcmp(table_name, prev_table) != 0) {
 			CreateSyncedTable(&ddl);
@@ -1144,6 +1157,12 @@ SyncNewTables(const char *sid) {
 			Oid relid = OidIsValid(nsp_oid) ? get_relname_relid(table_name, nsp_oid) : InvalidOid;
 			skip_table = OidIsValid(relid);
 			if (skip_table) {
+				if (!sid)
+					ereport(ERROR,
+					        (errcode(ERRCODE_DUPLICATE_TABLE),
+					         errmsg("relation \"%s.%s\" already exists, but the DuckLake catalog has a table with "
+					                "this name",
+					                schema_name, table_name)));
 				if (!IsDucklakeRelation(relid))
 					ereport(WARNING, (errmsg("DuckLake table \"%s\" is not mirrored in PostgreSQL",
 					                         quote_qualified_identifier(schema_name, table_name)),
@@ -1164,8 +1183,8 @@ SyncNewTables(const char *sid) {
 		if (skip_table || !col_name)
 			continue;
 
-		appendStringInfo(&ddl, "%s%s %s%s", first_col ? "" : ", ", quote_identifier(col_name),
-		                 DuckLakeTypeToPgType(col_type), not_null ? " NOT NULL" : "");
+		appendStringInfo(&ddl, "%s%s %s%s%s", first_col ? "" : ", ", quote_identifier(col_name),
+		                 DuckLakeTypeToPgType(col_type), is_array ? "[]" : "", not_null ? " NOT NULL" : "");
 		first_col = false;
 	}
 	CreateSyncedTable(&ddl);
@@ -1175,13 +1194,14 @@ SyncNewTables(const char *sid) {
  * Caller must have an active SPI connection. */
 void
 SyncDroppedTables(const char *sid) {
+	const char *metadata = MetadataSchemaIdentifier();
 	char *query = psprintf(R"(
 		SELECT s.schema_name, t.table_name
-		FROM ducklake.ducklake_table t
-		JOIN ducklake.ducklake_schema s ON t.schema_id = s.schema_id
+		FROM %s.ducklake_table t
+		JOIN %s.ducklake_schema s ON t.schema_id = s.schema_id
 		WHERE t.end_snapshot = %s
 		)",
-	                       sid);
+	                       metadata, metadata, sid);
 
 	int ret = SPI_exec(query, 0);
 	if (ret != SPI_OK_SELECT)

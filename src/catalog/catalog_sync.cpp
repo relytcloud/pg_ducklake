@@ -4,6 +4,7 @@
 
 #include "pgducklake/catalog/catalog_sync.hpp"
 #include "pgducklake/catalog/ducklake_table.hpp"
+#include "pgducklake/catalog/metadata_schema.hpp"
 #include "pgducklake/catalog/sorted_by.hpp"
 #include "pgducklake/guc.hpp"
 
@@ -12,6 +13,7 @@
 extern "C" {
 #include "postgres.h"
 
+#include "commands/extension.h"
 #include "commands/trigger.h"
 #include "executor/spi.h"
 #include "fmgr.h"
@@ -35,7 +37,7 @@ DECLARE_PG_FUNCTION(ducklake_in_local_commit) {
 	PG_RETURN_BOOL(pgducklake::in_local_commit);
 }
 
-/* Row trigger on ducklake.ducklake_snapshot, deferred to commit so that the rows of the snapshot exist:
+/* Row trigger on the ducklake_snapshot table, deferred to commit so that the rows of the snapshot exist:
  * mirrors DDL made by external DuckDB clients into the PG catalog. */
 DECLARE_PG_FUNCTION(ducklake_snapshot_trigger) {
 	if (!CALLED_AS_TRIGGER(fcinfo))
@@ -82,5 +84,37 @@ DECLARE_PG_FUNCTION(ducklake_snapshot_trigger) {
 	AtEOXact_GUC(false, save_nestlevel);
 	SPI_finish();
 	return PointerGetDatum(trigdata->tg_trigtuple);
+}
+
+/* Creates the PG tables of a catalog that existed before CREATE EXTENSION. */
+DECLARE_PG_FUNCTION(ducklake_sync_adopted_catalog) {
+	if (!creating_extension)
+		ereport(ERROR, (errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+		                errmsg("ducklake._sync_adopted_catalog() can only be called during CREATE EXTENSION")));
+	if (!pgducklake::MetadataSchemaIsAdopted())
+		PG_RETURN_BOOL(false);
+
+	SPI_connect();
+	auto save_nestlevel = NewGUCNestLevel();
+	SetConfigOption("duckdb.force_execution", "false", PGC_USERSET, PGC_S_SESSION);
+
+	/* Not extension members: users must be able to drop these tables. */
+	creating_extension = false;
+	pgducklake::in_metadata_sync = true;
+	PG_TRY();
+	{
+		pgducklake::SyncNewTables(nullptr);
+		pgducklake::SyncSortKeys(nullptr);
+	}
+	PG_FINALLY();
+	{
+		pgducklake::in_metadata_sync = false;
+		creating_extension = true;
+	}
+	PG_END_TRY();
+
+	AtEOXact_GUC(false, save_nestlevel);
+	SPI_finish();
+	PG_RETURN_BOOL(true);
 }
 }

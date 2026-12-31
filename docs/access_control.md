@@ -215,7 +215,9 @@ The role names are set in `postgresql.conf` before `CREATE EXTENSION`; an
 empty name skips that role.
 
 All three roles get every privilege on the tables and sequences of the
-`ducklake` metadata schema. `ducklake_superuser` also has `CREATE` on that
+metadata schema (`ducklake`, or the one chosen with
+[`ducklake.metadata_schema`](settings.md#ducklakemetadata_schema)).
+`ducklake_superuser` also has `CREATE` on that
 schema, because DDL creates the inlined data tables there. The difference
 between the roles is otherwise only what you grant them on your tables, and of
 those grants only `INSERT` is enforced (see [Known Gaps](#known-gaps)).

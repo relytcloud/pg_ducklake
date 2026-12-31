@@ -3,6 +3,7 @@
 namespace pgducklake {
 
 extern char *default_table_path;
+extern char *metadata_schema;
 extern char *allowed_directories;
 extern char *azure_transport_option_type;
 extern double vacuum_delete_threshold;

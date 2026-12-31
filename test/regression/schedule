@@ -62,6 +62,8 @@ test: list_files
 test: freeze
 test: metadata_sync
 test: metadata_sync_sort_keys
+test: metadata_schema
+test: metadata_schema_adopt
 test: fdw
 test: frozen_fdw
 test: connection_string
