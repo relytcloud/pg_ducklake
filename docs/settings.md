@@ -350,7 +350,7 @@ Informational tag recording the tool that wrote the DuckLake. No functional effe
 
 ### `data_inlining_row_limit`
 
-Number of rows to keep inlined in the metadata catalog before writing to Parquet files. Small inserts are stored inline for better performance; `0` disables inlining.
+Number of rows to keep inlined in the metadata catalog before writing to Parquet files. Small inserts are stored inline for better performance; `0` disables inlining. A table with a volatile buffer (`ducklake.volatile_buffer = true`) keeps nothing inlined whatever this option says: enabling the buffer writes the table's inlined data and inlined deletes to files, and every flush of the buffer writes data files and delete files.
 
 - **Default**: `10`
 

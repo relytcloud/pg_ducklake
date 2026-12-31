@@ -5,12 +5,13 @@
  * with CREATE TABLE ... WITH (ducklake.volatile_buffer = true).
  *
  * Inserts land in a PostgreSQL heap table and deletes of rows already in
- * DuckLake are recorded as tombstones in a second heap table. An UPDATE or MERGE
- * removes the old row versions that way and inserts the new ones. Buffered rows
- * have no DuckLake row id or snapshot id and are visible only through
- * pg_ducklake; other DuckLake readers see them once a flush writes them to
- * DuckLake, as inlined data or as files depending on the table's
- * data_inlining_row_limit.
+ * DuckLake are recorded as tombstones in a second heap table: one roaring
+ * bitmap of deleted row positions per data file. An UPDATE or MERGE removes the
+ * old row versions that way and inserts the new ones. Buffered rows have no
+ * DuckLake row id or snapshot id and are visible only through pg_ducklake;
+ * other DuckLake readers see them once a flush writes them to DuckLake as data
+ * files and delete files. Tombstones name rows by data file, so such a table
+ * keeps nothing inlined, whatever its data_inlining_row_limit.
  *
  * The buffer keeps two generations in two fixed sets of heap tables. Writes go
  * to the latest generation, held in slot (generation % 2). A flush starts the
@@ -24,7 +25,7 @@ namespace pgducklake {
 
 struct VolatileBuffer {
 	Oid data_relid[2];   /* ducklake.volatile_data_<relid>_<slot>: buffered rows */
-	Oid delete_relid[2]; /* ducklake.volatile_delete_<relid>_<slot>: DuckLake row ids deleted */
+	Oid delete_relid[2]; /* ducklake.volatile_delete_<relid>_<slot>: deleted row positions per data file */
 };
 
 /* False when the table has no volatile buffer. */
@@ -43,8 +44,9 @@ void ForgetDroppedVolatileBuffers();
 void FlushVolatileBufferLocked(Oid relid);
 void RebuildVolatileBuffer(Oid relid);
 
-/* ALTER TABLE ... SET (ducklake.volatile_buffer = ...): create the buffer, or
- * flush and drop it. False when the statement sets no DuckLake option. */
+/* ALTER TABLE ... SET (ducklake.volatile_buffer = ...): flush the table's
+ * inlined data and create the buffer, or flush and drop it. False when the
+ * statement sets no DuckLake option. */
 bool AlterVolatileBufferOption(AlterTableStmt *stmt);
 
 /* Retarget an INSERT at the buffer heap table; returns the DuckLake table's OID,

@@ -9,6 +9,7 @@
 #include "pgducklake/worker/duckdb_worker.hpp"
 #include "pgducklake/worker/file_access.hpp"
 #include "pgducklake/worker/metadata_manager.hpp"
+#include "pgducklake/write/volatile_deletes.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -66,6 +67,7 @@ public:
 	void
 	Load(duckdb::ExtensionLoader &loader) override {
 		pgducklake::RegisterDucklakeFunctions(loader);
+		pgducklake::RegisterVolatileDeleteFunctions(loader);
 		pgducklake::RegisterWorkerFunctions(loader);
 	}
 };

@@ -254,8 +254,10 @@ private:
 };
 
 // Worker session: the materialized result of metadata SQL that its backend runs. A failure of the SQL is the
-// result's error; losing the backend throws.
-duckdb::unique_ptr<duckdb::QueryResult> BackendQueryResult(duckdb::ClientContext &session, const std::string &sql);
+// result's error; losing the backend throws. `table_read`: run it as the statement's user under the
+// statement's snapshot, like a scan of a PostgreSQL table.
+duckdb::unique_ptr<duckdb::QueryResult> BackendQueryResult(duckdb::ClientContext &session, const std::string &sql,
+                                                           bool table_read = false);
 
 // Worker: the dispatched connection whose backend answers the requests of `context`: itself, or the one
 // `context` was opened for; null if that runs no query now.

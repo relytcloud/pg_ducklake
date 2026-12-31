@@ -114,8 +114,8 @@ SELECT * FROM vb ORDER BY id;
  21 | twenty-one
 (6 rows)
 
--- A flush no larger than data_inlining_row_limit becomes inlined data: the
--- buffer is emptied and rows get row ids, but no data file is written
+-- A flush writes a data file even when it is smaller than
+-- data_inlining_row_limit: the buffer is emptied and rows get row ids
 CALL ducklake.flush_volatile_buffer('vb');
 -- Writes now go to the next generation; the flushed one is truncated
 SELECT generation FROM ducklake.volatile_buffer WHERE relid = 'vb'::regclass;
@@ -128,7 +128,7 @@ SELECT count(*) AS data_files FROM ducklake.ducklake_data_file f
 JOIN ducklake.ducklake_table t USING (table_id) WHERE t.table_name = 'vb';
  data_files 
 ------------
-          0
+          1
 (1 row)
 
 SELECT (SELECT count(*) FROM :vb_data_0) + (SELECT count(*) FROM :vb_data_1) AS buffered;
@@ -159,7 +159,8 @@ SELECT ducklake.rowid() IS NOT NULL AS has_rowid, id FROM vb ORDER BY id;
  t         | 21
 (6 rows)
 
--- Deleting flushed rows leaves tombstones and writes no delete file
+-- Deleting flushed rows leaves one tombstone bitmap per data file and writes
+-- no delete file
 DELETE FROM vb WHERE id IN (1, 20);
 PREPARE del(int) AS DELETE FROM vb WHERE id = $1;
 EXECUTE del(2);
@@ -171,10 +172,11 @@ SELECT * FROM vb ORDER BY id;
  21 | twenty-one
 (2 rows)
 
-SELECT (SELECT count(*) FROM :vb_delete_0) + (SELECT count(*) FROM :vb_delete_1) AS tombstones;
- tombstones 
-------------
-          4
+SELECT count(*) AS files, sum(row_count) AS tombstones
+FROM (SELECT * FROM :vb_delete_0 UNION ALL SELECT * FROM :vb_delete_1) t;
+ files | tombstones 
+-------+------------
+     1 |          4
 (1 row)
 
 SELECT count(*) AS delete_files FROM ducklake.ducklake_delete_file d
@@ -210,77 +212,49 @@ SELECT a.id FROM vb a JOIN vb b ON a.id = b.id ORDER BY 1;
 
 -- With tombstones, a read is the data files minus tombstoned rows plus the buffer
 SELECT vb_explain('SELECT * FROM vb WHERE id >= 10');
-                             vb_explain                              
----------------------------------------------------------------------
+                            vb_explain                             
+-------------------------------------------------------------------
  Custom Scan (DuckLakeScan)
    DuckDB Execution Plan: 
  
  ╭─ Union ─────────────────────╮
  ╰──────────────┬──────────────╯
                 ├─────────────────────────────────╮
- ╭─ Projection ─┴──────────────╮  ╭─ Pgduckdb Postgres Scan ─────╮
- │ Projections: #0, #1         │  │ Table: volatile_data_NNNNN_1 │
- │ ~1 row                      │  │ Projections: id, val         │
- ╰──────────────┬──────────────╯  │ Filters: id >= 10            │
- ╭─ Filter ─────┴──────────────╮  │ ~226 rows                    │
- │ Expression: NOT SUBQUERY    │  ╰──────────────────────────────╯
- │ ~1 row                      │
- ╰──────────────┬──────────────╯
- ╭─ Hash Join ──┴──────────────╮
- │ Join Type: MARK             │
- │ Conditions: rowid = #0      │
- │ ~1 row                      │
- ╰──────────────┬──────────────╯
-                ├──────────────────────────────────╮
- ╭─ Ducklake Scan ─────────────╮  ╭─ Pgduckdb Postgres Scan ───────╮
- │ Table: pgducklake.public.vb │  │ Table: volatile_delete_NNNNN_1 │
- │ Projections: id, val        │  │ Projections: row_id            │
- │ Filters: id >= 10           │  │ ~2,260 rows                    │
- │ ~1 row                      │  ╰────────────────────────────────╯
- ╰─────────────────────────────╯
+ ╭─ Ducklake Scan ─────────────╮  ╭─ Pgduckdb Postgres Scan ─────╮
+ │ Table: pgducklake.public.vb │  │ Table: volatile_data_NNNNN_1 │
+ │ Projections: id, val        │  │ Projections: id, val         │
+ │ Filters: id >= 10           │  │ Filters: id >= 10            │
+ │ ~1 row                      │  │ ~226 rows                    │
+ ╰─────────────────────────────╯  ╰──────────────────────────────╯
  
  
-(28 rows)
+(14 rows)
 
 -- A DELETE that reads only its target is split: PostgreSQL deletes the
 -- buffered rows and DuckDB scans only the data files
 SELECT vb_explain('DELETE FROM vb WHERE id = 1');
-                             vb_explain                              
----------------------------------------------------------------------
+                 vb_explain                 
+--------------------------------------------
  Custom Scan (DuckLakeVolatileModify)
    Buffered Rows: deleted by PostgreSQL
    ->  Custom Scan (DuckLakeScan)
          DuckDB Execution Plan: 
  
- ╭─ Union ─────────────────────╮
- ╰──────────────┬──────────────╯
- ╭─ Projection ─┴──────────────╮
- │ Projections: ctid, tableoid │
- │ ~1 row                      │
- ╰──────────────┬──────────────╯
- ╭─ Projection ─┴──────────────╮
- │ Projections: #0             │
- │ ~1 row                      │
- ╰──────────────┬──────────────╯
- ╭─ Filter ─────┴──────────────╮
- │ Expression: NOT SUBQUERY    │
- │ ~1 row                      │
- ╰──────────────┬──────────────╯
- ╭─ Hash Join ──┴──────────────╮
- │ Join Type: MARK             │
- │ Conditions: rowid = #0      │
- │ ~1 row                      │
- ╰──────────────┬──────────────╯
-                ├──────────────────────────────────╮
- ╭─ Ducklake Scan ─────────────╮  ╭─ Pgduckdb Postgres Scan ───────╮
- │ Table: pgducklake.public.vb │  │ Table: volatile_delete_NNNNN_1 │
- │ Filters: rowid IS NOT NULL, │  │ Projections: row_id            │
- │          id = 1             │  │ ~2,260 rows                    │
- │ ~1 row                      │  ╰────────────────────────────────╯
- ╰─────────────────────────────╯
+ ╭─ Union ────────────────────────────────╮
+ ╰────────────────────┬───────────────────╯
+ ╭─ Projection ───────┴───────────────────╮
+ │ Projections: ctid, xmin, tableoid      │
+ │ ~1 row                                 │
+ ╰────────────────────┬───────────────────╯
+ ╭─ Ducklake Scan ────┴───────────────────╮
+ │ Table: pgducklake.public.vb            │
+ │ Filters: id = 1,                       │
+ │          ducklake_file_id IS NOT NULL  │
+ │ ~1 row                                 │
+ ╰────────────────────────────────────────╯
  
  
-(33 rows)
+(19 rows)
 
 -- Otherwise DuckDB finds the buffered victims too
 SELECT vb_explain('DELETE FROM vb USING vb_src s WHERE vb.id = s.id');
@@ -292,14 +266,15 @@ SELECT vb_explain('DELETE FROM vb USING vb_src s WHERE vb.id = s.id');
          DuckDB Execution Plan: 
  
  ╭─ Projection ────────────────╮
- │ Projections: file_row,      │
+ │ Projections: file_id,       │
+ │              file_position, │
  │              buffer_row     │
- │ ~1,131 rows                 │
+ │ ~1,136 rows                 │
  ╰──────────────┬──────────────╯
  ╭─ Hash Join ──┴──────────────╮
  │ Join Type: INNER            │
  │ Conditions: id = id         │
- │ ~1,131 rows                 │
+ │ ~1,136 rows                 │
  ╰──────────────┬──────────────╯
                 ├────────────────────────────────────────────────────────────────────╮
  ╭─ Union ──────┴──────────────╮                                    ╭─ Ducklake Scan ┴────────────────╮
@@ -307,31 +282,20 @@ SELECT vb_explain('DELETE FROM vb USING vb_src s WHERE vb.id = s.id');
                 ├─────────────────────────────────╮                 │ Projections: id                 │
  ╭─ Projection ─┴──────────────╮  ╭─ Projection ──┴──────────────╮  │ ~2 rows                         │
  │ Projections: id, ctid,      │  │ Projections: id,             │  ╰─────────────────────────────────╯
- │              tableoid       │  │              NULL::BIGINT,   │
- │ ~1 row                      │  │              __ducklake_vid  │
- ╰──────────────┬──────────────╯  │ ~1,130 rows                  │
- ╭─ Projection ─┴──────────────╮  ╰───────────────┬──────────────╯
- │ Projections: #0, #1         │  ╭─ Pgduckdb Postgres Scan ─────╮
- │ ~1 row                      │  │ Table: volatile_data_NNNNN_1 │
- ╰──────────────┬──────────────╯  │ Projections: id,             │
- ╭─ Filter ─────┴──────────────╮  │              __ducklake_vid  │
- │ Expression: NOT SUBQUERY    │  │ ~1,130 rows                  │
- │ ~1 row                      │  ╰──────────────────────────────╯
- ╰──────────────┬──────────────╯
- ╭─ Hash Join ──┴──────────────╮
- │ Join Type: MARK             │
- │ Conditions: rowid = #0      │
- │ ~6 rows                     │
- ╰──────────────┬──────────────╯
-                ├──────────────────────────────────╮
- ╭─ Ducklake Scan ─────────────╮  ╭─ Pgduckdb Postgres Scan ───────╮
- │ Table: pgducklake.public.vb │  │ Table: volatile_delete_NNNNN_1 │
- │ Projections: id             │  │ Projections: row_id            │
- │ ~6 rows                     │  │ ~2,260 rows                    │
- ╰─────────────────────────────╯  ╰────────────────────────────────╯
+ │              xmin, tableoid │  │              NULL::BIGINT,   │
+ │ ~6 rows                     │  │              NULL::BIGINT,   │
+ ╰──────────────┬──────────────╯  │              __ducklake_vid  │
+ ╭─ Ducklake Scan ─────────────╮  │ ~1,130 rows                  │
+ │ Table: pgducklake.public.vb │  ╰───────────────┬──────────────╯
+ │ Projections: id             │  ╭─ Pgduckdb Postgres Scan ─────╮
+ │ ~6 rows                     │  │ Table: volatile_data_NNNNN_1 │
+ ╰─────────────────────────────╯  │ Projections: id,             │
+                                  │              __ducklake_vid  │
+                                  │ ~1,130 rows                  │
+                                  ╰──────────────────────────────╯
  
  
-(45 rows)
+(35 rows)
 
 SELECT line FROM vb_explain('DELETE FROM vb WHERE id IN (SELECT id FROM vb)') line WHERE line LIKE '%Buffered Rows:%';
                line               
@@ -366,8 +330,7 @@ SELECT * FROM vb ORDER BY id;
  31 | thirty-one
 (2 rows)
 
--- Flush applies the tombstones; with inlining off it writes a data file
-CALL ducklake.set_option('data_inlining_row_limit', 0, 'vb'::regclass);
+-- Flush writes the tombstones as a delete file and the buffered rows as a data file
 CALL ducklake.flush_volatile_buffer('vb');
 SELECT * FROM vb ORDER BY id;
  id |    val     
@@ -392,7 +355,14 @@ SELECT count(*) AS data_files FROM ducklake.ducklake_data_file f
 JOIN ducklake.ducklake_table t USING (table_id) WHERE t.table_name = 'vb';
  data_files 
 ------------
-          1
+          2
+(1 row)
+
+SELECT count(*) AS delete_files, sum(delete_count) AS deleted_rows FROM ducklake.ducklake_delete_file d
+JOIN ducklake.ducklake_table t USING (table_id) WHERE t.table_name = 'vb';
+ delete_files | deleted_rows 
+--------------+--------------
+            1 |            5
 (1 row)
 
 -- Flushing an empty buffer is a no-op

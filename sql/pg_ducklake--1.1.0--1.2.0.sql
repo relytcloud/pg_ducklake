@@ -22,10 +22,13 @@
 --   CREATE TABLE ... USING ducklake WITH (ducklake.volatile_buffer = true)
 -- or, on an existing table, switched with
 --   ALTER TABLE ... SET (ducklake.volatile_buffer = true | false)
--- where switching it off flushes the buffer first.
+-- where switching it on first writes the table's inlined data and inlined
+-- deletes to files, and switching it off flushes the buffer first.
 -- INSERT and COPY FROM land in a PostgreSQL heap table, and DELETE of rows that
--- are already in DuckLake records their row ids in a second heap table. UPDATE
--- and MERGE remove the old row versions the same way and buffer the new ones.
+-- are already in DuckLake records them in a second heap table, as one bitmap of
+-- row positions per data file. UPDATE and MERGE remove the old row versions the
+-- same way and buffer the new ones. A DELETE, UPDATE or MERGE of a row that
+-- another transaction removed meanwhile fails with a serialization error.
 -- Buffered changes have no DuckLake row id or snapshot id: queries through
 -- pg_ducklake see them, other DuckLake readers and time travel do not, until a
 -- flush writes them to DuckLake. ALTER TABLE flushes the buffer before it
@@ -37,7 +40,10 @@
 -- in the heap tables ducklake.volatile_data_<relid>_<slot> and
 -- ducklake.volatile_delete_<relid>_<slot>: writes go to slot (generation % 2),
 -- and a flush starts the next generation, writes the previous one to DuckLake
--- and truncates its slot. flushed_snapshot is the snapshot created by the last
+-- and truncates its slot. A volatile_delete table has one row per data file
+-- with deleted rows: (data_file_id bigint PRIMARY KEY, row_count integer,
+-- positions bytea), where positions is a roaring bitmap of the deleted row
+-- positions in that file and row_count its cardinality. flushed_snapshot is the snapshot created by the last
 -- flush, or -1. Inside a transaction block a reader's DuckLake snapshot can
 -- predate a flush; such a statement fails with a serialization error instead of
 -- missing rows.
@@ -63,9 +69,20 @@ BEGIN
 END
 $$;
 
+-- Union of two serialized roaring bitmaps of row positions (the bitmap of a
+-- DuckLake deletion vector, 64-bit portable format). With error_if_conflict it
+-- raises a serialization failure when the bitmaps share a position: the
+-- tombstone upsert of DELETE, UPDATE and MERGE uses that to detect a row that a
+-- concurrent transaction removed first.
+CREATE FUNCTION ducklake._merge_roaring_bitmap(existing bytea, added bytea, error_if_conflict boolean)
+    RETURNS bytea
+    AS 'MODULE_PATHNAME', 'ducklake_merge_roaring_bitmap'
+    LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
 -- Write the table's buffered rows and deletes to DuckLake as one snapshot. A
--- flush no larger than the table's data_inlining_row_limit becomes inlined data,
--- a larger one becomes data files and delete files. Writers and readers keep
+-- flush always writes data files and delete files, whatever the table's
+-- data_inlining_row_limit: deleted rows are recorded by data file and position,
+-- which inlined rows do not have. Writers and readers keep
 -- running while the data is written; the table is locked exclusively only for
 -- two short moments, to switch writers to an empty buffer and to commit. The
 -- procedure commits between its steps, so it cannot run inside a transaction

@@ -9,6 +9,7 @@
 #include <initializer_list>
 
 #include <duckdb/common/sql_identifier.hpp>
+#include <storage/ducklake_position_bitmap.hpp>
 
 extern "C" {
 #include "postgres.h"
@@ -71,14 +72,19 @@ constexpr const char *kRegistry = "volatile_buffer";
 /* DuckLake virtual columns the read subquery passes through; NULL for buffered rows. */
 constexpr const char *kVirtualColumns[] = {"rowid", "snapshot_id", "filename", "file_row_number", "file_index"};
 
+/* DuckLake virtual columns that name a row of a data file. */
+constexpr const char *kFileIdColumnName = "ducklake_file_id";
+constexpr const char *kFilePositionColumnName = "file_row_number";
+
 /*
  * A DELETE finds its victims with a DuckDB SELECT over the target, which needs a
- * way to name each row. The read subquery exports the file row id and the
- * buffer row id under these system column names so the SELECT can reference
- * them as ordinary Vars of the target relation.
+ * way to name each row. The read subquery exports the data file id, the row's
+ * position in that file and the buffer row id under these system column names
+ * so the SELECT can reference them as ordinary Vars of the target relation.
  */
-constexpr AttrNumber kFileRowIdAttno = SelfItemPointerAttributeNumber; /* "ctid" */
-constexpr AttrNumber kBufferVidAttno = TableOidAttributeNumber;        /* "tableoid" */
+constexpr AttrNumber kFileIdAttno = SelfItemPointerAttributeNumber;        /* "ctid" */
+constexpr AttrNumber kFilePositionAttno = MinTransactionIdAttributeNumber; /* "xmin" */
+constexpr AttrNumber kBufferVidAttno = TableOidAttributeNumber;            /* "tableoid" */
 
 /* A relation of the ducklake schema, as PostgreSQL SQL. */
 char *
@@ -187,8 +193,9 @@ IsUserColumnName(Relation rel, const char *name) {
 } // namespace
 
 /*
- * A table with a volatile buffer reads as its data files minus tombstoned rows,
- * plus the buffered rows of both generations.
+ * A table with a volatile buffer reads as its data files plus the buffered rows
+ * of both generations. The worker hides the tombstoned rows of each data file
+ * (PgDuckLakeMetadataManager::AddPositionDeletes).
  */
 char *
 VolatileQueryRelation(Oid relid) {
@@ -223,20 +230,11 @@ VolatileQueryRelation(Oid relid) {
 
 	StringInfoData buf;
 	initStringInfo(&buf);
-	appendStringInfo(&buf, "(SELECT %srowid AS ctid, NULL::BIGINT AS tableoid%s FROM %s", columns.data, file_extra.data,
-	                 pgducklake_relation_name(relid));
-	const char *separator = " WHERE rowid NOT IN (";
-	for (Oid delete_relid : buffer.delete_relid) {
-		if (HasNoBlocks(delete_relid))
-			continue;
-		appendStringInfo(&buf, "%sSELECT row_id FROM %s", separator, pgducklake_relation_name(delete_relid));
-		separator = " UNION ALL ";
-	}
-	if (separator[1] == 'U')
-		appendStringInfoChar(&buf, ')');
+	appendStringInfo(&buf, "(SELECT %s%s AS ctid, %s AS xmin, NULL::BIGINT AS tableoid%s FROM %s", columns.data,
+	                 kFileIdColumnName, kFilePositionColumnName, file_extra.data, pgducklake_relation_name(relid));
 	for (Oid data_relid : buffer.data_relid) {
 		if (!HasNoBlocks(data_relid))
-			appendStringInfo(&buf, " UNION ALL SELECT %sNULL, %s%s FROM %s", columns.data, kVidColumn,
+			appendStringInfo(&buf, " UNION ALL SELECT %sNULL, NULL, %s%s FROM %s", columns.data, kVidColumn,
 			                 buffer_extra.data, pgducklake_relation_name(data_relid));
 	}
 	appendStringInfoChar(&buf, ')');
@@ -251,10 +249,11 @@ namespace {
 enum VolatileAction { kActionNone = 0, kActionUpdate = 1, kActionDelete = 2, kActionInsert = 3 };
 
 /* Columns of that SELECT that precede the new row's values. */
-constexpr int kFileRowColumn = 0;
-constexpr int kBufferRowColumn = 1;
-constexpr int kActionColumn = 2;
-constexpr int kFirstValueColumn = 3;
+constexpr int kFileIdColumn = 0;
+constexpr int kFilePositionColumn = 1;
+constexpr int kBufferRowColumn = 2;
+constexpr int kActionColumn = 3;
+constexpr int kFirstValueColumn = 4;
 
 struct VolatileDeleteState {
 	CustomScanState css;
@@ -325,6 +324,74 @@ SpiExecWithIds(const char *query, Datum ids, int expected) {
 	return SPI_processed;
 }
 
+/* Runs a read-only query on the latest committed state instead of the transaction's snapshot. */
+void
+SpiQueryLatest(const char *query, int nargs, Oid *argtypes, Datum *args) {
+	SPIPlanPtr plan = SPI_prepare(query, nargs, argtypes);
+	if (!plan)
+		elog(ERROR, "SPI_prepare failed: %s: %s", SPI_result_code_string(SPI_result), query);
+	Snapshot snapshot = RegisterSnapshot(GetLatestSnapshot());
+	int ret = SPI_execute_snapshot(plan, args, NULL, snapshot, InvalidSnapshot, true, false, 0);
+	UnregisterSnapshot(snapshot);
+	if (ret != SPI_OK_SELECT)
+		elog(ERROR, "SPI_execute failed: %s: %s", SPI_result_code_string(ret), query);
+}
+
+/* A row of a data file. */
+struct FilePosition {
+	int64 file_id;
+	int64 position;
+};
+
+struct FilePositions {
+	FilePosition *items;
+	uint64 count;
+	uint64 capacity;
+	/* A victim that is not in a data file, e.g. an inlined row. */
+	bool outside_file;
+};
+
+void
+AddFilePosition(FilePositions *victims, int64 file_id, int64 position) {
+	if (file_id < 0) {
+		victims->outside_file = true;
+		return;
+	}
+	if (victims->count == victims->capacity) {
+		victims->capacity = Max(victims->capacity * 2, 1024);
+		Size size = victims->capacity * sizeof(FilePosition);
+		victims->items = victims->items ? (FilePosition *)repalloc_huge(victims->items, size)
+		                                : (FilePosition *)MemoryContextAllocHuge(CurrentMemoryContext, size);
+	}
+	victims->items[victims->count++] = {file_id, position};
+}
+
+int
+CompareFilePosition(const void *a, const void *b) {
+	const FilePosition *left = (const FilePosition *)a;
+	const FilePosition *right = (const FilePosition *)b;
+	if (left->file_id != right->file_id)
+		return left->file_id < right->file_id ? -1 : 1;
+	return left->position < right->position ? -1 : left->position > right->position;
+}
+
+bytea *
+SerializePositions_Cpp(const uint64_t *positions, uint64 count, uint64 *cardinality) {
+	duckdb::idx_t distinct;
+	auto bitmap = duckdb::DuckLakePositionBitmap::Serialize(positions, count, distinct);
+	*cardinality = distinct;
+	return cstring_to_text_with_len(bitmap.data(), bitmap.size());
+}
+
+HTAB *
+MakeFilePositionSet() {
+	HASHCTL ctl = {};
+	ctl.keysize = sizeof(FilePosition);
+	ctl.entrysize = sizeof(FilePosition);
+	ctl.hcxt = CurrentMemoryContext;
+	return hash_create("volatile buffer file rows", 1024, &ctl, HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
+}
+
 HTAB *
 MakeRowIdSet() {
 	HASHCTL ctl = {};
@@ -335,6 +402,70 @@ MakeRowIdSet() {
 }
 
 /*
+ * Tombstone rows of data files: one bitmap per file is merged into the active
+ * slot, in file order so that concurrent writers cannot deadlock. A row another
+ * transaction tombstoned meanwhile fails the merge. Returns the number of rows.
+ * Caller must have an active SPI connection.
+ */
+uint64
+AddTombstones(Oid relid, Oid delete_relid, FilePositions *victims) {
+	if (victims->outside_file)
+		ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+		                errmsg("cannot modify rows of \"%s\" that are not in a data file", get_rel_name(relid)),
+		                errhint("Run ducklake.flush_inlined_data() on the table first.")));
+	if (victims->count == 0)
+		return 0;
+
+	qsort(victims->items, victims->count, sizeof(FilePosition), CompareFilePosition);
+	uint64_t *positions = (uint64_t *)MemoryContextAllocHuge(CurrentMemoryContext, victims->count * sizeof(uint64_t));
+	ArrayBuildState *file_ids = initArrayResult(INT8OID, CurrentMemoryContext, false);
+	ArrayBuildState *row_counts = initArrayResult(INT4OID, CurrentMemoryContext, false);
+	ArrayBuildState *bitmaps = initArrayResult(BYTEAOID, CurrentMemoryContext, false);
+	uint64 rows = 0;
+	int files = 0;
+	for (uint64 begin = 0; begin < victims->count;) {
+		int64 file_id = victims->items[begin].file_id;
+		uint64 end = begin;
+		for (; end < victims->count && victims->items[end].file_id == file_id; end++)
+			positions[end - begin] = (uint64_t)victims->items[end].position;
+		uint64 cardinality;
+		bytea *bitmap = InvokeCPPFunc(SerializePositions_Cpp, positions, end - begin, &cardinality);
+		accumArrayResult(file_ids, Int64GetDatum(file_id), false, INT8OID, CurrentMemoryContext);
+		accumArrayResult(row_counts, Int32GetDatum((int32)cardinality), false, INT4OID, CurrentMemoryContext);
+		accumArrayResult(bitmaps, PointerGetDatum(bitmap), false, BYTEAOID, CurrentMemoryContext);
+		rows += cardinality;
+		files++;
+		begin = end;
+	}
+
+	Oid argtypes[3] = {INT8ARRAYOID, INT4ARRAYOID, BYTEAARRAYOID};
+	Datum args[3] = {makeArrayResult(file_ids, CurrentMemoryContext), makeArrayResult(row_counts, CurrentMemoryContext),
+	                 makeArrayResult(bitmaps, CurrentMemoryContext)};
+	const char *upsert = psprintf(R"(
+		INSERT INTO %s AS t
+		SELECT * FROM unnest($1, $2, $3) ORDER BY 1
+		ON CONFLICT (data_file_id) DO UPDATE
+		SET positions = ducklake._merge_roaring_bitmap(t.positions, EXCLUDED.positions, true),
+		    row_count = t.row_count + EXCLUDED.row_count)",
+	                              QualifiedBufferName(delete_relid));
+	int ret = SPI_execute_with_args(upsert, 3, argtypes, args, NULL, false, 0);
+	if (ret != SPI_OK_INSERT)
+		elog(ERROR, "SPI_execute failed: %s: %s", SPI_result_code_string(ret), upsert);
+
+	/* The tombstone rows are locked now: a compaction either sees them or has already replaced the files. */
+	SpiQueryLatest(R"(
+		SELECT 1 FROM ducklake.ducklake_data_file
+		WHERE data_file_id = ANY($1) AND end_snapshot IS NULL)",
+	               1, argtypes, args);
+	if (SPI_processed != (uint64)files)
+		ereport(ERROR, (errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+		                errmsg("could not serialize access due to concurrent update"),
+		                errdetail("A data file of \"%s\" was rewritten.", get_rel_name(relid)),
+		                errhint("Retry the transaction.")));
+	return rows;
+}
+
+/*
  * UPDATE and MERGE: the child returns, per affected row, the old version's row
  * id, an action and the new version. Old versions are removed like a DELETE
  * does and new versions are inserted into the buffer.
@@ -342,9 +473,10 @@ MakeRowIdSet() {
 uint64
 ExecVolatileRowChanges(VolatileDeleteState *state, PlanState *child, const VolatileBuffer &buffer) {
 	Tuplestorestate *rows = tuplestore_begin_heap(false, false, work_mem);
-	ArrayBuildState *file_rows = initArrayResult(INT8OID, CurrentMemoryContext, false);
+	FilePositions file_rows = {};
 	ArrayBuildState *buffer_rows = initArrayResult(INT8OID, CurrentMemoryContext, false);
-	HTAB *seen[2] = {MakeRowIdSet(), MakeRowIdSet()};
+	HTAB *seen_file_rows = MakeFilePositionSet();
+	HTAB *seen_buffer_rows = MakeRowIdSet();
 	bool affected_twice = false;
 	uint64 old_rows = 0;
 	for (;;) {
@@ -357,17 +489,23 @@ ExecVolatileRowChanges(VolatileDeleteState *state, PlanState *child, const Volat
 			continue;
 		if (action != kActionInsert) {
 			bool in_buffer;
-			Datum file_row = slot_getattr(slot, kFileRowColumn + 1, &in_buffer);
-			int64 id = DatumGetInt64(in_buffer ? slot_getattr(slot, kBufferRowColumn + 1, &isnull) : file_row);
+			FilePosition file_row = {DatumGetInt64(slot_getattr(slot, kFileIdColumn + 1, &in_buffer)),
+			                         DatumGetInt64(slot_getattr(slot, kFilePositionColumn + 1, &isnull))};
+			int64 buffer_row = in_buffer ? DatumGetInt64(slot_getattr(slot, kBufferRowColumn + 1, &isnull)) : 0;
 			bool found;
-			hash_search(seen[in_buffer], &id, HASH_ENTER, &found);
+			if (in_buffer)
+				hash_search(seen_buffer_rows, &buffer_row, HASH_ENTER, &found);
+			else
+				hash_search(seen_file_rows, &file_row, HASH_ENTER, &found);
 			if (found) {
 				/* A join matched the row more than once; UPDATE applies one match like PostgreSQL. */
 				affected_twice = true;
 				continue;
 			}
-			accumArrayResult(in_buffer ? buffer_rows : file_rows, Int64GetDatum(id), false, INT8OID,
-			                 CurrentMemoryContext);
+			if (in_buffer)
+				accumArrayResult(buffer_rows, Int64GetDatum(buffer_row), false, INT8OID, CurrentMemoryContext);
+			else
+				AddFilePosition(&file_rows, file_row.file_id, file_row.position);
 			old_rows++;
 		}
 		tuplestore_puttupleslot(rows, slot);
@@ -380,9 +518,7 @@ ExecVolatileRowChanges(VolatileDeleteState *state, PlanState *child, const Volat
 
 	int active = ActiveSlot(state->relid);
 	SPI_connect();
-	uint64 removed = SpiExecWithIds(psprintf("INSERT INTO %s SELECT unnest($1) ON CONFLICT DO NOTHING",
-	                                         QualifiedBufferName(buffer.delete_relid[active])),
-	                                makeArrayResult(file_rows, CurrentMemoryContext), SPI_OK_INSERT);
+	uint64 removed = AddTombstones(state->relid, buffer.delete_relid[active], &file_rows);
 	Datum buffer_ids = makeArrayResult(buffer_rows, CurrentMemoryContext);
 	for (Oid data_relid : buffer.data_relid)
 		removed +=
@@ -471,16 +607,17 @@ VolatileDelete_ExecCustomScan(CustomScanState *node) {
 	}
 
 	/* Collect every victim before writing, so the scan never sees its own effects. */
-	ArrayBuildState *file_rows = initArrayResult(INT8OID, CurrentMemoryContext, false);
+	FilePositions file_rows = {};
 	ArrayBuildState *buffer_rows = initArrayResult(INT8OID, CurrentMemoryContext, false);
 	for (;;) {
 		TupleTableSlot *slot = ExecProcNode(child);
 		if (TupIsNull(slot))
 			break;
 		bool isnull;
-		Datum file_row = slot_getattr(slot, kFileRowColumn + 1, &isnull);
+		Datum file_id = slot_getattr(slot, kFileIdColumn + 1, &isnull);
 		if (!isnull)
-			accumArrayResult(file_rows, file_row, false, INT8OID, CurrentMemoryContext);
+			AddFilePosition(&file_rows, DatumGetInt64(file_id),
+			                DatumGetInt64(slot_getattr(slot, kFilePositionColumn + 1, &isnull)));
 		Datum buffer_row = slot_getattr(slot, kBufferRowColumn + 1, &isnull);
 		if (!isnull)
 			accumArrayResult(buffer_rows, buffer_row, false, INT8OID, CurrentMemoryContext);
@@ -505,10 +642,7 @@ VolatileDelete_ExecCustomScan(CustomScanState *node) {
 	}
 
 	SPI_connect();
-	/* A join can return a victim more than once, and a concurrent DELETE may have tombstoned it first. */
-	processed += SpiExecWithIds(psprintf("INSERT INTO %s SELECT DISTINCT unnest($1) ON CONFLICT DO NOTHING",
-	                                     QualifiedBufferName(buffer.delete_relid[ActiveSlot(state->relid)])),
-	                            makeArrayResult(file_rows, CurrentMemoryContext), SPI_OK_INSERT);
+	processed += AddTombstones(state->relid, buffer.delete_relid[ActiveSlot(state->relid)], &file_rows);
 	if (state->buffer_deletes == NIL) {
 		Datum vids = makeArrayResult(buffer_rows, CurrentMemoryContext);
 		for (Oid data_relid : buffer.data_relid)
@@ -864,10 +998,19 @@ CreateVolatileBuffer(Oid relid) {
 
 	List *delete_names = list_make2(BufferTableName("delete", relid, 0), BufferTableName("delete", relid, 1));
 	ListCell *lc;
-	foreach (lc, delete_names)
-		SpiExec(
-		    psprintf("CREATE TABLE %s (row_id bigint PRIMARY KEY) USING heap", QualifiedName((const char *)lfirst(lc))),
-		    SPI_OK_UTILITY);
+	foreach (lc, delete_names) {
+		const char *table = QualifiedName((const char *)lfirst(lc));
+		SpiExec(psprintf(R"(
+			CREATE TABLE %s (
+				data_file_id bigint PRIMARY KEY,
+				row_count integer NOT NULL,
+				positions bytea NOT NULL
+			) USING heap)",
+		                 table),
+		        SPI_OK_UTILITY);
+		/* Bitmaps are compact already, and a merge reads the whole value. */
+		SpiExec(psprintf("ALTER TABLE %s ALTER COLUMN positions SET STORAGE EXTERNAL", table), SPI_OK_UTILITY);
+	}
 	AttachToTable(relid, delete_names, false);
 
 	SpiExec(psprintf("INSERT INTO ducklake.volatile_buffer (relid) VALUES (%u)", relid), SPI_OK_INSERT);
@@ -972,14 +1115,22 @@ PlanVolatileDml(Query *parse, const char *query_string, int cursor_options, Para
 	 * The statement becomes a SELECT with the same FROM and WHERE that returns
 	 * each affected row's id and, for UPDATE and MERGE, what to do with it.
 	 */
-	Expr *file_row = (Expr *)makeVar(rti, kFileRowIdAttno, INT8OID, -1, InvalidOid, 0);
+	Expr *file_id = (Expr *)makeVar(rti, kFileIdAttno, INT8OID, -1, InvalidOid, 0);
+	Expr *file_position = (Expr *)makeVar(rti, kFilePositionAttno, INT8OID, -1, InvalidOid, 0);
 	Expr *buffer_row = (Expr *)makeVar(rti, kBufferVidAttno, INT8OID, -1, InvalidOid, 0);
 	NullTest *in_file = makeNode(NullTest);
-	in_file->arg = (Expr *)copyObjectImpl(file_row);
+	in_file->arg = (Expr *)copyObjectImpl(file_id);
 	in_file->nulltesttype = IS_NOT_NULL;
 	in_file->location = -1;
 
 	Relation rel = table_open(relid, NoLock);
+	for (const char *name : {kFileIdColumnName, kFilePositionColumnName}) {
+		if (IsUserColumnName(rel, name))
+			ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			                errmsg("DELETE, UPDATE and MERGE are not supported on a table with a volatile buffer and a "
+			                       "column named \"%s\"",
+			                       name)));
+	}
 	List *outputs = NIL;
 	if (command == CMD_UPDATE) {
 		outputs = UpdateOutputs(parse, rel, rti);
@@ -1012,8 +1163,9 @@ PlanVolatileDml(Query *parse, const char *query_string, int cursor_options, Para
 	parse->commandType = CMD_SELECT;
 	parse->resultRelation = 0;
 	rt_fetch(rti, parse->rtable)->inFromCl = true;
-	parse->targetList = list_make2(makeTargetEntry(file_row, 1, pstrdup("file_row"), false),
-	                               makeTargetEntry(buffer_row, 2, pstrdup("buffer_row"), false));
+	parse->targetList = list_make3(makeTargetEntry(file_id, 1, pstrdup("file_id"), false),
+	                               makeTargetEntry(file_position, 2, pstrdup("file_position"), false),
+	                               makeTargetEntry(buffer_row, 3, pstrdup("buffer_row"), false));
 	ListCell *output_cell;
 	foreach (output_cell, outputs) {
 		int resno = list_length(parse->targetList) + 1;
@@ -1143,19 +1295,17 @@ RunInOpenTransaction(const char *query) {
 	QueryInWorker(query, /*user_sql=*/false, /*force_transaction=*/true);
 }
 
-/* Stage the given tombstones and rows in a new DuckDB transaction; data files are written here. */
+/*
+ * Stage the tombstones of the given slots (bit 0 and bit 1) and the given rows
+ * in a new DuckDB transaction; delete files and data files are written here.
+ */
 void
-WriteBuffer(Oid relid, const Oid *data_relids, int ndata, const Oid *delete_relids, int ndelete) {
+WriteBuffer(Oid relid, const Oid *data_relids, int ndata, int delete_slots) {
 	const char *lake_table = pgducklake_relation_name(relid);
 
-	if (ndelete > 0) {
-		StringInfoData tombstones;
-		initStringInfo(&tombstones);
-		for (int i = 0; i < ndelete; i++)
-			appendStringInfo(&tombstones, "%sSELECT row_id FROM %s", i > 0 ? " UNION ALL " : "",
-			                 pgducklake_relation_name(delete_relids[i]));
-		RunInOpenTransaction(psprintf("DELETE FROM %s WHERE rowid IN (%s)", lake_table, tombstones.data));
-	}
+	RunInOpenTransaction(psprintf("CALL pgducklake_flush_position_deletes(%s, %s, %u, %d)",
+	                              duckdb::SQLString::ToString(get_namespace_name(get_rel_namespace(relid))).c_str(),
+	                              duckdb::SQLString::ToString(get_rel_name(relid)).c_str(), relid, delete_slots));
 	if (ndata == 0)
 		return;
 
@@ -1199,24 +1349,23 @@ FlushVolatileBufferLocked_Cpp(Oid relid) {
 		return;
 
 	Oid data_relids[2];
-	Oid delete_relids[2];
 	int ndata = 0;
-	int ndelete = 0;
+	int delete_slots = 0;
 	for (int slot = 0; slot < 2; slot++) {
 		LockRelationOid(buffer.data_relid[slot], AccessExclusiveLock);
 		LockRelationOid(buffer.delete_relid[slot], AccessExclusiveLock);
 		if (!HasNoBlocks(buffer.data_relid[slot]))
 			data_relids[ndata++] = buffer.data_relid[slot];
 		if (!HasNoBlocks(buffer.delete_relid[slot]))
-			delete_relids[ndelete++] = buffer.delete_relid[slot];
+			delete_slots |= 1 << slot;
 	}
-	if (ndata == 0 && ndelete == 0)
+	if (ndata == 0 && delete_slots == 0)
 		return;
 
 	PushActiveSnapshot(GetTransactionSnapshot());
 	SPI_connect();
 	CommitDuckDB();
-	WriteBuffer(relid, data_relids, ndata, delete_relids, ndelete);
+	WriteBuffer(relid, data_relids, ndata, delete_slots);
 	/* Commit now: the snapshot id is assigned at commit and readers compare against it. */
 	CommitDuckDB();
 	RecordFlush(relid);
@@ -1226,6 +1375,15 @@ FlushVolatileBufferLocked_Cpp(Oid relid) {
 	        SPI_OK_UTILITY);
 	SPI_finish();
 	PopActiveSnapshot();
+}
+
+/* A table with a volatile buffer keeps nothing inlined: its DML addresses rows by data file. */
+void
+FlushInlinedData_Cpp(Oid relid) {
+	QueryInWorker(duckdb::StringUtil::Format(
+	    "CALL ducklake_flush_inlined_data('%s', schema_name => %s, table_name => %s)", PGDUCKLAKE_DUCKDB_CATALOG,
+	    duckdb::SQLString::ToString(get_namespace_name(get_rel_namespace(relid))),
+	    duckdb::SQLString::ToString(get_rel_name(relid))));
 }
 
 void
@@ -1293,7 +1451,7 @@ DrainVolatileBuffer_Cpp(Oid relid) {
 
 	/* Readers and writers keep running while the data files are written. */
 	CommitDuckDB();
-	WriteBuffer(relid, &frozen_data, rows > 0 ? 1 : 0, &frozen_delete, deletes > 0 ? 1 : 0);
+	WriteBuffer(relid, &frozen_data, rows > 0 ? 1 : 0, deletes > 0 ? 1 << frozen : 0);
 	SPI_finish();
 	PopActiveSnapshot();
 
@@ -1309,7 +1467,7 @@ DrainVolatileBuffer_Cpp(Oid relid) {
 	if (final_rows != rows || final_deletes != deletes) {
 		/* The frozen generation changed while it was written, e.g. a DELETE removed a frozen row. */
 		RollbackWorkerTransaction();
-		WriteBuffer(relid, &frozen_data, final_rows > 0 ? 1 : 0, &frozen_delete, final_deletes > 0 ? 1 : 0);
+		WriteBuffer(relid, &frozen_data, final_rows > 0 ? 1 : 0, final_deletes > 0 ? 1 << frozen : 0);
 	}
 	/* Commit now: the snapshot id is assigned at commit and readers compare against it. */
 	CommitDuckDB();
@@ -1392,6 +1550,7 @@ AlterVolatileBufferOption(AlterTableStmt *stmt) {
 
 	PushActiveSnapshot(GetTransactionSnapshot());
 	if (enable) {
+		InvokeCPPFunc(FlushInlinedData_Cpp, relid);
 		SPI_connect();
 		CreateVolatileBuffer(relid);
 		SPI_finish();
@@ -1406,7 +1565,35 @@ AlterVolatileBufferOption(AlterTableStmt *stmt) {
 
 } // namespace pgducklake
 
+namespace {
+
+Datum
+MergeRoaringBitmap_Cpp(bytea *existing, bytea *added, bool error_if_conflict) {
+	bool intersects;
+	auto merged = duckdb::DuckLakePositionBitmap::Union(
+	    duckdb::const_data_ptr_cast(VARDATA_ANY(existing)), VARSIZE_ANY_EXHDR(existing),
+	    duckdb::const_data_ptr_cast(VARDATA_ANY(added)), VARSIZE_ANY_EXHDR(added), intersects);
+	if (intersects && error_if_conflict)
+		return (Datum)0;
+	return PointerGetDatum(cstring_to_text_with_len(merged.data(), merged.size()));
+}
+
+} // namespace
+
 extern "C" {
+
+/* ducklake._merge_roaring_bitmap(existing bytea, added bytea, error_if_conflict boolean) */
+PG_FUNCTION_INFO_V1(ducklake_merge_roaring_bitmap);
+Datum
+ducklake_merge_roaring_bitmap(PG_FUNCTION_ARGS) {
+	Datum merged =
+	    InvokeCPPFunc(MergeRoaringBitmap_Cpp, PG_GETARG_BYTEA_PP(0), PG_GETARG_BYTEA_PP(1), PG_GETARG_BOOL(2));
+	if (merged == (Datum)0)
+		ereport(ERROR,
+		        (errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+		         errmsg("could not serialize access due to concurrent update"), errhint("Retry the transaction.")));
+	PG_RETURN_DATUM(merged);
+}
 
 /*
  * ducklake.flush_volatile_buffer(regclass): commits between its steps, so it
