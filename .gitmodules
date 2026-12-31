@@ -1,6 +1,6 @@
 [submodule "duckdb"]
 	path = duckdb
 	url = https://github.com/duckdb/duckdb.git
-[submodule "pg_ducklake/third_party/ducklake"]
-	path = pg_ducklake/third_party/ducklake
+[submodule "third_party/ducklake"]
+	path = third_party/ducklake
 	url = https://github.com/duckdb/ducklake.git

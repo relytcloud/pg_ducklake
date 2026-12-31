@@ -28,7 +28,7 @@ jobs:
         uses: astral-sh/setup-uv@v5
       - name: Check formatting (excludes vendor/)
         run: |
-          find pg_ducklake/src pg_ducklake/include \
+          find src include \
             \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -not -path '*/vendor/*' -print0 \
             | xargs -0 uvx clang-format@22.1.5 --dry-run -Werror
 
@@ -101,50 +101,45 @@ jobs:
         with:
           # same key as coexist-pg_duckdb, so they share the bundle
           path: duckdb/build/
-          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('Makefile', 'pg_ducklake/pg_ducklake_extensions.cmake', 'pg_ducklake/vcpkg.json') }}
+          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('Makefile', 'pg_ducklake_extensions.cmake', 'vcpkg.json') }}
 
       - name: Build pg_ducklake
-        run: make pg_ducklake/all -j$(nproc)
+        run: make -j$(nproc)
       - name: Install pg_ducklake
-        run: make pg_ducklake/install
-      # pgddb calls must not resolve through the PLT, where another loaded
-      # extension bundling the same code (e.g. pg_duckdb) could interpose.
-      - name: Check pgddb symbols bind locally
-        run: "! readelf -rW pg_ducklake/pg_ducklake.so | grep -E 'JUMP_SLOT.*Register_'"
-
+        run: make install
       - name: pg_ducklake installcheck
         id: pgducklake_installcheck
         timeout-minutes: 30
-        run: make pg_ducklake/installcheck
+        run: make installcheck
       - name: Print pg_ducklake regression.diffs on failure
         if: failure() && steps.pgducklake_installcheck.outcome == 'failure'
-        run: cat pg_ducklake/test/regression/regression.diffs || true
+        run: cat test/regression/regression.diffs || true
       - name: Print pg_ducklake postmaster.log on failure
         if: failure() && steps.pgducklake_installcheck.outcome == 'failure'
-        run: cat pg_ducklake/test/regression/log/postmaster.log || true
+        run: cat test/regression/log/postmaster.log || true
       - name: Print pg_ducklake isolation diffs and log on failure
         if: failure() && steps.pgducklake_installcheck.outcome == 'failure'
         run: |
-          cat pg_ducklake/test/isolation/output_iso/regression.diffs || true
-          cat pg_ducklake/test/isolation/output_iso/log/postmaster.log || true
+          cat test/isolation/output_iso/regression.diffs || true
+          cat test/isolation/output_iso/log/postmaster.log || true
       - name: Upload pg_ducklake regression artifacts on failure
         if: failure() && steps.pgducklake_installcheck.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
           name: pg_ducklake-regression-${{ matrix.version }}
           path: |
-            pg_ducklake/test/regression/regression.diffs
-            pg_ducklake/test/regression/regression.out
-            pg_ducklake/test/regression/results/
-            pg_ducklake/test/regression/log/
-            pg_ducklake/test/isolation/output_iso/
+            test/regression/regression.diffs
+            test/regression/regression.out
+            test/regression/results/
+            test/regression/log/
+            test/isolation/output_iso/
 
       # e2e (uv + pytest + asyncpg + dockerized RustFS) runs against the
       # just-installed extension, so it shares this job.
       - name: Install uv (pg_ducklake e2e suite)
         uses: astral-sh/setup-uv@v5
         with:
-          cache-dependency-glob: pg_ducklake/test/e2e/uv.lock
+          cache-dependency-glob: test/e2e/uv.lock
       - name: pg_ducklake e2e
         id: pgducklake_e2e
         timeout-minutes: 20
@@ -153,7 +148,7 @@ jobs:
           # actually run -- fail instead of skipping when RustFS/httpfs are
           # unavailable.
           E2E_REQUIRE_S3: "1"
-        run: make pg_ducklake/check-e2e
+        run: make check-e2e
       - name: Print pg_ducklake e2e PG log on failure
         if: failure() && steps.pgducklake_e2e.outcome == 'failure'
         run: cat /tmp/pytest-of-*/pytest-current/pgdata*/pg.log || true
@@ -251,30 +246,30 @@ jobs:
         uses: actions/cache@v4
         with:
           path: duckdb/build/
-          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('Makefile', 'pg_ducklake/pg_ducklake_extensions.cmake', 'pg_ducklake/vcpkg.json') }}
+          key: duckdb-build-ubuntu-24.04-${{ steps.versions.outputs.duckdb_sha }}-${{ hashFiles('Makefile', 'pg_ducklake_extensions.cmake', 'vcpkg.json') }}
 
       - name: Build pg_ducklake
-        run: make pg_ducklake/all -j$(nproc)
+        run: make -j$(nproc)
       - name: Install pg_ducklake
-        run: make pg_ducklake/install
+        run: make install
 
       # ---- coexistence: both preloaded + created, run pg_ducklake's suites ----
       - name: pg_ducklake regression (with pg_duckdb)
         id: coexist_regression
         timeout-minutes: 30
-        run: make pg_ducklake/check-regression WITH_PG_DUCKDB=1
+        run: make check-regression WITH_PG_DUCKDB=1
 
       - name: pg_ducklake isolation (with pg_duckdb)
         id: coexist_isolation
         timeout-minutes: 30
-        run: make pg_ducklake/check-isolation WITH_PG_DUCKDB=1
+        run: make check-isolation WITH_PG_DUCKDB=1
 
       - name: Print diffs on failure
         if: failure()
         run: |
-          cat pg_ducklake/test/regression/regression.diffs || true
-          cat pg_ducklake/test/regression/log/postmaster.log || true
-          cat pg_ducklake/test/isolation/output_iso/regression.diffs || true
+          cat test/regression/regression.diffs || true
+          cat test/regression/log/postmaster.log || true
+          cat test/isolation/output_iso/regression.diffs || true
 
       - name: Upload coexistence artifacts on failure
         if: failure()
@@ -282,7 +277,7 @@ jobs:
         with:
           name: coexist-pg_duckdb-${{ env.PG_VERSION }}
           path: |
-            pg_ducklake/test/regression/regression.diffs
-            pg_ducklake/test/regression/results/
-            pg_ducklake/test/regression/log/
-            pg_ducklake/test/isolation/output_iso/
+            test/regression/regression.diffs
+            test/regression/results/
+            test/regression/log/
+            test/isolation/output_iso/

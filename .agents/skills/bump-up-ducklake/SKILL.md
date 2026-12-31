@@ -1,6 +1,6 @@
 ---
 name: bump-up-ducklake
-description: Safely bump pg_ducklake's vendored DuckLake commit, rebase its patch series, account for newly added upstream SQLLogicTests, update mapped test schedules, and validate the result. Use for every pg_ducklake/third_party/ducklake bump.
+description: Safely bump pg_ducklake's vendored DuckLake commit, rebase its patch series, account for newly added upstream SQLLogicTests, update mapped test schedules, and validate the result. Use for every third_party/ducklake bump.
 ---
 
 # Bump Up DuckLake
@@ -10,7 +10,7 @@ Follow this playbook in order. Stop rather than overwrite unexplained work.
 ## 1. Read the repository rules
 
 Read `AGENTS.md`, the `setup-dev` and `commit-and-pr-guidelines` skills, and
-`pg_ducklake/Makefile`. Obtain an explicit target DuckLake ref and resolve the
+`Makefile`. Obtain an explicit target DuckLake ref and resolve the
 old and new revisions to full commit SHAs.
 
 Before changing anything, inspect the superproject and submodule status. The
@@ -52,8 +52,8 @@ python3 .agents/skills/bump-up-ducklake/scripts/check-test-inventory.py
 The checker requires every upstream test to be exactly one of:
 
 - mapped by an exact first-line `Upstream: test/sql/...` marker under
-  `pg_ducklake/test/regression/sql/ducklake` or
-  `pg_ducklake/test/isolation/specs/ducklake`; or
+  `test/regression/sql/ducklake` or
+  `test/isolation/specs/ducklake`; or
 - listed in this skill's `unmapped-tests.tsv` with a concrete reason.
 
 It also checks source/expected pairs and default schedule coverage. Review

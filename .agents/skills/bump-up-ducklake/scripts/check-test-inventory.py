@@ -6,14 +6,14 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
-DUCKLAKE = ROOT / "pg_ducklake/third_party/ducklake"
+DUCKLAKE = ROOT / "third_party/ducklake"
 TSV = ROOT / ".agents/skills/bump-up-ducklake/unmapped-tests.tsv"
-REG_SQL = ROOT / "pg_ducklake/test/regression/sql"
-REG_EXPECTED = ROOT / "pg_ducklake/test/regression/expected"
-ISO_SPECS = ROOT / "pg_ducklake/test/isolation/specs"
-ISO_EXPECTED = ROOT / "pg_ducklake/test/isolation/expected"
-REG_SCHEDULE = ROOT / "pg_ducklake/test/regression/schedule"
-ISO_SCHEDULE = ROOT / "pg_ducklake/test/isolation/schedule"
+REG_SQL = ROOT / "test/regression/sql"
+REG_EXPECTED = ROOT / "test/regression/expected"
+ISO_SPECS = ROOT / "test/isolation/specs"
+ISO_EXPECTED = ROOT / "test/isolation/expected"
+REG_SCHEDULE = ROOT / "test/regression/schedule"
+ISO_SCHEDULE = ROOT / "test/isolation/schedule"
 REASON_CODES = {
     "pending_port",
     "unsupported",

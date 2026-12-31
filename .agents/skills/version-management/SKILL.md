@@ -35,8 +35,8 @@ release). Then three things:
 
 Per bump, in one commit:
 
-- `pg_ducklake/pg_ducklake.control` -- `default_version`.
-- `pg_ducklake/sql/pg_ducklake--<old>--<X.Y.Z>.sql` -- update script (empty
+- `pg_ducklake.control` -- `default_version`.
+- `sql/pg_ducklake--<old>--<X.Y.Z>.sql` -- update script (empty
   placeholder if the release has no SQL object changes).
 
 Keep one base install script (`pg_ducklake--1.0.0.sql`); PostgreSQL reaches
