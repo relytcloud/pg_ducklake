@@ -204,6 +204,8 @@ async def test_create_s3_secret_keeps_backslashes(s3lake):
     # standard_conforming_strings is off.
     conn = await s3lake.connect(configure=False)
     try:
+        if conn.get_server_version().major >= 19:
+            pytest.skip("PostgreSQL 19 removed standard_conforming_strings = off")
         await _load_httpfs(conn)
         await conn.execute("SET standard_conforming_strings = off")
         name = await conn.fetchval(

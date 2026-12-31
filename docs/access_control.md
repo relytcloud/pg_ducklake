@@ -30,6 +30,7 @@ See also the upstream
 | `VACUUM` | PostgreSQL ownership check (`VACUUM` is a no-op on DuckLake tables) |
 | `INSERT` target and source privileges | Checked by PostgreSQL, including the source relations of `INSERT ... SELECT`, cached plans and role changes |
 | `INSERT` whose source has row-level security | Rejected: DuckDB cannot apply the source's policies |
+| `COPY <table> FROM` | Rejected for tables without a volatile buffer, before any row is read |
 | `ducklake.flush_volatile_buffer()` | Table owner only |
 | `ducklake.query()`, `ducklake.raw_query()`, `ducklake.worker_stats()` | `EXECUTE` is granted to `ducklake_superuser` only |
 | `COPY ... TO/FROM '<server file>'` | PostgreSQL's own check (`pg_read_server_files` / `pg_write_server_files`) |

@@ -14,7 +14,7 @@ INSERT INTO sx_t VALUES (99);
 SELECT * FROM sx_t ORDER BY a;
 DROP TABLE sx_t;
 
--- CTAS creates through the direct-insert writer, not the plain CREATE path.
+-- CTAS creates the table and writes its rows in one statement.
 BEGIN;
 CREATE TABLE sx_ctas USING ducklake AS SELECT g AS a FROM generate_series(1, 3) g;
 DROP TABLE sx_ctas;

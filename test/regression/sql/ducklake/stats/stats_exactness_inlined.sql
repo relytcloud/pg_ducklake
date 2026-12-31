@@ -1,7 +1,6 @@
 -- Upstream: test/sql/stats/stats_exactness_inlined.test
 -- Inlined data produces exact min/max stats and flushing keeps the exactness.
 CALL ducklake.set_option('data_inlining_row_limit', 10);
-SET ducklake.enable_direct_insert = off;
 CREATE TABLE upstream_stats_exact_inl (i integer, s text) USING ducklake;
 SELECT table_id AS tid FROM ducklake.ducklake_table
 WHERE table_name = 'upstream_stats_exact_inl' AND end_snapshot IS NULL \gset
@@ -17,5 +16,4 @@ FROM ducklake.ducklake_file_column_stats WHERE table_id = :tid ORDER BY column_i
 SELECT min_value, max_value, min_is_exact, max_is_exact
 FROM ducklake.ducklake_table_column_stats WHERE table_id = :tid ORDER BY column_id;
 DROP TABLE upstream_stats_exact_inl;
-RESET ducklake.enable_direct_insert;
 CALL ducklake.set_option('data_inlining_row_limit', 0);

@@ -25,9 +25,7 @@ NOTICE:  parameter: 3 rows
 NOTICE:  parameter in the result: 3200003 bytes
 NOTICE:  literal in the scan the backend runs: 1000 rows
 -- A commit whose metadata SQL carries megabytes of inlined rows.
-SET ducklake.enable_direct_insert = off;
 INSERT INTO swr_lake VALUES (4, repeat('four', 500000)), (5, repeat('five', 300000));
-RESET ducklake.enable_direct_insert;
 SELECT id, length(v), md5(v) FROM swr_lake WHERE id > 3 ORDER BY id;
  id | length  |               md5                
 ----+---------+----------------------------------

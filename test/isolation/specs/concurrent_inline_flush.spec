@@ -1,4 +1,4 @@
-# Inlined-data flush racing a concurrent fast-path (direct) insert.
+# Inlined-data flush racing a concurrent inlined insert.
 # The insert commits a snapshot between the flush's snapshot pin and its
 # commit, so the flush commit collides on the snapshot id and must retry;
 # the retry parses the concurrent snapshot's changes_made.  No rows may be
@@ -51,8 +51,7 @@ step s1_files {
 }
 
 session s2
-# autocommit: must not be in a transaction block so the direct-insert fast
-# path engages and commits its own snapshot
+# autocommit: commits its own snapshot
 step s2_insert { INSERT INTO iso_inline_flush_t VALUES (4, 'd'); }
 step s2_count  { SELECT count(*) FROM iso_inline_flush_t; }
 
@@ -67,7 +66,7 @@ teardown
 # data file, the inlined table drains
 permutation s1_begin s1_pin s1_flush s1_commit s1_count s1_inlined s1_files
 
-# A direct insert commits after the flush transaction pinned its snapshot:
+# An insert commits after the flush transaction pinned its snapshot:
 # the flush commit retries past the snapshot-id collision and both the
 # flushed rows and the concurrently inserted row survive -- the setup rows
 # land in a data file, the concurrent row stays inlined

@@ -6,7 +6,7 @@ Compares three scenarios using real
 | Scenario | Insert path | Query engine |
 |----------|------------|--------------|
 | **pg_heap** (baseline) | Regular PG heap INSERT | PostgreSQL seq scan |
-| **pg_ducklake** | Direct insert (UNNEST, SPI bypass) | DuckDB in pg_ducklake's shared worker |
+| **pg_ducklake** | Prepared INSERT ... SELECT UNNEST | DuckDB in pg_ducklake's shared worker |
 | **DuckDB + DuckLake** | DuckDB with PG catalog | DuckDB native |
 
 Inspired by the [DuckLake data inlining blog post](https://ducklake.select/2026/04/02/data-inlining-in-ducklake/).

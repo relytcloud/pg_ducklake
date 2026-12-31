@@ -1,10 +1,10 @@
--- Regression: the inline (direct-insert) write path must maintain the persisted per-column
+-- Regression: the inline write path must maintain the persisted per-column
 -- min/max in ducklake_table_column_stats so a later zone-map scan never mis-prunes its own rows.
 --
 -- Background: DuckLake keeps per-table min/max in ducklake_table_column_stats and exposes them to
--- the scan as zone-map statistics (DuckLakeStatistics -> table.GetStatistics). pg_ducklake's
--- direct-insert path appends inlined rows; it must WIDEN those bounds to cover the new tuples.
--- A table seeded with real stats (min=1,max=5) that then receives direct-inserted rows outside
+-- the scan as zone-map statistics (DuckLakeStatistics -> table.GetStatistics). An inline
+-- insert appends inlined rows; it must WIDEN those bounds to cover the new tuples.
+-- A table seeded with real stats (min=1,max=5) that then receives inlined rows outside
 -- that range (100..104) must end up with a zone map of [1,104] -- extended, never stale, never
 -- blanked. (Blanking min/max was spiked and rejected: it corrupts already-flushed parquet zone
 -- maps. The bounds only ever widen.) Widening is also the only thing the writer does: a bound the
@@ -28,17 +28,15 @@ CALL ducklake.set_option('data_inlining_row_limit', 1000);
 
 CREATE TABLE issg (id INT) USING ducklake;
 
--- Seed via the DuckDB inline write path (not direct insert): persists min=1, max=5.
-SET ducklake.enable_direct_insert = false;
+-- Seed: persists min=1, max=5.
 INSERT INTO issg VALUES (1), (2), (3), (4), (5);
-SET ducklake.enable_direct_insert = true;
 
 -- The persisted zone map starts at [1, 5].
 SELECT min_value, max_value
 FROM ducklake.ducklake_table_column_stats
 WHERE table_id = (SELECT table_id FROM ducklake.ducklake_table WHERE table_name = 'issg');
 
--- Direct-insert rows ABOVE that max. The direct-insert path must widen the bounds.
+-- Insert rows ABOVE that max. The insert must widen the bounds.
 INSERT INTO issg VALUES (100), (101), (102), (103), (104);
 
 -- The persisted zone map is now the widened [1, 104] -- type-correct, not lexical, not NULL.
@@ -61,8 +59,8 @@ SELECT id FROM issg ORDER BY id;
 DROP TABLE issg;
 
 -- =============================================================
--- Case 2: multi-file -- seed -> flush -> direct-insert -> flush.
--- The seed rows live in one parquet file, the direct-inserted rows in another. The table-level
+-- Case 2: multi-file -- seed -> flush -> insert -> flush.
+-- The seed rows live in one parquet file, the later rows in another. The table-level
 -- zone map must cover the full [1,104] range so neither file's rows are mis-pruned. This is the
 -- case the rejected "blank the bounds" shortcut corrupts.
 -- =============================================================
@@ -70,9 +68,7 @@ DROP TABLE issg;
 CREATE TABLE issg_mf (id INT) USING ducklake;
 
 -- Seed inline, then flush to a parquet file.
-SET ducklake.enable_direct_insert = false;
 INSERT INTO issg_mf VALUES (1), (2), (3), (4), (5);
-SET ducklake.enable_direct_insert = true;
 SELECT count(*) > 0 AS flushed_seed FROM ducklake.flush_inlined_data('issg_mf'::regclass);
 
 -- Table-level bounds after the first flush.
@@ -80,7 +76,7 @@ SELECT min_value, max_value
 FROM ducklake.ducklake_table_column_stats
 WHERE table_id = (SELECT table_id FROM ducklake.ducklake_table WHERE table_name = 'issg_mf');
 
--- Direct-insert out-of-range rows (inline), then flush them to a second parquet file.
+-- Insert out-of-range rows (inline), then flush them to a second parquet file.
 INSERT INTO issg_mf VALUES (100), (101), (102), (103), (104);
 SELECT count(*) > 0 AS flushed_direct FROM ducklake.flush_inlined_data('issg_mf'::regclass);
 
@@ -119,7 +115,6 @@ DROP TABLE issg_mf;
 -- ------------------------------------------------------------------
 CREATE TABLE issg_half (d DATE) USING ducklake;
 
-SET ducklake.enable_direct_insert = false;
 INSERT INTO issg_half VALUES ('2024-01-01'), ('5874897-12-31');
 SELECT count(*) > 0 AS flushed_first FROM ducklake.flush_inlined_data('issg_half'::regclass);
 INSERT INTO issg_half VALUES ('3000-01-01');
@@ -140,9 +135,8 @@ SELECT min_value, max_value AS unknown
 FROM ducklake.ducklake_table_column_stats
 WHERE table_id = (SELECT table_id FROM ducklake.ducklake_table WHERE table_name = 'issg_half');
 
--- A direct insert whose own max is 2026-06-01. Seeding max from it would
+-- An insert whose own max is 2026-06-01. Seeding max from it would
 -- claim the table has nothing after 2026, hiding the surviving 3000-01-01 row.
-SET ducklake.enable_direct_insert = true;
 INSERT INTO issg_half VALUES ('2026-06-01 00:00:00');
 
 -- The bounds must stay unknown.
@@ -197,11 +191,8 @@ DROP TABLE issg_narrow;
 -- ------------------------------------------------------------------
 -- Persisted temporal bounds must not depend on the writing session.
 --
--- The accumulator renders temporal values through PG output functions,
--- which are DateStyle-dependent, so it forces ISO for the duration of
--- Finalize. Without that, a non-ISO session would persist bounds the
--- read side cannot parse back. Asserting it here keeps the guard from
--- being removed later as apparently-dead code.
+-- A non-ISO DateStyle must not leak into the bounds: the read side could
+-- not parse them back.
 -- ------------------------------------------------------------------
 SET DateStyle = 'German, DMY';
 
@@ -232,7 +223,7 @@ RESET DateStyle;
 -- entry and pruned away the freshly inlined 100..104. Truthful persisted
 -- bounds are not enough on their own -- the reader never re-read them.
 --
--- The direct-insert commit therefore force-advances next_file_id, which
+-- The inline commit therefore advances next_file_id, which
 -- rotates the cache key on every inline write. The priming step has to
 -- be a real scan of the table: selecting from ducklake_table_column_stats
 -- reads metadata and never populates the cache, so a test that primes
@@ -240,7 +231,6 @@ RESET DateStyle;
 -- ------------------------------------------------------------------
 CREATE TABLE issg_cache (id INT) USING ducklake;
 
-SET ducklake.enable_direct_insert = true;
 INSERT INTO issg_cache VALUES (1), (2), (3), (4), (5);
 
 -- Prime the stats cache: planning this scan caches max=5 for the table.

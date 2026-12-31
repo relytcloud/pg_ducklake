@@ -133,7 +133,6 @@ class PgCluster:
             # No background flush/compaction: tests drive maintenance
             # explicitly so file layouts stay deterministic.
             conf.write("ducklake.maintenance_enabled = false\n")
-            conf.write("ducklake.native_writer_reservation_queue_capacity = 8\n")
             conf.write("fsync = off\n")
             conf.write("logging_collector = off\n")
             conf.write("log_destination = stderr\n")

@@ -1,10 +1,7 @@
 -- DuckLake tables are recognized after the extension is dropped and created again in one session.
 CALL ducklake.set_option('data_inlining_row_limit', 100);
 CREATE TABLE re_before (a int) USING ducklake;
-SELECT count(*) FROM ducklake.ensure_inlined_data_table('re_before'::regclass);
-COPY re_before FROM STDIN;
-1
-\.
+INSERT INTO re_before VALUES (1);
 INSERT INTO re_before VALUES (2);
 CALL ducklake.set_partition('re_before'::regclass, 'a');
 SELECT count(*) FROM re_before;
@@ -16,10 +13,7 @@ CREATE EXTENSION pg_ducklake;
 
 CALL ducklake.set_option('data_inlining_row_limit', 100);
 CREATE TABLE re_after (a int) USING ducklake;
-SELECT count(*) FROM ducklake.ensure_inlined_data_table('re_after'::regclass);
-COPY re_after FROM STDIN;
-1
-\.
+INSERT INTO re_after VALUES (1);
 INSERT INTO re_after VALUES (2);
 CALL ducklake.set_partition('re_after'::regclass, 'a');
 SELECT count(*) FROM re_after;

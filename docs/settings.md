@@ -14,7 +14,7 @@ Use `SELECT * FROM ducklake.options()` to list all DuckLake catalog options and 
 | [`ducklake.allowed_directories`](#ducklakeallowed_directories) | `""` | Reload (`SIGHUP`) |
 | [`ducklake.azure_transport_option_type`](#ducklakeazure_transport_option_type) | `""` | Superuser-only |
 | [`ducklake.default_table_path`](#ducklakedefault_table_path) | `""` | Per-session |
-| [`ducklake.enable_direct_insert`](#ducklakeenable_direct_insert) | `true` | Per-session |
+| [`ducklake.enable_direct_insert`](#deprecated-native-writer-settings) | `true` | Per-session; deprecated, no effect |
 | [`ducklake.enable_metadata_sync`](#ducklakeenable_metadata_sync) | `true` | Per-session |
 | [`ducklake.maintenance_cleanup_old_files`](#ducklakemaintenance_cleanup_old_files) | `false` | Reload (`SIGHUP`) |
 | [`ducklake.maintenance_enabled`](#ducklakemaintenance_enabled) | `true` | Reload (`SIGHUP`) |
@@ -24,16 +24,14 @@ Use `SELECT * FROM ducklake.options()` to list all DuckLake catalog options and 
 | [`ducklake.maintenance_max_workers`](#ducklakemaintenance_max_workers) | `3` | Requires restart |
 | [`ducklake.maintenance_naptime`](#ducklakemaintenance_naptime) | `60` | Reload (`SIGHUP`) |
 | [`ducklake.max_worker_sessions`](#ducklakemax_worker_sessions) | `8` | Reload (`SIGHUP`) |
-| [`ducklake.native_writer_max_retry_count`](#native-writer-retry-settings) | `10` | Per-session |
-| [`ducklake.native_writer_reservation_queue`](#ducklakenative_writer_reservation_queue) | `true` | Per-session |
-| [`ducklake.native_writer_reservation_queue_capacity`](#ducklakenative_writer_reservation_queue_capacity) | `256` | Requires restart; superuser only |
-| [`ducklake.native_writer_reservation_queue_wait_ms`](#ducklakenative_writer_reservation_queue_wait_ms) | `10ms` | Per-session |
-| [`ducklake.native_writer_retry_backoff`](#native-writer-retry-settings) | `1.5` | Per-session |
-| [`ducklake.native_writer_retry_wait_ms`](#native-writer-retry-settings) | `1ms` | Per-session |
+| [`ducklake.native_writer_max_retry_count`](#deprecated-native-writer-settings) | `10` | Per-session; deprecated, no effect |
+| [`ducklake.native_writer_reservation_queue`](#deprecated-native-writer-settings) | `true` | Per-session; deprecated, no effect |
+| [`ducklake.native_writer_reservation_queue_capacity`](#deprecated-native-writer-settings) | `256` | Requires restart; superuser only; deprecated, no effect |
+| [`ducklake.native_writer_reservation_queue_wait_ms`](#deprecated-native-writer-settings) | `10ms` | Per-session; deprecated, no effect |
+| [`ducklake.native_writer_retry_backoff`](#deprecated-native-writer-settings) | `1.5` | Per-session; deprecated, no effect |
+| [`ducklake.native_writer_retry_wait_ms`](#deprecated-native-writer-settings) | `1ms` | Per-session; deprecated, no effect |
 | [`ducklake.reader_role`](#ducklakereader_role) | `"ducklake_reader"` | Requires restart |
 | [`ducklake.superuser_role`](#ducklakesuperuser_role) | `"ducklake_superuser"` | Requires restart |
-| [`ducklake.test_native_writer_fault`](#ducklaketest_native_writer_fault) | `off` | Superuser by default; test use |
-| [`ducklake.test_native_writer_force_client_retry_before_rebase`](#ducklaketest_native_writer_force_client_retry_before_rebase) | `off` | Superuser by default; test use |
 | [`ducklake.vacuum_delete_threshold`](#ducklakevacuum_delete_threshold) | `0.1` | Per-session |
 | [`ducklake.worker_arena_pages`](#ducklakeworker_arena_pages) | `64` | Reload (`SIGHUP`) |
 | [`ducklake.worker_duckdb_settings`](#ducklakeworker_duckdb_settings) | `""` | Superuser-only; per database |
@@ -150,101 +148,33 @@ Minimum fraction of deleted rows before the background maintenance worker rewrit
 - **Range**: 0.0 -- 1.0
 - **Access**: Per-session
 
-### `ducklake.enable_direct_insert`
+### Deprecated native writer settings
 
-Enable the PostgreSQL-native writer for supported `INSERT ... VALUES` and
-`INSERT ... SELECT UNNEST($n)` statements. It is used only for a single
-implicit `READ COMMITTED` statement and writes in the backend, without the
-[shared DuckDB worker](shared_worker.md). Explicit transactions and
-unsupported INSERT shapes are sent to the worker, DuckDB's transaction-aware
-path. Parameterized
-`UNNEST` is the exception: DuckDB cannot bind PostgreSQL parameters in this
-shape, so it fails with SQLSTATE `0A000` (`FEATURE_NOT_SUPPORTED`) and the
-message
-`parameterized UNNEST is not supported by the DuckDB fallback for DuckLake INSERT`
-if the native writer is disabled, the statement runs in an
-explicit transaction, or the native writer otherwise declines it. Tables with
-PostgreSQL triggers, rules, or row-level security are rejected. Source relation
-permissions are enforced recursively, and source row-level security is
-rejected, because DuckDB cannot preserve
-those PostgreSQL-only semantics. Prepared UNNEST parameters are bound when the
-plan executes, including generic plans. Multiple target-list UNNEST calls run in
-lockstep to the longest array and NULL-pad shorter, empty, or NULL arrays; an
-all-empty batch publishes no snapshot.
+`ducklake.enable_direct_insert`, `ducklake.native_writer_max_retry_count`,
+`ducklake.native_writer_reservation_queue`,
+`ducklake.native_writer_reservation_queue_capacity`,
+`ducklake.native_writer_reservation_queue_wait_ms`,
+`ducklake.native_writer_retry_backoff` and
+`ducklake.native_writer_retry_wait_ms` configured the PostgreSQL-native
+writer, which was removed in 1.2.0. They are still accepted, so that existing
+configuration keeps loading, and have no effect: every write goes through the
+[shared DuckDB worker](shared_worker.md). `ducklake.direct_insert_stats()` and
+`ducklake.native_writer_stats()` return no rows. For high-rate ingestion use a
+table created `WITH (ducklake.volatile_buffer = true)`.
 
-- **Default**: `true`
-- **Access**: Per-session
+What the worker does with the statements the native writer used to take:
 
-### `ducklake.native_writer_reservation_queue`
-
-Use a process-shared, per-catalog ticket queue to speculatively assign snapshot
-order and per-table row-ID ranges to native writers. Publishers wait in ticket
-order, but every publisher still reloads protocol metadata and claims the
-standard snapshot primary key. Queue loss, invalidation, cancellation, backend
-exit, non-native commits, and wait-cap expiration fall back to the normal rebase
-path. The bounded-progress deadline prevents a stalled same- or cross-table
-head from indefinitely delaying followers.
-
-- **Default**: `true`
-- **Access**: Per-session
-
-### `ducklake.native_writer_reservation_queue_capacity`
-
-Set the process-shared reservation capacity. Invalid and dead-transaction slots
-are reclaimed before a full queue falls back to ordinary optimistic
-publication.
-
-- **Default**: `256`
-- **Access**: Requires restart; superuser only
-
-### `ducklake.native_writer_reservation_queue_wait_ms`
-
-Bound the time a reservation may wait without predecessor progress during
-same-table row-ID assignment or publication ordering. Each time the blocking
-predecessor advances, the deadline resets; a single stalled predecessor cannot
-reset its own deadline. The effective interval is the smaller of this cap and
-the retry wait/backoff budget. A zero value disables waiting. On expiration,
-the writer abandons its speculative reservation and immediately continues
-through ordinary optimistic publication; metadata reload and the snapshot
-primary-key claim remain authoritative. The condition-variable wait is
-interruptible by cancellation and statement timeout.
-
-- **Default**: `10ms`
-- **Range**: 0 -- 60000ms
-- **Access**: Per-session
-
-### Native writer retry settings
-
-`ducklake.native_writer_max_retry_count`,
-`ducklake.native_writer_retry_wait_ms`, and
-`ducklake.native_writer_retry_backoff` bound and pace snapshot-claim retries.
-Queue waits remain interruptible and do not bypass statement cancellation.
-
-- **Defaults**: `10`, `1ms`, and `1.5`
-- **Access**: Per-session
-
-### `ducklake.test_native_writer_fault`
-
-Test-only fault injection for the native inline publication protocol. The
-accepted values are `off`, `after_prewrite`, `after_claim`, `after_retag`,
-`after_table_stats`, `after_column_stats`, `after_change_record`, and
-`after_publication`. The setting is hidden from `SHOW ALL` and the sample
-configuration and must remain `off` outside controlled validation tests.
-
-- **Default**: `off`
-- **Access**: Superuser by default; on PostgreSQL 15 and later, a superuser can
-  delegate access with `GRANT SET ON PARAMETER
-  ducklake.test_native_writer_fault TO role_name`
-
-### `ducklake.test_native_writer_force_client_retry_before_rebase`
-
-Test-only switch for the native writer: when a publication finds that another
-snapshot was committed since the statement started, fail the statement so the
-client has to retry it, instead of rebasing. Hidden from `SHOW ALL` and the
-sample configuration; must remain `off` outside controlled validation tests.
-
-- **Default**: `off`
-- **Access**: Superuser by default, as for `ducklake.test_native_writer_fault`
+- `INSERT` into a table with PostgreSQL triggers, rules, or row-level
+  security is rejected. Source relation permissions are enforced recursively,
+  and source row-level security is rejected, because DuckDB cannot preserve
+  those PostgreSQL-only semantics.
+- Prepared `INSERT ... SELECT UNNEST($n)` parameters are bound when the plan
+  executes, including generic plans. Multiple target-list `UNNEST` calls run
+  in lockstep to the longest array and NULL-pad shorter, empty, or NULL
+  arrays; an all-empty batch publishes no snapshot. A multidimensional array
+  parameter is rejected.
+- `COPY ... FROM` into a DuckLake table without a volatile buffer is rejected;
+  see [Statements the worker cannot run](shared_worker.md#statements-the-worker-cannot-run).
 
 ### `ducklake.enable_metadata_sync`
 
@@ -404,6 +334,8 @@ Set via `CALL ducklake.set_option(name, value [, scope])`. The optional `scope` 
 
 These options are managed by the DuckLake catalog and stored in metadata tables, not in `postgresql.conf`.
 
+A change takes effect in the session that made it at once and in other sessions with their first statement after it commits; a session whose open transaction has already written to a DuckLake table keeps the old value until that transaction ends.
+
 ### `auto_compact`
 
 Whether a table is targeted when compaction runs without a specific table argument (e.g. by the background maintenance worker).
@@ -441,7 +373,7 @@ The stored path is never changed for an existing catalog, and files are never mo
 - **`ALTER DATABASE ... RENAME`** changes nothing: the directory is named after the oid.
 - **`DROP DATABASE`** leaves the directory behind. Note the oid (`SELECT oid FROM pg_database WHERE datname = ...`) before dropping and remove `pg_ducklake/<oid>` afterwards. `DROP EXTENSION` and `DROP TABLE` leave files behind as well, like any DuckLake table that is dropped before its files are cleaned up.
 - **`CREATE DATABASE ... TEMPLATE`** of a database with DuckLake tables is not supported. The default `WAL_LOG` strategy fails; with `STRATEGY file_copy` the copy's catalog points at the directory of its template and the two databases share data files without knowing of each other. Orphan cleanup then refuses to run in both, and roles of the copy without the file roles cannot read its tables until the template's directory is in `ducklake.allowed_directories`; but when one of them drops a table or expires snapshots and cleans up old files, the files are gone for the other as well.
-- **`pg_dump`** does not dump the catalog: restoring creates a new catalog with the data path of the database it is restored into and loads the rows again, without their snapshot history.
+- **`pg_dump`** does not dump the catalog: restoring creates a new catalog with the data path of the database it is restored into, without the snapshot history. The rows of DuckLake tables are not restored: the dump loads them with `COPY FROM`, which DuckLake tables reject, and `pg_dump --inserts` fails on DuckLake tables.
 - **`pg_upgrade`**, a base backup and a physical standby carry the catalog as it is, with the absolute path it has stored. `pg_upgrade` does not copy the `pg_ducklake` directory: the upgraded catalog keeps pointing into the old data directory, which is outside the DuckLake data directories of the new cluster until it is listed in `ducklake.allowed_directories`, and must not be deleted.
 
 `ducklake.cleanup_orphaned_files()` deletes every data file below the data path that the catalog does not know. It refuses to do so (SQLSTATE `55000`) where another database of the cluster may store files below the same path, since those would be deleted too:

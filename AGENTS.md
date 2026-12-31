@@ -23,7 +23,7 @@ src/planner/    planner hook body, CustomScan node, SQL deparser, subscripts
 src/types/      PostgreSQL <-> DuckDB type conversion, DuckLake types, detoast
 src/catalog/    PostgreSQL-facing objects: table AM and DDL, catalog sync,
                 table options, fdw, secrets, SQL functions
-src/write/      direct insert (native writer), volatile buffer
+src/write/      volatile buffer
 src/pg/         thin PostgreSQL wrappers and guards
 src/vendor/     vendored PostgreSQL files; not formatted, keep close to upstream
 ```

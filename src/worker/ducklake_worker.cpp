@@ -27,7 +27,6 @@
 #include "pgducklake/worker/order_pushdown_optimizer.hpp"
 #include "pgducklake/worker/postgres_scan.hpp"
 #include "pgducklake/worker/worker_protocol.hpp"
-#include "pgducklake/write/direct_insert.hpp"
 
 #include <cerrno>
 #include <deque>
@@ -79,6 +78,7 @@ extern "C" {
 #include "access/xact.h"
 #include "access/xlog.h"
 #include "catalog/namespace.h"
+#include "commands/trigger.h"
 #include "funcapi.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
@@ -1562,6 +1562,12 @@ ResetWorkerSession() {
 /* The extension may have been dropped; an open worker transaction keeps its attach until it ends. */
 static bool worker_catalog_dropped = false;
 
+/* The options generation this backend's attach has loaded. */
+static uint64_t attach_options_generation = 0;
+/* This transaction wrote ducklake.ducklake_metadata; `directly`: not through this backend's attach. */
+static bool options_written = false;
+static bool options_written_directly = false;
+
 void
 InvalidateWorkerCatalog() {
 	worker_catalog_dropped = true;
@@ -1579,8 +1585,10 @@ WorkerFrame(std::string sql, bool check_table_path = false, bool ends_transactio
 	if (!worker_transaction_open && !ends_transaction) {
 		// Resolves the schema, so that its invalidation is recognized from here on.
 		DucklakeNamespaceOid();
-		if (worker_catalog_dropped) {
+		uint64_t options_generation = OptionsGeneration();
+		if (worker_catalog_dropped || options_generation != attach_options_generation) {
 			worker_catalog_dropped = false;
+			attach_options_generation = options_generation;
 			worker_catalog_stale = true;
 		}
 	}
@@ -1669,7 +1677,6 @@ CommitWorkerTransaction() {
 	result->Schema();
 	while (result->Fetch()) {
 	}
-	ResetDirectInsertCaches();
 }
 
 void
@@ -1694,7 +1701,16 @@ WorkerXactCallback(XactEvent event, void *) {
 	if (event == XACT_EVENT_ABORT && dispatched_after_write) {
 		backend_catalog_generation++;
 	}
+	if (event == XACT_EVENT_COMMIT && options_written) {
+		uint64_t generation = OptionsGeneration(true);
+		// The attach that made the only change since it loaded the options has them.
+		if (!options_written_directly && generation == attach_options_generation + 1) {
+			attach_options_generation = generation;
+		}
+	}
 	if (event == XACT_EVENT_ABORT || event == XACT_EVENT_COMMIT) {
+		options_written = false;
+		options_written_directly = false;
 		// Their cursors went with the transaction.
 		dropped_dispatches.clear();
 		serving_request = false;
@@ -1795,13 +1811,24 @@ extern "C" {
  * entry point: it is a ducklake_only_function SQL stub the planner rewrites
  * (DucklakeFunctionName) to DuckDB's query() table function.
  */
+/* Row trigger on ducklake.ducklake_metadata: the commit of this transaction makes other sessions attach again. */
+PG_FUNCTION_INFO_V1(ducklake_options_trigger);
+Datum
+ducklake_options_trigger(PG_FUNCTION_ARGS) {
+	if (!CALLED_AS_TRIGGER(fcinfo)) {
+		elog(ERROR, "not fired by trigger manager");
+	}
+	pgducklake::options_written = true;
+	pgducklake::options_written_directly |= !pgducklake::serving_request;
+	return (Datum)0;
+}
+
 PG_FUNCTION_INFO_V1(ducklake_recycle_ddb);
 Datum
 ducklake_recycle_ddb(PG_FUNCTION_ARGS) {
 	// The worker connection may hold a DuckDB transaction tied to the current PG transaction.
 	PreventInTransactionBlock(true, "ducklake.recycle_ddb()");
 	pgducklake::ResetWorkerSession();
-	pgducklake::ResetDirectInsertCaches();
 	PG_RETURN_VOID();
 }
 

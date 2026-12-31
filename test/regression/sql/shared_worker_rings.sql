@@ -23,9 +23,7 @@ BEGIN
 END $$;
 
 -- A commit whose metadata SQL carries megabytes of inlined rows.
-SET ducklake.enable_direct_insert = off;
 INSERT INTO swr_lake VALUES (4, repeat('four', 500000)), (5, repeat('five', 300000));
-RESET ducklake.enable_direct_insert;
 SELECT id, length(v), md5(v) FROM swr_lake WHERE id > 3 ORDER BY id;
 SELECT md5(repeat('four', 500000)) AS four, md5(repeat('five', 300000)) AS five;
 

@@ -39,6 +39,7 @@ extern "C" {
 #include "catalog/namespace.h"
 #include "catalog/pg_proc.h"
 #include "fmgr.h"
+#include "nodes/execnodes.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
@@ -47,6 +48,10 @@ extern "C" {
 namespace pgducklake {
 
 using namespace duckdb;
+
+// Deprecated: creating an inlined data table ahead of the first insert. Released SQL scripts create it as a
+// passthrough function, so it is never routed and its stubs return nothing.
+static const char *const DEPRECATED_ENSURE_INLINED = "ensure_inlined_data_table";
 
 // True for ducklake-schema objects with prosrc='ducklake_only_function'. The
 // cached schema OID is checked first so the prosrc read is skipped for the many
@@ -59,7 +64,8 @@ IsDucklakeOnlyFunction(Oid funcid) {
 	HeapTuple tp = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
 	if (!HeapTupleIsValid(tp))
 		return false;
-	if (((Form_pg_proc)GETSTRUCT(tp))->pronamespace != ducklake_nsp) {
+	Form_pg_proc proc = (Form_pg_proc)GETSTRUCT(tp);
+	if (proc->pronamespace != ducklake_nsp || std::strcmp(NameStr(proc->proname), DEPRECATED_ENSURE_INLINED) == 0) {
 		ReleaseSysCache(tp);
 		return false;
 	}
@@ -82,7 +88,27 @@ IsDucklakeOnlyFunction(Oid funcid) {
 
 extern "C" {
 
+static Datum
+EmptySet(FunctionCallInfo fcinfo) {
+	ReturnSetInfo *rsinfo = (ReturnSetInfo *)fcinfo->resultinfo;
+	if (!rsinfo || !IsA(rsinfo, ReturnSetInfo) || !(rsinfo->allowedModes & SFRM_Materialize)) {
+		ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+		                errmsg("set-valued function called in context that cannot accept a set")));
+	}
+	rsinfo->returnMode = SFRM_Materialize;
+	return (Datum)0;
+}
+
+static bool
+IsDeprecatedEnsureInlined(FunctionCallInfo fcinfo) {
+	char *name = get_func_name(fcinfo->flinfo->fn_oid);
+	return name && std::strcmp(name, pgducklake::DEPRECATED_ENSURE_INLINED) == 0;
+}
+
 DECLARE_PG_FUNCTION(ducklake_only_function) {
+	if (IsDeprecatedEnsureInlined(fcinfo)) {
+		return EmptySet(fcinfo);
+	}
 	char *name = DatumGetCString(DirectFunctionCall1(regprocout, ObjectIdGetDatum(fcinfo->flinfo->fn_oid)));
 	elog(ERROR, "'%s' only works with DuckDB execution", name);
 }
@@ -91,10 +117,39 @@ DECLARE_PG_FUNCTION(ducklake_only_function) {
 // (schema_name, table_name) form before routing, so firing means the rewrite
 // was missed.
 DECLARE_PG_FUNCTION(ducklake_function_mapping) {
+	if (IsDeprecatedEnsureInlined(fcinfo)) {
+		return EmptySet(fcinfo);
+	}
 	ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR), errmsg("regclass function was not rewritten by planner hook"),
 	                errhint("Use the (schema_name text, table_name text) form "
 	                        "for dynamic table references.")));
 	PG_RETURN_NULL();
+}
+
+// Statistics functions of the removed native writer. Released SQL scripts create them, so they stay and report
+// nothing.
+PG_FUNCTION_INFO_V1(ducklake_direct_insert_stats);
+Datum
+ducklake_direct_insert_stats(PG_FUNCTION_ARGS) {
+	return EmptySet(fcinfo);
+}
+
+PG_FUNCTION_INFO_V1(ducklake_reset_direct_insert_stats);
+Datum
+ducklake_reset_direct_insert_stats(PG_FUNCTION_ARGS) {
+	PG_RETURN_VOID();
+}
+
+PG_FUNCTION_INFO_V1(ducklake_native_writer_stats);
+Datum
+ducklake_native_writer_stats(PG_FUNCTION_ARGS) {
+	return EmptySet(fcinfo);
+}
+
+PG_FUNCTION_INFO_V1(ducklake_reset_native_writer_stats);
+Datum
+ducklake_reset_native_writer_stats(PG_FUNCTION_ARGS) {
+	PG_RETURN_VOID();
 }
 }
 
@@ -119,8 +174,6 @@ static const DefaultTableMacro pgducklake_wrapper_macros[] = {
   {DEFAULT_SCHEMA, "expire_snapshots", {nullptr}, {{nullptr, nullptr}},
    "FROM ducklake_expire_snapshots(pgducklake_catalog())"},
   // table-scoped functions
-  {DEFAULT_SCHEMA, "ensure_inlined_data_table", {"schema_name", "table_name", nullptr}, {{nullptr, nullptr}},
-   "FROM ducklake_ensure_inlined_table(pgducklake_catalog(), schema_name, table_name)"},
   {DEFAULT_SCHEMA, "list_files", {"schema_name", "table_name", nullptr}, {{nullptr, nullptr}},
    "FROM ducklake_list_files(pgducklake_catalog(), table_name, schema => schema_name)"},
   // data change feed function with concrete rowid/snapshot_id output columns

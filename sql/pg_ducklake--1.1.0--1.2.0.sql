@@ -166,3 +166,28 @@ CREATE CONSTRAINT TRIGGER ducklake_snapshot_sync_trigger
     FOR EACH ROW
     WHEN (NOT ducklake._in_local_commit())
     EXECUTE FUNCTION ducklake._snapshot_trigger();
+
+-- ============================================================
+-- DuckLake options
+-- ============================================================
+-- Each session loads the DuckLake options (ducklake.set_option) once. A row
+-- trigger on ducklake.ducklake_metadata, where they are stored, notes that the
+-- transaction changed one; once it commits, every other session loads the
+-- options again with its next statement, or after its open transaction if that
+-- has written to a DuckLake table.
+CREATE FUNCTION ducklake._options_trigger()
+    RETURNS trigger
+    AS 'MODULE_PATHNAME', 'ducklake_options_trigger'
+    LANGUAGE C;
+
+CREATE TRIGGER ducklake_options_trigger
+    AFTER INSERT OR UPDATE OR DELETE ON ducklake.ducklake_metadata
+    FOR EACH ROW
+    EXECUTE FUNCTION ducklake._options_trigger();
+
+-- Deprecated: the native writer (direct insert) was removed in 1.2.0.
+-- ducklake.direct_insert_stats() and ducklake.native_writer_stats() return no
+-- rows; ducklake.reset_direct_insert_stats() and
+-- ducklake.reset_native_writer_stats() do nothing.
+-- ducklake.ensure_inlined_data_table() does nothing and returns no rows: the
+-- inlined data table is created by the first insert.
