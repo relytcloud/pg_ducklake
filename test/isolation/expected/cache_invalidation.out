@@ -1,0 +1,61 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1_first_insert s2_alter s1_insert s1_inlined
+step s1_first_insert: INSERT INTO ci_inlined VALUES (1, 'one');
+step s2_alter: ALTER TABLE ci_inlined ADD COLUMN extra int;
+step s1_insert: INSERT INTO ci_inlined VALUES (2, 'two', 3);
+step s1_inlined: SELECT * FROM ci_inlined ORDER BY id;
+id|val|extra
+--+---+-----
+ 1|one|     
+ 2|two|    3
+(2 rows)
+
+
+starting permutation: s1_variant s1_shape s1_foreign s2_drop s2_create s2_option s2_variant s2_variant_row s2_shape s2_shape_row s2_inlined s2_server s2_foreign s1_variant s1_shape s1_foreign
+step s1_variant: SELECT v ->> 0 AS v0 FROM ci_variant;
+v0    
+------
+before
+(1 row)
+
+step s1_shape: SELECT * FROM ci_shape;
+a|b     
+-+------
+1|before
+(1 row)
+
+step s1_foreign: SELECT count(*) FROM ci_foreign;
+count
+-----
+    1
+(1 row)
+
+step s2_drop: DROP EXTENSION pg_ducklake CASCADE;
+step s2_create: CREATE EXTENSION pg_ducklake;
+step s2_option: CALL ducklake.set_option('data_inlining_row_limit', 100);
+step s2_variant: CREATE TABLE ci_variant (v ducklake.variant) USING ducklake;
+step s2_variant_row: INSERT INTO ci_variant VALUES ('["after"]');
+step s2_shape: CREATE TABLE ci_shape (a text, b int) USING ducklake;
+step s2_shape_row: INSERT INTO ci_shape VALUES ('after', 2);
+step s2_inlined: CREATE TABLE ci_inlined (id int, val text) USING ducklake;
+step s2_server: CREATE SERVER ci_server FOREIGN DATA WRAPPER ducklake_fdw OPTIONS (dbname 'isolation_regression', metadata_schema 'ducklake');
+step s2_foreign: CREATE FOREIGN TABLE ci_foreign () SERVER ci_server OPTIONS (table_name 'ci_shape');
+step s1_variant: SELECT v ->> 0 AS v0 FROM ci_variant;
+v0   
+-----
+after
+(1 row)
+
+step s1_shape: SELECT * FROM ci_shape;
+a    |b
+-----+-
+after|2
+(1 row)
+
+step s1_foreign: SELECT count(*) FROM ci_foreign;
+count
+-----
+    1
+(1 row)
+

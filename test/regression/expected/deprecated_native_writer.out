@@ -1,0 +1,90 @@
+-- The settings and functions of the removed native writer are still accepted and do nothing.
+SELECT name, setting, unit, context, vartype, min_val, max_val, short_desc
+FROM pg_settings
+WHERE name = 'ducklake.enable_direct_insert' OR name LIKE 'ducklake.native\_writer\_%'
+ORDER BY name;
+                       name                        | setting | unit |  context   | vartype | min_val | max_val |         short_desc         
+---------------------------------------------------+---------+------+------------+---------+---------+---------+----------------------------
+ ducklake.enable_direct_insert                     | on      |      | user       | bool    |         |         | Deprecated: has no effect.
+ ducklake.native_writer_max_retry_count            | 10      |      | user       | integer | 0       | 1000    | Deprecated: has no effect.
+ ducklake.native_writer_reservation_queue          | on      |      | user       | bool    |         |         | Deprecated: has no effect.
+ ducklake.native_writer_reservation_queue_capacity | 256     |      | postmaster | integer | 1       | 256     | Deprecated: has no effect.
+ ducklake.native_writer_reservation_queue_wait_ms  | 10      | ms   | user       | integer | 0       | 60000   | Deprecated: has no effect.
+ ducklake.native_writer_retry_backoff              | 1.5     |      | user       | real    | 1       | 100     | Deprecated: has no effect.
+ ducklake.native_writer_retry_wait_ms              | 1       | ms   | user       | integer | 0       | 60000   | Deprecated: has no effect.
+(7 rows)
+
+SET ducklake.enable_direct_insert = off;
+SET ducklake.native_writer_reservation_queue = off;
+SET ducklake.native_writer_reservation_queue_wait_ms = 25;
+SET ducklake.native_writer_max_retry_count = 20;
+SET ducklake.native_writer_retry_wait_ms = 5;
+SET ducklake.native_writer_retry_backoff = 2;
+SELECT name, setting FROM pg_settings
+WHERE name = 'ducklake.enable_direct_insert' OR name LIKE 'ducklake.native\_writer\_%'
+ORDER BY name;
+                       name                        | setting 
+---------------------------------------------------+---------
+ ducklake.enable_direct_insert                     | off
+ ducklake.native_writer_max_retry_count            | 20
+ ducklake.native_writer_reservation_queue          | off
+ ducklake.native_writer_reservation_queue_capacity | 256
+ ducklake.native_writer_reservation_queue_wait_ms  | 25
+ ducklake.native_writer_retry_backoff              | 2
+ ducklake.native_writer_retry_wait_ms              | 5
+(7 rows)
+
+CREATE TABLE deprecated_nw (id int, v text) USING ducklake;
+SELECT * FROM ducklake.ensure_inlined_data_table('deprecated_nw'::regclass);
+ ensure_inlined_data_table 
+---------------------------
+(0 rows)
+
+SELECT * FROM ducklake.ensure_inlined_data_table('public', 'deprecated_nw');
+ ensure_inlined_data_table 
+---------------------------
+(0 rows)
+
+CALL ducklake.set_option('data_inlining_row_limit', 100);
+INSERT INTO deprecated_nw VALUES (1, 'values');
+PREPARE deprecated_nw_unnest (int[], text[]) AS
+INSERT INTO deprecated_nw SELECT unnest($1), unnest($2);
+EXECUTE deprecated_nw_unnest(ARRAY[2], ARRAY['unnest']);
+DEALLOCATE deprecated_nw_unnest;
+SELECT * FROM deprecated_nw ORDER BY id;
+ id |   v    
+----+--------
+  1 | values
+  2 | unnest
+(2 rows)
+
+DROP TABLE deprecated_nw;
+CALL ducklake.set_option('data_inlining_row_limit', 0);
+SELECT * FROM ducklake.direct_insert_stats();
+ pattern | reason | count 
+---------+--------+-------
+(0 rows)
+
+SELECT * FROM ducklake.native_writer_stats();
+ event | count 
+-------+-------
+(0 rows)
+
+SELECT ducklake.reset_direct_insert_stats();
+ reset_direct_insert_stats 
+---------------------------
+ 
+(1 row)
+
+SELECT ducklake.reset_native_writer_stats();
+ reset_native_writer_stats 
+---------------------------
+ 
+(1 row)
+
+RESET ducklake.enable_direct_insert;
+RESET ducklake.native_writer_reservation_queue;
+RESET ducklake.native_writer_reservation_queue_wait_ms;
+RESET ducklake.native_writer_max_retry_count;
+RESET ducklake.native_writer_retry_wait_ms;
+RESET ducklake.native_writer_retry_backoff;

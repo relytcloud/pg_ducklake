@@ -1,0 +1,114 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s2_insert s2_rows s1_inline s2_insert s1_insert s2_rows
+step s2_insert: INSERT INTO iso_option_t VALUES (1);
+step s2_rows: 
+  SELECT (SELECT count(*) FROM iso_option_t) AS total, coalesce(sum(ddf.record_count), 0) AS in_files
+  FROM ducklake.ducklake_data_file ddf
+  JOIN ducklake.ducklake_table dt ON ddf.table_id = dt.table_id
+  WHERE dt.table_name = 'iso_option_t' AND dt.end_snapshot IS NULL;
+
+total|in_files
+-----+--------
+    1|       1
+(1 row)
+
+step s1_inline: CALL ducklake.set_option('data_inlining_row_limit', 100);
+step s2_insert: INSERT INTO iso_option_t VALUES (1);
+step s1_insert: INSERT INTO iso_option_t VALUES (10);
+step s2_rows: 
+  SELECT (SELECT count(*) FROM iso_option_t) AS total, coalesce(sum(ddf.record_count), 0) AS in_files
+  FROM ducklake.ducklake_data_file ddf
+  JOIN ducklake.ducklake_table dt ON ddf.table_id = dt.table_id
+  WHERE dt.table_name = 'iso_option_t' AND dt.end_snapshot IS NULL;
+
+total|in_files
+-----+--------
+    3|       1
+(1 row)
+
+
+starting permutation: s2_insert s1_begin s1_inline s2_insert s2_rows s1_commit s2_insert s2_rows
+step s2_insert: INSERT INTO iso_option_t VALUES (1);
+step s1_begin: BEGIN;
+step s1_inline: CALL ducklake.set_option('data_inlining_row_limit', 100);
+step s2_insert: INSERT INTO iso_option_t VALUES (1);
+step s2_rows: 
+  SELECT (SELECT count(*) FROM iso_option_t) AS total, coalesce(sum(ddf.record_count), 0) AS in_files
+  FROM ducklake.ducklake_data_file ddf
+  JOIN ducklake.ducklake_table dt ON ddf.table_id = dt.table_id
+  WHERE dt.table_name = 'iso_option_t' AND dt.end_snapshot IS NULL;
+
+total|in_files
+-----+--------
+    2|       2
+(1 row)
+
+step s1_commit: COMMIT;
+step s2_insert: INSERT INTO iso_option_t VALUES (1);
+step s2_rows: 
+  SELECT (SELECT count(*) FROM iso_option_t) AS total, coalesce(sum(ddf.record_count), 0) AS in_files
+  FROM ducklake.ducklake_data_file ddf
+  JOIN ducklake.ducklake_table dt ON ddf.table_id = dt.table_id
+  WHERE dt.table_name = 'iso_option_t' AND dt.end_snapshot IS NULL;
+
+total|in_files
+-----+--------
+    3|       2
+(1 row)
+
+
+starting permutation: s2_begin s2_insert s1_inline s2_insert s2_commit s2_rows s2_insert s2_rows
+step s2_begin: BEGIN;
+step s2_insert: INSERT INTO iso_option_t VALUES (1);
+step s1_inline: CALL ducklake.set_option('data_inlining_row_limit', 100);
+step s2_insert: INSERT INTO iso_option_t VALUES (1);
+step s2_commit: COMMIT;
+step s2_rows: 
+  SELECT (SELECT count(*) FROM iso_option_t) AS total, coalesce(sum(ddf.record_count), 0) AS in_files
+  FROM ducklake.ducklake_data_file ddf
+  JOIN ducklake.ducklake_table dt ON ddf.table_id = dt.table_id
+  WHERE dt.table_name = 'iso_option_t' AND dt.end_snapshot IS NULL;
+
+total|in_files
+-----+--------
+    2|       2
+(1 row)
+
+step s2_insert: INSERT INTO iso_option_t VALUES (1);
+step s2_rows: 
+  SELECT (SELECT count(*) FROM iso_option_t) AS total, coalesce(sum(ddf.record_count), 0) AS in_files
+  FROM ducklake.ducklake_data_file ddf
+  JOIN ducklake.ducklake_table dt ON ddf.table_id = dt.table_id
+  WHERE dt.table_name = 'iso_option_t' AND dt.end_snapshot IS NULL;
+
+total|in_files
+-----+--------
+    3|       2
+(1 row)
+
+
+starting permutation: s2_insert s1_begin s1_inline s1_rollback s2_limit s2_insert s1_insert s2_rows
+step s2_insert: INSERT INTO iso_option_t VALUES (1);
+step s1_begin: BEGIN;
+step s1_inline: CALL ducklake.set_option('data_inlining_row_limit', 100);
+step s1_rollback: ROLLBACK;
+step s2_limit: SELECT value FROM ducklake.options() WHERE option_name = 'data_inlining_row_limit' AND scope = 'GLOBAL';
+value
+-----
+    0
+(1 row)
+
+step s2_insert: INSERT INTO iso_option_t VALUES (1);
+step s1_insert: INSERT INTO iso_option_t VALUES (10);
+step s2_rows: 
+  SELECT (SELECT count(*) FROM iso_option_t) AS total, coalesce(sum(ddf.record_count), 0) AS in_files
+  FROM ducklake.ducklake_data_file ddf
+  JOIN ducklake.ducklake_table dt ON ddf.table_id = dt.table_id
+  WHERE dt.table_name = 'iso_option_t' AND dt.end_snapshot IS NULL;
+
+total|in_files
+-----+--------
+    3|       3
+(1 row)
+

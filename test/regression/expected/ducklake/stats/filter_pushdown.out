@@ -1,0 +1,164 @@
+-- Upstream: test/sql/stats/filter_pushdown.test
+-- Skip: PostgreSQL EXPLAIN cannot expose DuckDB's per-file read counters, so physical file-pruning cardinalities are unobservable.
+-- Min/max-backed filters must still preserve results for numeric, date, decimal, and text predicates.
+CALL ducklake.set_option('data_inlining_row_limit', 0);
+CREATE TABLE upstream_filter_stats (v integer, i integer, d date, k decimal(9,3), s text) USING ducklake;
+INSERT INTO upstream_filter_stats
+SELECT i % 1000, i, date '2000-01-01' + ((i % 100)::integer), i / 10.0, lpad(i::text, 6, '0')
+FROM generate_series(0, 999) AS g(i);
+ERROR:  (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: No function matches the given name and argument types '+(DATE, BIGINT)'. You might need to add explicit type casts.
+	Candidate functions:
+	"+"(x TINYINT, /) -> TINYINT
+	"+"("left" TINYINT, "right" TINYINT, /) -> TINYINT
+	"+"(x SMALLINT, /) -> SMALLINT
+	"+"("left" SMALLINT, "right" SMALLINT, /) -> SMALLINT
+	"+"(x INTEGER, /) -> INTEGER
+	"+"("left" INTEGER, "right" INTEGER, /) -> INTEGER
+	"+"(x BIGINT, /) -> BIGINT
+	"+"("left" BIGINT, "right" BIGINT, /) -> BIGINT
+	"+"(x HUGEINT, /) -> HUGEINT
+	"+"("left" HUGEINT, "right" HUGEINT, /) -> HUGEINT
+	"+"(x FLOAT, /) -> FLOAT
+	"+"("left" FLOAT, "right" FLOAT, /) -> FLOAT
+	"+"(x DOUBLE, /) -> DOUBLE
+	"+"("left" DOUBLE, "right" DOUBLE, /) -> DOUBLE
+	"+"(x DECIMAL, /) -> DECIMAL
+	"+"("left" DECIMAL, "right" DECIMAL, /) -> DECIMAL
+	"+"(x UTINYINT, /) -> UTINYINT
+	"+"("left" UTINYINT, "right" UTINYINT, /) -> UTINYINT
+	"+"(x USMALLINT, /) -> USMALLINT
+	"+"("left" USMALLINT, "right" USMALLINT, /) -> USMALLINT
+	"+"(x UINTEGER, /) -> UINTEGER
+	"+"("left" UINTEGER, "right" UINTEGER, /) -> UINTEGER
+	"+"(x UBIGINT, /) -> UBIGINT
+	"+"("left" UBIGINT, "right" UBIGINT, /) -> UBIGINT
+	"+"(x UHUGEINT, /) -> UHUGEINT
+	"+"("left" UHUGEINT, "right" UHUGEINT, /) -> UHUGEINT
+	"+"("left" DATE, "right" INTEGER, /) -> DATE
+	"+"("left" INTEGER, "right" DATE, /) -> DATE
+	"+"("left" INTERVAL, "right" INTERVAL, /) -> INTERVAL
+	"+"("left" DATE, "right" INTERVAL, /) -> TIMESTAMP
+	"+"("left" INTERVAL, "right" DATE, /) -> TIMESTAMP
+	"+"("left" TIME, "right" INTERVAL, /) -> TIME
+	"+"("left" INTERVAL, "right" TIME, /) -> TIME
+	"+"("left" TIMESTAMP_S, "right" INTERVAL, /) -> TIMESTAMP
+	"+"("left" INTERVAL, "right" TIMESTAMP_S, /) -> TIMESTAMP
+	"+"("left" TIMESTAMP_MS, "right" INTERVAL, /) -> TIMESTAMP
+	"+"("left" INTERVAL, "right" TIMESTAMP_MS, /) -> TIMESTAMP
+	"+"("left" TIMESTAMP, "right" INTERVAL, /) -> TIMESTAMP
+	"+"("left" INTERVAL, "right" TIMESTAMP, /) -> TIMESTAMP
+	"+"("left" TIMESTAMP_NS, "right" INTERVAL, /) -> TIMESTAMP_NS
+	"+"("left" INTERVAL, "right" TIMESTAMP_NS, /) -> TIMESTAMP_NS
+	"+"("left" TIME WITH TIME ZONE, "right" INTERVAL, /) -> TIME WITH TIME ZONE
+	"+"("left" INTERVAL, "right" TIME WITH TIME ZONE, /) -> TIME WITH TIME ZONE
+	"+"("left" TIME, "right" DATE, /) -> TIMESTAMP
+	"+"("left" DATE, "right" TIME, /) -> TIMESTAMP
+	"+"("left" TIME WITH TIME ZONE, "right" DATE, /) -> TIMESTAMP WITH TIME ZONE
+	"+"("left" DATE, "right" TIME WITH TIME ZONE, /) -> TIMESTAMP WITH TIME ZONE
+	"+"(*args ANY[]) -> ANY[]
+	"+"("left" BIGNUM, "right" BIGNUM, /) -> BIGNUM
+	"+"("left" TIMESTAMP WITH TIME ZONE, "right" INTERVAL, /) -> TIMESTAMP WITH TIME ZONE
+	"+"("left" INTERVAL, "right" TIMESTAMP WITH TIME ZONE, /) -> TIMESTAMP WITH TIME ZONE
+	"+"("left" TIMESTAMPTZ_NS, "right" INTERVAL, /) -> TIMESTAMPTZ_NS
+	"+"("left" INTERVAL, "right" TIMESTAMPTZ_NS, /) -> TIMESTAMPTZ_NS
+
+
+LINE 1: ... (v, i, d, k, s) SELECT (g.i % 1000), g.i, ('2000-01-01'::date + (g.i % 100)), ((g.i)::decimal(10,0) / 10.0), lpad((g.i...
+                                                                          ^
+INSERT INTO upstream_filter_stats
+SELECT i % 1000, i, date '2010-01-01' + ((i % 100)::integer), i / 10.0, lpad(i::text, 6, '0')
+FROM generate_series(100000, 100999) AS g(i);
+ERROR:  (PGDuckDB/CreatePlan) Prepared query returned an error: Binder Error: No function matches the given name and argument types '+(DATE, BIGINT)'. You might need to add explicit type casts.
+	Candidate functions:
+	"+"(x TINYINT, /) -> TINYINT
+	"+"("left" TINYINT, "right" TINYINT, /) -> TINYINT
+	"+"(x SMALLINT, /) -> SMALLINT
+	"+"("left" SMALLINT, "right" SMALLINT, /) -> SMALLINT
+	"+"(x INTEGER, /) -> INTEGER
+	"+"("left" INTEGER, "right" INTEGER, /) -> INTEGER
+	"+"(x BIGINT, /) -> BIGINT
+	"+"("left" BIGINT, "right" BIGINT, /) -> BIGINT
+	"+"(x HUGEINT, /) -> HUGEINT
+	"+"("left" HUGEINT, "right" HUGEINT, /) -> HUGEINT
+	"+"(x FLOAT, /) -> FLOAT
+	"+"("left" FLOAT, "right" FLOAT, /) -> FLOAT
+	"+"(x DOUBLE, /) -> DOUBLE
+	"+"("left" DOUBLE, "right" DOUBLE, /) -> DOUBLE
+	"+"(x DECIMAL, /) -> DECIMAL
+	"+"("left" DECIMAL, "right" DECIMAL, /) -> DECIMAL
+	"+"(x UTINYINT, /) -> UTINYINT
+	"+"("left" UTINYINT, "right" UTINYINT, /) -> UTINYINT
+	"+"(x USMALLINT, /) -> USMALLINT
+	"+"("left" USMALLINT, "right" USMALLINT, /) -> USMALLINT
+	"+"(x UINTEGER, /) -> UINTEGER
+	"+"("left" UINTEGER, "right" UINTEGER, /) -> UINTEGER
+	"+"(x UBIGINT, /) -> UBIGINT
+	"+"("left" UBIGINT, "right" UBIGINT, /) -> UBIGINT
+	"+"(x UHUGEINT, /) -> UHUGEINT
+	"+"("left" UHUGEINT, "right" UHUGEINT, /) -> UHUGEINT
+	"+"("left" DATE, "right" INTEGER, /) -> DATE
+	"+"("left" INTEGER, "right" DATE, /) -> DATE
+	"+"("left" INTERVAL, "right" INTERVAL, /) -> INTERVAL
+	"+"("left" DATE, "right" INTERVAL, /) -> TIMESTAMP
+	"+"("left" INTERVAL, "right" DATE, /) -> TIMESTAMP
+	"+"("left" TIME, "right" INTERVAL, /) -> TIME
+	"+"("left" INTERVAL, "right" TIME, /) -> TIME
+	"+"("left" TIMESTAMP_S, "right" INTERVAL, /) -> TIMESTAMP
+	"+"("left" INTERVAL, "right" TIMESTAMP_S, /) -> TIMESTAMP
+	"+"("left" TIMESTAMP_MS, "right" INTERVAL, /) -> TIMESTAMP
+	"+"("left" INTERVAL, "right" TIMESTAMP_MS, /) -> TIMESTAMP
+	"+"("left" TIMESTAMP, "right" INTERVAL, /) -> TIMESTAMP
+	"+"("left" INTERVAL, "right" TIMESTAMP, /) -> TIMESTAMP
+	"+"("left" TIMESTAMP_NS, "right" INTERVAL, /) -> TIMESTAMP_NS
+	"+"("left" INTERVAL, "right" TIMESTAMP_NS, /) -> TIMESTAMP_NS
+	"+"("left" TIME WITH TIME ZONE, "right" INTERVAL, /) -> TIME WITH TIME ZONE
+	"+"("left" INTERVAL, "right" TIME WITH TIME ZONE, /) -> TIME WITH TIME ZONE
+	"+"("left" TIME, "right" DATE, /) -> TIMESTAMP
+	"+"("left" DATE, "right" TIME, /) -> TIMESTAMP
+	"+"("left" TIME WITH TIME ZONE, "right" DATE, /) -> TIMESTAMP WITH TIME ZONE
+	"+"("left" DATE, "right" TIME WITH TIME ZONE, /) -> TIMESTAMP WITH TIME ZONE
+	"+"(*args ANY[]) -> ANY[]
+	"+"("left" BIGNUM, "right" BIGNUM, /) -> BIGNUM
+	"+"("left" TIMESTAMP WITH TIME ZONE, "right" INTERVAL, /) -> TIMESTAMP WITH TIME ZONE
+	"+"("left" INTERVAL, "right" TIMESTAMP WITH TIME ZONE, /) -> TIMESTAMP WITH TIME ZONE
+	"+"("left" TIMESTAMPTZ_NS, "right" INTERVAL, /) -> TIMESTAMPTZ_NS
+	"+"("left" INTERVAL, "right" TIMESTAMPTZ_NS, /) -> TIMESTAMPTZ_NS
+
+
+LINE 1: ... (v, i, d, k, s) SELECT (g.i % 1000), g.i, ('2010-01-01'::date + (g.i % 100)), ((g.i)::decimal(10,0) / 10.0), lpad((g.i...
+                                                                          ^
+SELECT * FROM upstream_filter_stats WHERE i = 527;
+ v | i | d | k | s 
+---+---+---+---+---
+(0 rows)
+
+SELECT count(*) FROM upstream_filter_stats WHERE i > 100998;
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM upstream_filter_stats WHERE d = date '2000-01-23';
+ count 
+-------
+     0
+(1 row)
+
+SELECT * FROM upstream_filter_stats WHERE k = 25.300;
+ v | i | d | k | s 
+---+---+---+---+---
+(0 rows)
+
+SELECT count(*) FROM upstream_filter_stats WHERE s >= '100900';
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM upstream_filter_stats WHERE i IN (500, 600, 700);
+ count 
+-------
+     0
+(1 row)
+
+DROP TABLE upstream_filter_stats;

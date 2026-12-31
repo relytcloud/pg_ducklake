@@ -1,0 +1,285 @@
+-- An explicit cast to varchar(n) or char(n) truncates the string to n
+-- characters. DuckDB ignores the length of these types, so such a cast needs
+-- to be converted to an expression that truncates.
+CREATE TABLE string_length_cast_pg (id int, s varchar(12) COLLATE "C", tx text, c char(5), n int);
+INSERT INTO string_length_cast_pg VALUES
+    (1, 'one', 'hello world', 'ab', 12345),
+    (2, 'zlut', 'zlutoucky', 'zlut', -7),
+    (3, NULL, NULL, NULL, NULL),
+    (4, 'o', 'he  ', 'a  b', 0),
+    (5, 'ea', 'x', '', 5);
+CREATE TABLE string_length_cast (LIKE string_length_cast_pg) USING ducklake;
+INSERT INTO string_length_cast SELECT * FROM string_length_cast_pg;
+-- Compare the Postgres result with the DuckDB result for the same query.
+SELECT id, s::varchar(2) AS value FROM string_length_cast_pg ORDER BY id;
+ id | value 
+----+-------
+  1 | on
+  2 | zl
+  3 | 
+  4 | o
+  5 | ea
+(5 rows)
+
+SELECT id,
+       s::varchar(1) AS varchar_1,
+       tx::varchar(5) AS text_to_varchar,
+       c::varchar(3) AS char_to_varchar,
+       n::varchar(2) AS int_to_varchar,
+       (s || tx)::varchar(4) AS expression,
+       'abcdef'::varchar(2) AS constant,
+       ARRAY[tx, s]::varchar(2)[] AS array_constructor,
+       s::varchar(100) AS longer,
+       s::varchar AS unlimited
+FROM string_length_cast_pg ORDER BY id;
+ id | varchar_1 | text_to_varchar | char_to_varchar | int_to_varchar | expression | constant | array_constructor | longer | unlimited 
+----+-----------+-----------------+-----------------+----------------+------------+----------+-------------------+--------+-----------
+  1 | o         | hello           | ab              | 12             | oneh       | ab       | {he,on}           | one    | one
+  2 | z         | zluto           | zlu             | -7             | zlut       | ab       | {zl,zl}           | zlut   | zlut
+  3 |           |                 |                 |                |            | ab       | {NULL,NULL}       |        | 
+  4 | o         | he              | a               | 0              | ohe        | ab       | {he,o}            | o      | o
+  5 | e         | x               |                 | 5              | eax        | ab       | {x,ea}            | ea     | ea
+(5 rows)
+
+SELECT id,
+       tx::char(3) AS text_to_char,
+       s::char(2) AS varchar_to_char,
+       c::char(3) AS char_to_char,
+       n::char(2) AS int_to_char,
+       'abcdef'::char(2) AS constant,
+       tx::char AS char_1
+FROM string_length_cast_pg ORDER BY id;
+ id | text_to_char | varchar_to_char | char_to_char | int_to_char | constant | char_1 
+----+--------------+-----------------+--------------+-------------+----------+--------
+  1 | hel          | on              | ab           | 12          | ab       | h
+  2 | zlu          | zl              | zlu          | -7          | ab       | z
+  3 |              |                 |              |             | ab       | 
+  4 | he           | o               | a            | 0           | ab       | h
+  5 | x            | ea              |              | 5           | ab       | x
+(5 rows)
+
+SELECT id, s::varchar(2) AS value FROM string_length_cast ORDER BY id;
+ id | value 
+----+-------
+  1 | on
+  2 | zl
+  3 | 
+  4 | o
+  5 | ea
+(5 rows)
+
+SELECT id,
+       s::varchar(1) AS varchar_1,
+       tx::varchar(5) AS text_to_varchar,
+       c::varchar(3) AS char_to_varchar,
+       n::varchar(2) AS int_to_varchar,
+       (s || tx)::varchar(4) AS expression,
+       'abcdef'::varchar(2) AS constant,
+       ARRAY[tx, s]::varchar(2)[] AS array_constructor,
+       s::varchar(100) AS longer,
+       s::varchar AS unlimited
+FROM string_length_cast ORDER BY id;
+ id | varchar_1 | text_to_varchar | char_to_varchar | int_to_varchar | expression | constant | array_constructor | longer | unlimited 
+----+-----------+-----------------+-----------------+----------------+------------+----------+-------------------+--------+-----------
+  1 | o         | hello           | ab              | 12             | oneh       | ab       | {he,on}           | one    | one
+  2 | z         | zluto           | zlu             | -7             | zlut       | ab       | {zl,zl}           | zlut   | zlut
+  3 |           |                 |                 |                |            | ab       | {NULL,NULL}       |        | 
+  4 | o         | he              | a               | 0              | ohe        | ab       | {he,o}            | o      | o
+  5 | e         | x               |                 | 5              | eax        | ab       | {x,ea}            | ea     | ea
+(5 rows)
+
+SELECT id,
+       tx::char(3) AS text_to_char,
+       s::char(2) AS varchar_to_char,
+       c::char(3) AS char_to_char,
+       n::char(2) AS int_to_char,
+       'abcdef'::char(2) AS constant,
+       tx::char AS char_1
+FROM string_length_cast ORDER BY id;
+ id | text_to_char | varchar_to_char | char_to_char | int_to_char | constant | char_1 
+----+--------------+-----------------+--------------+-------------+----------+--------
+  1 | hel          | on              | ab           | 12          | ab       | h
+  2 | zlu          | zl              | zlu          | -7          | ab       | z
+  3 |              |                 |              |             | ab       | 
+  4 | he           | o               | a            | 0           | ab       | h
+  5 | x            | ea              |              | 5           | ab       | x
+(5 rows)
+
+-- The truncated value is the one that the rest of the query uses
+SELECT id FROM string_length_cast_pg WHERE tx::varchar(2) = 'he' ORDER BY id;
+ id 
+----
+  1
+  4
+(2 rows)
+
+SELECT s::varchar(1) AS prefix, count(*) FROM string_length_cast_pg GROUP BY s::varchar(1) ORDER BY 1;
+ prefix | count 
+--------+-------
+ e      |     1
+ o      |     2
+ z      |     1
+        |     1
+(4 rows)
+
+SELECT id, length(tx::varchar(3)) AS length, tx::varchar(3) || '|' AS varchar_concat, tx::char(3) || '|' AS char_concat,
+       reverse(tx::varchar(4))::varchar(2) AS nested
+FROM string_length_cast_pg ORDER BY id;
+ id | length | varchar_concat | char_concat | nested 
+----+--------+----------------+-------------+--------
+  1 |      3 | hel|           | hel|        | ll
+  2 |      3 | zlu|           | zlu|        | tu
+  3 |        |                |             | 
+  4 |      3 | he |           | he|         |   
+  5 |      1 | x|             | x|          | x
+(5 rows)
+
+SELECT id, tx::char(4) = tx::char(2) AS char_equal, tx::varchar(4) = tx::varchar(2) AS varchar_equal
+FROM string_length_cast_pg ORDER BY id;
+ id | char_equal | varchar_equal 
+----+------------+---------------
+  1 | f          | f
+  2 | f          | f
+  3 |            | 
+  4 | t          | f
+  5 | t          | t
+(5 rows)
+
+SELECT a.id, b.id FROM string_length_cast_pg a JOIN string_length_cast_pg b ON a.s::varchar(1) = b.tx::varchar(1)
+ORDER BY a.id, b.id;
+ id | id 
+----+----
+  2 |  2
+(1 row)
+
+SELECT DISTINCT tx::char(1) AS first FROM string_length_cast_pg ORDER BY 1;
+ first 
+-------
+ h
+ x
+ z
+ 
+(4 rows)
+
+SELECT id FROM string_length_cast WHERE tx::varchar(2) = 'he' ORDER BY id;
+ id 
+----
+  1
+  4
+(2 rows)
+
+SELECT s::varchar(1) AS prefix, count(*) FROM string_length_cast GROUP BY s::varchar(1) ORDER BY 1;
+ prefix | count 
+--------+-------
+ e      |     1
+ o      |     2
+ z      |     1
+        |     1
+(4 rows)
+
+SELECT id, length(tx::varchar(3)) AS length, tx::varchar(3) || '|' AS varchar_concat, tx::char(3) || '|' AS char_concat,
+       reverse(tx::varchar(4))::varchar(2) AS nested
+FROM string_length_cast ORDER BY id;
+ id | length | varchar_concat | char_concat | nested 
+----+--------+----------------+-------------+--------
+  1 |      3 | hel|           | hel|        | ll
+  2 |      3 | zlu|           | zlu|        | tu
+  3 |        |                |             | 
+  4 |      3 | he |           | he|         |   
+  5 |      1 | x|             | x|          | x
+(5 rows)
+
+SELECT id, tx::char(4) = tx::char(2) AS char_equal, tx::varchar(4) = tx::varchar(2) AS varchar_equal
+FROM string_length_cast ORDER BY id;
+ id | char_equal | varchar_equal 
+----+------------+---------------
+  1 | f          | f
+  2 | f          | f
+  3 |            | 
+  4 | t          | f
+  5 | t          | t
+(5 rows)
+
+SELECT a.id, b.id FROM string_length_cast a JOIN string_length_cast b ON a.s::varchar(1) = b.tx::varchar(1)
+ORDER BY a.id, b.id;
+ id | id 
+----+----
+  2 |  2
+(1 row)
+
+SELECT DISTINCT tx::char(1) AS first FROM string_length_cast ORDER BY 1;
+ first 
+-------
+ h
+ x
+ z
+ 
+(4 rows)
+
+-- The truncated value fits in a column of that type
+CREATE TABLE string_length_cast_target (id int, v varchar(2), c char(3));
+INSERT INTO string_length_cast_target SELECT id, tx::varchar(2), tx::char(3) FROM string_length_cast;
+SELECT id, v, c, octet_length(c) FROM string_length_cast_target ORDER BY id;
+ id | v  |  c  | octet_length 
+----+----+-----+--------------
+  1 | he | hel |            3
+  2 | zl | zlu |            3
+  3 |    |     |             
+  4 | he | he  |            3
+  5 | x  | x   |            3
+(5 rows)
+
+DROP TABLE string_length_cast_target;
+-- A DuckLake table stores the truncated value too
+CREATE TABLE string_length_cast_ducklake USING ducklake AS
+SELECT id, tx::varchar(2) AS v, tx::char(3) AS c FROM string_length_cast;
+SELECT * FROM string_length_cast_ducklake ORDER BY id;
+ id | v  |  c  
+----+----+-----
+  1 | he | hel
+  2 | zl | zlu
+  3 |    | 
+  4 | he | he 
+  5 | x  | x  
+(5 rows)
+
+SELECT id, v::varchar(1) AS v1, c::char(1) AS c1 FROM string_length_cast_ducklake WHERE v::varchar(1) = 'h' ORDER BY id;
+ id | v1 | c1 
+----+----+----
+  1 | h  | h
+  4 | h  | h
+(2 rows)
+
+DROP TABLE string_length_cast_ducklake;
+-- A prepared statement
+PREPARE string_length_cast_stmt AS
+SELECT id, s::varchar(2) AS v, tx::char(3) AS c FROM string_length_cast WHERE tx::varchar(1) <> 'x' ORDER BY id;
+EXECUTE string_length_cast_stmt;
+ id | v  |  c  
+----+----+-----
+  1 | on | hel
+  2 | zl | zlu
+  4 | o  | he 
+(3 rows)
+
+DEALLOCATE string_length_cast_stmt;
+-- The length counts characters, not bytes
+INSERT INTO string_length_cast_pg VALUES (6, U&'\017Elu\0165', U&'\017Elu\0165ou\010Dk\00FD', U&'\017Elu\0165', 1);
+INSERT INTO string_length_cast VALUES (6, U&'\017Elu\0165', U&'\017Elu\0165ou\010Dk\00FD', U&'\017Elu\0165', 1);
+SELECT length(s::varchar(1)) AS v1, length(tx::varchar(5)) AS v5, length(tx::char(3)) AS c3,
+       tx::varchar(4) = s::varchar(4) AS same_prefix
+FROM string_length_cast_pg WHERE id = 6;
+ v1 | v5 | c3 | same_prefix 
+----+----+----+-------------
+  1 |  5 |  3 | t
+(1 row)
+
+SELECT length(s::varchar(1)) AS v1, length(tx::varchar(5)) AS v5, length(tx::char(3)) AS c3,
+       tx::varchar(4) = s::varchar(4) AS same_prefix
+FROM string_length_cast WHERE id = 6;
+ v1 | v5 | c3 | same_prefix 
+----+----+----+-------------
+  1 |  5 |  3 | t
+(1 row)
+
+DROP TABLE string_length_cast, string_length_cast_pg;
