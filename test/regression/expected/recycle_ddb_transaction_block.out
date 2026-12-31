@@ -1,0 +1,13 @@
+-- ducklake.recycle_ddb() is refused inside a transaction block.
+BEGIN;
+CALL ducklake.recycle_ddb();
+ERROR:  ducklake.recycle_ddb() cannot run inside a transaction block
+ROLLBACK;
+-- The refusal is an ordinary error: the session goes on.
+CALL ducklake.recycle_ddb();
+SELECT 1 AS session_alive;
+ session_alive 
+---------------
+             1
+(1 row)
+

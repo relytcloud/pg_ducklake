@@ -1,0 +1,140 @@
+#pragma once
+
+#include "duckdb/common/exception.hpp"
+#include "duckdb/common/error_data.hpp"
+#include "duckdb.hpp"
+#include "pgducklake/pg/error_data.hpp"
+#include "pgducklake/pg/logger.hpp"
+
+#include <setjmp.h>
+#include <signal.h>
+
+#include "pgducklake/pg/cpp_only_file.hpp" // Must be last include.
+
+extern "C" {
+struct ErrorContextCallback;
+struct MemoryContextData;
+
+typedef struct MemoryContextData *MemoryContext;
+
+extern sigjmp_buf *PG_exception_stack;
+extern volatile uint32_t InterruptHoldoffCount;
+extern volatile uint32_t QueryCancelHoldoffCount;
+extern MemoryContext CurrentMemoryContext;
+extern ErrorContextCallback *error_context_stack;
+extern ErrorData *CopyErrorData();
+extern void FlushErrorState();
+extern void ProcessInterrupts(void);
+}
+
+namespace pgducklake {
+
+/*
+ * errfinish resets the interrupt holdoff counts before jumping to the handler, expecting an abort. The guards
+ * turn the error into an exception and continue, so they restore the counts from before the call.
+ */
+struct PgInterruptHoldoffState {
+	PgInterruptHoldoffState()
+	    : interrupt_holdoff_count(InterruptHoldoffCount), query_cancel_holdoff_count(QueryCancelHoldoffCount) {
+	}
+
+	void
+	Restore() const {
+		InterruptHoldoffCount = interrupt_holdoff_count;
+		QueryCancelHoldoffCount = query_cancel_holdoff_count;
+	}
+
+	uint32_t interrupt_holdoff_count;
+	uint32_t query_cancel_holdoff_count;
+};
+
+struct PgExceptionGuard {
+	PgExceptionGuard() : _save_exception_stack(PG_exception_stack), _save_context_stack(error_context_stack) {
+	}
+
+	~PgExceptionGuard() noexcept {
+		PG_exception_stack = _save_exception_stack;
+		error_context_stack = _save_context_stack;
+	}
+
+	sigjmp_buf *_save_exception_stack;
+	ErrorContextCallback *_save_context_stack;
+
+private:
+	PgExceptionGuard(const PgExceptionGuard &) = delete;
+	PgExceptionGuard &operator=(const PgExceptionGuard &) = delete;
+};
+
+// Call only on a thread that may enter PostgreSQL: a backend, or the DuckDB worker's main thread.
+template <typename Func, Func func, typename... FuncArgs>
+typename std::invoke_result<Func, FuncArgs...>::type
+__PostgresFunctionGuard__(const char *func_name, FuncArgs... args) {
+	MemoryContext ctx = CurrentMemoryContext;
+	PgInterruptHoldoffState holdoff_state;
+
+	{ // PG_TRY
+		PgExceptionGuard g;
+		sigjmp_buf _local_sigjmp_buf;
+		if (sigsetjmp(_local_sigjmp_buf, 0) == 0) {
+			PG_exception_stack = &_local_sigjmp_buf;
+			return func(std::forward<FuncArgs>(args)...);
+		}
+	}
+
+	CurrentMemoryContext = ctx;
+	holdoff_state.Restore();
+
+	ErrorData *edata = nullptr;
+	{ // PG_CATCH
+		PgExceptionGuard g;
+		sigjmp_buf _local_sigjmp_buf;
+		if (sigsetjmp(_local_sigjmp_buf, 0) == 0) {
+			PG_exception_stack = &_local_sigjmp_buf;
+
+			edata = CopyErrorData();
+			FlushErrorState();
+		} else {
+			throw duckdb::Exception(duckdb::ExceptionType::EXECUTOR, "Failed to extract Postgres error message");
+		}
+	} // PG_END_TRY
+
+	pgducklake::pg::ThrowAsDuckdbException(func_name, edata);
+}
+
+#define PostgresFunctionGuard(FUNC, ...)                                                                               \
+	pgducklake::__PostgresFunctionGuard__<decltype(&FUNC), &FUNC>(#FUNC, ##__VA_ARGS__)
+
+// Interrupts the query of a result DuckDB still executes; returns whether it did. Clear the interrupt
+// (ClientContext::ClearInterrupt) once the result is destroyed: DuckDB only resets it when the next query starts.
+template <typename Result>
+bool
+InterruptIfOpen(duckdb::ClientContext &context, Result &result) {
+	if (!result.IsOpen()) {
+		return false;
+	}
+	context.Interrupt();
+	return true;
+}
+
+/*
+ * Raises the error of the pending interrupt that ends the query (see pg::QueryInterruptPending) as an exception.
+ * Main thread only, and only after DuckDB stopped executing the query: a termination exits the process from here.
+ */
+[[noreturn]] void ThrowQueryInterrupt(const char *name);
+
+// Blocks all signals for the calling thread; threads it creates meanwhile inherit the mask.
+class ThreadSignalBlockGuard {
+public:
+	ThreadSignalBlockGuard(const ThreadSignalBlockGuard &) = delete;
+	ThreadSignalBlockGuard(ThreadSignalBlockGuard &&) = delete;
+	ThreadSignalBlockGuard &operator=(const ThreadSignalBlockGuard &) = delete;
+	ThreadSignalBlockGuard &operator=(ThreadSignalBlockGuard &&) = delete;
+
+	explicit ThreadSignalBlockGuard();
+	~ThreadSignalBlockGuard();
+
+private:
+	sigset_t _saved_set;
+};
+
+} // namespace pgducklake

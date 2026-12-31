@@ -1,0 +1,83 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1_begin s1_a s2_begin s2_same_snapshot s1_mirrored s1_commit s2_rollback s1_mirrored
+step s1_begin: BEGIN;
+step s1_a: SELECT ms_commit(1, 'ms_ext_a');
+ms_commit
+---------
+         
+(1 row)
+
+step s2_begin: BEGIN;
+step s2_same_snapshot: SELECT ms_commit(1, 'ms_ext_b'); <waiting ...>
+step s1_mirrored: SELECT relname FROM pg_class WHERE relname LIKE 'ms\_ext\_%' ORDER BY 1;
+relname
+-------
+(0 rows)
+
+step s1_commit: COMMIT;
+step s2_same_snapshot: <... completed>
+ERROR:  duplicate key value violates unique constraint "ducklake_snapshot_pkey"
+step s2_rollback: ROLLBACK;
+step s1_mirrored: SELECT relname FROM pg_class WHERE relname LIKE 'ms\_ext\_%' ORDER BY 1;
+relname 
+--------
+ms_ext_a
+(1 row)
+
+
+starting permutation: s1_begin s1_a s2_begin s2_same_snapshot s1_rollback s2_commit s1_mirrored
+step s1_begin: BEGIN;
+step s1_a: SELECT ms_commit(1, 'ms_ext_a');
+ms_commit
+---------
+         
+(1 row)
+
+step s2_begin: BEGIN;
+step s2_same_snapshot: SELECT ms_commit(1, 'ms_ext_b'); <waiting ...>
+step s1_rollback: ROLLBACK;
+step s2_same_snapshot: <... completed>
+ms_commit
+---------
+         
+(1 row)
+
+step s2_commit: COMMIT;
+step s1_mirrored: SELECT relname FROM pg_class WHERE relname LIKE 'ms\_ext\_%' ORDER BY 1;
+relname 
+--------
+ms_ext_b
+(1 row)
+
+
+starting permutation: s1_begin s1_a s2_begin s2_next_snapshot s2_commit s1_mirrored s1_commit s1_mirrored
+step s1_begin: BEGIN;
+step s1_a: SELECT ms_commit(1, 'ms_ext_a');
+ms_commit
+---------
+         
+(1 row)
+
+step s2_begin: BEGIN;
+step s2_next_snapshot: SELECT ms_commit(2, 'ms_ext_c');
+ms_commit
+---------
+         
+(1 row)
+
+step s2_commit: COMMIT;
+step s1_mirrored: SELECT relname FROM pg_class WHERE relname LIKE 'ms\_ext\_%' ORDER BY 1;
+relname 
+--------
+ms_ext_c
+(1 row)
+
+step s1_commit: COMMIT;
+step s1_mirrored: SELECT relname FROM pg_class WHERE relname LIKE 'ms\_ext\_%' ORDER BY 1;
+relname 
+--------
+ms_ext_a
+ms_ext_c
+(2 rows)
+

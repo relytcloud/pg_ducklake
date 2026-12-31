@@ -238,7 +238,7 @@ and the SQL files into the PG extension directory.
 
 **Wrong submodule commit** -- reset to what the branch expects:
 ```bash
-git -C "$(git rev-parse --show-toplevel)" submodule update duckdb pg_ducklake/third_party/ducklake
+git -C "$(git rev-parse --show-toplevel)" submodule update duckdb third_party/ducklake
 ```
 
 **PG configure fails** -- missing build deps:

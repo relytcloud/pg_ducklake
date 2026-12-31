@@ -1,0 +1,68 @@
+diff --git a/src/functions/ducklake_compaction_functions.cpp b/src/functions/ducklake_compaction_functions.cpp
+index f801e9aa..ef37679f 100644
+--- a/src/functions/ducklake_compaction_functions.cpp
++++ b/src/functions/ducklake_compaction_functions.cpp
+@@ -382,6 +382,7 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
+ 
+ 	// we have gathered all the candidate files per compaction group
+ 	// iterate over them to generate actual compaction commands
++	vector<pair<vector<DuckLakeCompactionFileEntry>, bool>> source_groups;
+ 	uint64_t compacted_files = 0;
+ 	for (auto &entry : candidates) {
+ 		auto &candidate_list = entry.second.candidate_files;
+@@ -427,10 +428,7 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
+ 				for (idx_t i = start_idx; i < compaction_idx; i++) {
+ 					compaction_files.push_back(std::move(files[candidate_list[i]]));
+ 				}
+-				auto command = GenerateCompactionCommand(std::move(compaction_files), bind_to_latest);
+-				if (command) {
+-					compactions.push_back(std::move(command));
+-				}
++				source_groups.emplace_back(std::move(compaction_files), bind_to_latest);
+ 				start_idx += compaction_file_count - 1;
+ 			}
+ 			compacted_files++;
+@@ -442,6 +440,26 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
+ 			break;
+ 		}
+ 	}
++
++	vector<idx_t> source_ids;
++	for (auto &group : source_groups) {
++		for (auto &file : group.first) {
++			source_ids.push_back(file.file.id.index);
++		}
++	}
++	auto held_back = metadata_manager.LockCompactionSources(table, snapshot, source_ids);
++	for (auto &group : source_groups) {
++		bool rewrite = std::none_of(group.first.begin(), group.first.end(), [&](const DuckLakeCompactionFileEntry &file) {
++			return held_back.count(file.file.id.index) > 0;
++		});
++		if (!rewrite) {
++			continue;
++		}
++		auto command = GenerateCompactionCommand(std::move(group.first), group.second);
++		if (command) {
++			compactions.push_back(std::move(command));
++		}
++	}
+ }
+ 
+ //! Whether the scan returns the sort columns as the latest table has them
+diff --git a/src/include/storage/ducklake_metadata_manager.hpp b/src/include/storage/ducklake_metadata_manager.hpp
+index 2aaca157..9a94cdac 100644
+--- a/src/include/storage/ducklake_metadata_manager.hpp
++++ b/src/include/storage/ducklake_metadata_manager.hpp
+@@ -401,6 +401,12 @@ public:
+ 	                         const FilterPushdownInfo *filter_info = nullptr);
+ 	//! Sets the schema version of the partition spec of the files written with an older spec
+ 	void SetPartitionSchemaVersions(DuckLakeTableEntry &table, vector<DuckLakeCompactionFileEntry> &files);
++	//! Lock the data files a compaction is about to rewrite against changes made outside DuckLake;
++	//! returns the ids of the files that must be left alone
++	virtual set<idx_t> LockCompactionSources(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
++	                                         const vector<idx_t> &data_file_ids) {
++		return set<idx_t>();
++	}
+ 	virtual vector<DuckLakeCompactionFileEntry> GetFilesForCompaction(DuckLakeTableEntry &table, CompactionType type,
+ 	                                                                  double deletion_threshold,
+ 	                                                                  DuckLakeSnapshot snapshot,
