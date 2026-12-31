@@ -22,6 +22,7 @@
 #include "pgducklake/worker/time_travel.hpp"
 
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -30,11 +31,12 @@
 #include <duckdb/catalog/default/default_functions.hpp>
 #include <duckdb/catalog/default/default_table_functions.hpp>
 #include <duckdb/common/local_file_system.hpp>
+#include <duckdb/common/sql_identifier.hpp>
+#include <duckdb/common/string_util.hpp>
 #include <duckdb/common/types/interval.hpp>
 #include <duckdb/common/types/timestamp.hpp>
 #include <duckdb/main/database.hpp>
 #include <duckdb/main/extension/extension_loader.hpp>
-#include <duckdb/parser/keyword_helper.hpp>
 #include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -118,15 +120,41 @@ DataFilePaths(FunctionCallInfo fcinfo, bool is_list) {
 	return paths;
 }
 
+// The spellings under which the catalog may know `file`; the first one is the same for all of them.
+static std::vector<std::string>
+FileSpellings(const std::string &file) {
+	static const std::vector<std::vector<std::string>> aliases = {{"s3://", "s3a://", "s3n://"}, {"gs://", "gcs://"}};
+	for (auto &schemes : aliases) {
+		for (auto &scheme : schemes) {
+			if (!StringUtil::StartsWith(file, scheme))
+				continue;
+			std::vector<std::string> spellings;
+			for (auto &alias : schemes)
+				spellings.push_back(alias + file.substr(scheme.size()));
+			return spellings;
+		}
+	}
+	if (FileSystem::IsRemoteFile(file))
+		return {file};
+	return {LocalFileSystem().CanonicalizePath(file, nullptr), file};
+}
+
 // ERROR if the catalog knows one of the files: deletes would miss rows, and one owner would delete it for both.
 static void
 RejectKnownDataFiles(const std::vector<std::string> &files) {
-	LocalFileSystem local_fs;
+	std::map<std::string, std::string> remote_files;
 	std::vector<Datum> spellings;
 	for (auto &file : files) {
-		spellings.push_back(CStringGetTextDatum(file.c_str()));
-		if (!FileSystem::IsRemoteFile(file))
-			spellings.push_back(CStringGetTextDatum(local_fs.CanonicalizePath(file, nullptr).c_str()));
+		auto names = FileSpellings(file);
+		for (auto &name : names)
+			spellings.push_back(CStringGetTextDatum(name.c_str()));
+		// DuckLake skips a file that is listed twice, but compares remote paths as text.
+		if (FileSystem::IsRemoteFile(file)) {
+			auto &first = remote_files.emplace(names[0], file).first->second;
+			if (first != file)
+				ereport(ERROR, (errcode(ERRCODE_DUPLICATE_OBJECT),
+				                errmsg("\"%s\" and \"%s\" are the same file", first.c_str(), file.c_str())));
+		}
 	}
 	Oid argtype = TEXTARRAYOID;
 	Datum arg =
@@ -184,14 +212,14 @@ AddDataFiles(FunctionCallInfo fcinfo, bool is_list) {
 	std::vector<std::string> patterns = DataFilePaths(fcinfo, is_list);
 	std::string paths;
 	for (auto &pattern : patterns)
-		paths += (paths.empty() ? "" : ", ") + KeywordHelper::WriteQuoted(pattern);
+		paths += (paths.empty() ? "" : ", ") + SQLString::ToString(pattern);
 	paths = "[" + paths + "]::VARCHAR[]";
 
 	std::string query = "CALL ducklake_add_data_files(";
-	query += KeywordHelper::WriteQuoted(BackendCatalogName());
-	query += ", " + KeywordHelper::WriteQuoted(RelationGetRelationName(rel));
+	query += SQLString::ToString(BackendCatalogName());
+	query += ", " + SQLString::ToString(RelationGetRelationName(rel));
 	query += ", " + paths;
-	query += ", schema => " + KeywordHelper::WriteQuoted(get_namespace_name(RelationGetNamespace(rel)));
+	query += ", schema => " + SQLString::ToString(get_namespace_name(RelationGetNamespace(rel)));
 	const char *options[] = {"allow_missing", "ignore_extra_columns", "hive_partitioning"};
 	for (int i = 0; i < 3; i++) {
 		if (!PG_ARGISNULL(i + 2))
@@ -206,8 +234,8 @@ AddDataFiles(FunctionCallInfo fcinfo, bool is_list) {
 	for (auto &pattern : patterns) {
 		size_t matched = files.size();
 		try {
-			auto result = QueryInWorker("SELECT file FROM glob(" + KeywordHelper::WriteQuoted(pattern) + ")", false,
-			                            false, nullptr, false);
+			auto result = QueryInWorker("SELECT file FROM glob(" + SQLString::ToString(pattern) + ")", false, false,
+			                            nullptr, false);
 			for (auto &row : *result)
 				files.push_back(row.GetValue<std::string>(0));
 		} catch (const std::exception &e) {

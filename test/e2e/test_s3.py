@@ -478,3 +478,30 @@ async def test_duckdb_client_reads_s3_lake(s3lake, s3conn):
         assert rows == [(1, "alice"), (2, "bob")]
     finally:
         ddb.close()
+
+
+async def test_add_data_files(s3conn, s3):
+    # Objects are registered in place, and one that a table owns is refused
+    # under every scheme DuckDB reads it with.
+    src = f"s3://{s3.bucket}/src"
+    for name in ("a", "b", "c"):
+        await s3conn.execute(
+            f"SELECT ducklake.raw_query($$ COPY (SELECT 1::INTEGER AS id) TO '{src}/{name}.parquet' $$)"
+        )
+    await s3conn.execute("CREATE TABLE t (id int) USING ducklake")
+    await s3conn.execute("CREATE TABLE other (id int) USING ducklake")
+    await s3conn.execute(f"SELECT ducklake.add_data_files('t', '{src}/a*.parquet')")
+    await s3conn.execute(f"SELECT ducklake.add_data_files('t', 's3a://{s3.bucket}/src/b.parquet')")
+    assert await s3conn.fetchval("SELECT count(*) FROM t") == 2
+
+    for name in ("a", "b"):
+        for scheme in ("s3", "s3a", "s3n"):
+            with pytest.raises(asyncpg.PostgresError, match="already belongs to a DuckLake table"):
+                await s3conn.execute(
+                    f"SELECT ducklake.add_data_files('other', '{scheme}://{s3.bucket}/src/{name}.parquet')"
+                )
+    with pytest.raises(asyncpg.PostgresError, match="are the same file"):
+        await s3conn.execute(
+            f"SELECT ducklake.add_data_files('other', ARRAY['{src}/c.parquet', 's3n://{s3.bucket}/src/c.parquet'])"
+        )
+    assert await s3conn.fetchval("SELECT count(*) FROM other") == 0
