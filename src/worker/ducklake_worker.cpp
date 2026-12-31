@@ -1190,8 +1190,8 @@ RewriteText(const pgducklake::QueryFrame &frame, std::string &message) {
 }
 
 duckdb::unique_ptr<duckdb::QueryResult>
-BackendQueryResult(duckdb::ClientContext &session, const std::string &sql) {
-	BackendCursor cursor(session, WORKER_REQUEST_QUERY, sql, false);
+BackendQueryResult(duckdb::ClientContext &session, const std::string &sql, bool table_read) {
+	BackendCursor cursor(session, table_read ? WORKER_REQUEST_TABLE : WORKER_REQUEST_QUERY, sql, false);
 	if (cursor.Failed()) {
 		return duckdb::make_uniq<duckdb::QueryResult>(cursor.Error());
 	}

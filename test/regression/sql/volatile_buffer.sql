@@ -48,8 +48,8 @@ DELETE FROM vb WHERE id = 4;
 DELETE FROM vb WHERE id IN (SELECT id FROM vb_src WHERE id = 11);
 SELECT * FROM vb ORDER BY id;
 
--- A flush no larger than data_inlining_row_limit becomes inlined data: the
--- buffer is emptied and rows get row ids, but no data file is written
+-- A flush writes a data file even when it is smaller than
+-- data_inlining_row_limit: the buffer is emptied and rows get row ids
 CALL ducklake.flush_volatile_buffer('vb');
 -- Writes now go to the next generation; the flushed one is truncated
 SELECT generation FROM ducklake.volatile_buffer WHERE relid = 'vb'::regclass;
@@ -59,13 +59,15 @@ SELECT (SELECT count(*) FROM :vb_data_0) + (SELECT count(*) FROM :vb_data_1) AS 
 SELECT * FROM vb ORDER BY id;
 SELECT ducklake.rowid() IS NOT NULL AS has_rowid, id FROM vb ORDER BY id;
 
--- Deleting flushed rows leaves tombstones and writes no delete file
+-- Deleting flushed rows leaves one tombstone bitmap per data file and writes
+-- no delete file
 DELETE FROM vb WHERE id IN (1, 20);
 PREPARE del(int) AS DELETE FROM vb WHERE id = $1;
 EXECUTE del(2);
 DELETE FROM vb USING vb_src s WHERE vb.id = s.id;
 SELECT * FROM vb ORDER BY id;
-SELECT (SELECT count(*) FROM :vb_delete_0) + (SELECT count(*) FROM :vb_delete_1) AS tombstones;
+SELECT count(*) AS files, sum(row_count) AS tombstones
+FROM (SELECT * FROM :vb_delete_0 UNION ALL SELECT * FROM :vb_delete_1) t;
 SELECT count(*) AS delete_files FROM ducklake.ducklake_delete_file d
 JOIN ducklake.ducklake_table t USING (table_id) WHERE t.table_name = 'vb';
 
@@ -95,13 +97,14 @@ SELECT * FROM vb ORDER BY id;
 ROLLBACK;
 SELECT * FROM vb ORDER BY id;
 
--- Flush applies the tombstones; with inlining off it writes a data file
-CALL ducklake.set_option('data_inlining_row_limit', 0, 'vb'::regclass);
+-- Flush writes the tombstones as a delete file and the buffered rows as a data file
 CALL ducklake.flush_volatile_buffer('vb');
 SELECT * FROM vb ORDER BY id;
 SELECT (SELECT count(*) FROM :vb_delete_0) + (SELECT count(*) FROM :vb_delete_1) AS tombstones;
 SELECT (SELECT count(*) FROM :vb_data_0) + (SELECT count(*) FROM :vb_data_1) AS buffered;
 SELECT count(*) AS data_files FROM ducklake.ducklake_data_file f
+JOIN ducklake.ducklake_table t USING (table_id) WHERE t.table_name = 'vb';
+SELECT count(*) AS delete_files, sum(delete_count) AS deleted_rows FROM ducklake.ducklake_delete_file d
 JOIN ducklake.ducklake_table t USING (table_id) WHERE t.table_name = 'vb';
 -- Flushing an empty buffer is a no-op
 CALL ducklake.flush_volatile_buffer('vb');

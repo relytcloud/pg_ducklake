@@ -78,6 +78,8 @@ test: same_txn_create_drop
 test: volatile_buffer
 test: volatile_buffer_dml
 test: volatile_buffer_merge
+test: volatile_buffer_tombstones
+test: volatile_buffer_compaction
 test: array_params
 test: array_constants
 test: array_filter_pushdown

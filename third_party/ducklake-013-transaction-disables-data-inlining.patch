@@ -1,0 +1,42 @@
+diff --git a/src/include/storage/ducklake_transaction.hpp b/src/include/storage/ducklake_transaction.hpp
+index 49a32ad1..1286844f 100644
+--- a/src/include/storage/ducklake_transaction.hpp
++++ b/src/include/storage/ducklake_transaction.hpp
+@@ -203,6 +203,13 @@ public:
+ 	DuckLakeMetadataManager &GetMetadataManager() {
+ 		return *metadata_manager;
+ 	}
++	//! Makes the writes of this transaction use data files and delete files whatever the data_inlining_row_limit
++	void DisableDataInlining() {
++		data_inlining_disabled = true;
++	}
++	bool DataInliningDisabled() const {
++		return data_inlining_disabled;
++	}
+ 
+ 	DuckLakeSnapshotCommit &GetCommitInfo();
+ 	//! Execute SQL on the metadata connection without placeholder substitution or metadata-manager wrapping.
+@@ -340,6 +347,7 @@ public:
+ 	DuckLakeViewEntry &GetTransactionView(DuckLakeViewEntry &view);
+ 
+ protected:
++	bool data_inlining_disabled = false;
+ 	void SetMetadataManager(unique_ptr<DuckLakeMetadataManager> metadata_manager) {
+ 		this->metadata_manager = std::move(metadata_manager);
+ 	}
+diff --git a/src/storage/ducklake_catalog.cpp b/src/storage/ducklake_catalog.cpp
+index 5112dfd5..21cacbfe 100644
+--- a/src/storage/ducklake_catalog.cpp
++++ b/src/storage/ducklake_catalog.cpp
+@@ -1344,6 +1344,11 @@ bool DuckLakeCatalog::TryGetConfigOption(const string &option, string &result, S
+ 
+ idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, SchemaIndex schema_index, TableIndex table_index,
+                                             optional_ptr<const map<string, string>> table_options) const {
++	// a commit asks without an active transaction
++	if (context.transaction.HasActiveTransaction() &&
++	    DuckLakeTransaction::Get(context, const_cast<DuckLakeCatalog &>(*this)).DataInliningDisabled()) {
++		return 0;
++	}
+ 	string value_str;
+ 	if (TryGetConfigOption("data_inlining_row_limit", value_str, schema_index, table_index, table_options)) {
+ 		return Value(value_str).GetValue<idx_t>();
