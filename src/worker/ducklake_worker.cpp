@@ -381,8 +381,12 @@ BackendTableBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput 
 		pgducklake::pg::ThrowProtocolError("malformed duckdb worker describe reply");
 	}
 	memcpy(&cardinality, reply.data(), sizeof(cardinality));
-	auto frame = reply.data() + sizeof(cardinality);
-	auto frame_size = reply.size() - sizeof(cardinality);
+	auto byte_ordered_end = reply.find('\0', sizeof(cardinality));
+	if (byte_ordered_end == std::string::npos) {
+		pgducklake::pg::ThrowProtocolError("malformed duckdb worker describe reply");
+	}
+	auto frame = reply.data() + byte_ordered_end + 1;
+	auto frame_size = reply.size() - byte_ordered_end - 1;
 	if (pgducklake::DecodeFrameTag(frame, frame_size) == pgducklake::FrameTag::QUERY_ERROR) {
 		pgducklake::DecodeErrorFrame(frame, frame_size).Throw();
 	}
@@ -395,6 +399,12 @@ BackendTableBind(duckdb::ClientContext &context, duckdb::TableFunctionBindInput 
 	for (auto &name : columns.names) {
 		names.emplace_back(name);
 		bind_data->column_names.push_back(QuotePostgresIdentifier(name));
+	}
+	if (byte_ordered_end - sizeof(cardinality) != columns.names.size()) {
+		pgducklake::pg::ThrowProtocolError("malformed duckdb worker describe reply");
+	}
+	for (auto pos = sizeof(cardinality); pos < byte_ordered_end; pos++) {
+		bind_data->byte_ordered_columns.push_back(reply[pos] == '1');
 	}
 	return std::move(bind_data);
 }
@@ -506,10 +516,14 @@ struct RequestedRelation {
 	Relation rel;
 };
 
-/* Backend: what the worker's scan binds to: the estimated row count, then a SCHEMA or QUERY_ERROR frame. */
+/*
+ * Backend: what the worker's scan binds to: the estimated row count, ByteOrderedColumns and a zero byte, then a SCHEMA
+ * or QUERY_ERROR frame.
+ */
 std::string
 DescribeTable(const std::string &request) {
 	uint64_t cardinality = 0;
+	std::string byte_ordered;
 	std::string frame;
 	try {
 		std::string rest;
@@ -523,11 +537,13 @@ DescribeTable(const std::string &request) {
 			columns.names.push_back(column.GetName().GetIdentifierName());
 			columns.types.push_back(column.GetType());
 		}
+		byte_ordered = pgducklake::ByteOrderedColumns(relation.rel);
 		frame = pgducklake::EncodeSchemaFrame(columns);
 	} catch (const std::exception &ex) {
+		byte_ordered.clear();
 		frame = pgducklake::EncodeErrorFrame(duckdb::ErrorData(ex));
 	}
-	return std::string((const char *)&cardinality, sizeof(cardinality)) + frame;
+	return std::string((const char *)&cardinality, sizeof(cardinality)) + byte_ordered + std::string(1, '\0') + frame;
 }
 
 /* Backend: answers PostgresScanIndexSupportsOrder; the keys follow the relation as "<attno> <order> <nulls>;". */

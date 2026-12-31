@@ -580,6 +580,11 @@ MaintenanceShmemInit() {
 
 void
 InitMaintenanceWorker() {
+	/* pg_upgrade drops and recreates the databases of the new cluster, which a connected worker blocks. */
+	if (IsBinaryUpgrade) {
+		return;
+	}
+
 	BackgroundWorker worker;
 	MemSet(&worker, 0, sizeof(BackgroundWorker));
 	worker.bgw_flags = BGWORKER_SHMEM_ACCESS | BGWORKER_BACKEND_DATABASE_CONNECTION;

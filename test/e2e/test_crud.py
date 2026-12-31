@@ -351,15 +351,6 @@ async def test_aggregates(conn):
     assert [tuple(r) for r in rows] == [(0, 333), (1, 334), (2, 333)]
 
 
-@pytest.mark.xfail(
-    reason=(
-        "known planner seam: under the extended protocol the cached plan "
-        "carries PG parser result types (numeric for avg/sum(int)) while "
-        "DuckDB produces double/hugeint, corrupting or erroring results; "
-        "pg_regress does not catch this because it uses the simple protocol"
-    ),
-    strict=False,
-)
 async def test_aggregates_numeric_seam(conn):
     await conn.execute("CREATE TABLE t (id int) USING ducklake")
     await conn.execute("INSERT INTO t SELECT g FROM generate_series(1, 100) AS g(g)")

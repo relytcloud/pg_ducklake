@@ -7057,7 +7057,33 @@ get_insert_query_def(Query *query, deparse_context *context)
 			appendStringInfoString(buf, "OVERRIDING USER VALUE ");
 	}
 
-	if (select_rte)
+	if ((select_rte || values_rte) &&
+		pgducklake_insert_source_needs_reorder(strippedexprs, select_rte ? select_rte : values_rte))
+	{
+		/*
+		 * The source produces its columns in another order than the column
+		 * list above: select them in the order of the column list.
+		 */
+		appendStringInfoString(buf, "SELECT ");
+		get_rule_list_toplevel(strippedexprs, context, false);
+		appendStringInfoString(buf, " FROM ");
+		get_from_clause_item((Node *) linitial(query->jointree->fromlist),
+							 query, context);
+
+		if (values_rte)
+		{
+			/* DuckDB names the columns of VALUES differently than Postgres */
+			sep = "(";
+			foreach(l, values_rte->eref->colnames)
+			{
+				appendStringInfo(buf, "%s%s", sep,
+								 quote_identifier(strVal(lfirst(l))));
+				sep = ", ";
+			}
+			appendStringInfoChar(buf, ')');
+		}
+	}
+	else if (select_rte)
 	{
 		/* Add the SELECT */
 		get_query_def(select_rte->subquery, buf, context->namespaces, NULL,
@@ -10824,13 +10850,17 @@ get_func_expr(FuncExpr *expr, deparse_context *context,
 		Node	   *arg = linitial(expr->args);
 		Oid			rettype = expr->funcresulttype;
 		int32		coercedTypmod;
+		int			duckdb_cast_start = buf->len;
 
 		/* Get the typmod if this is a length-coercion function */
 		(void) exprIsLengthCoercion((Node *) expr, &coercedTypmod);
 
 		get_coercion_expr(arg, context,
-						  rettype, coercedTypmod,
+						  rettype,
+						  pgducklake_length_coercion_cast_typmod(expr, coercedTypmod),
 						  (Node *) expr);
+
+		pgducklake_apply_length_coercion(buf, duckdb_cast_start, expr, coercedTypmod);
 
 		return;
 	}
@@ -10843,7 +10873,10 @@ get_func_expr(FuncExpr *expr, deparse_context *context,
 	if (expr->funcformat == COERCE_SQL_SYNTAX)
 	{
 		if (get_func_sql_syntax(expr, context))
+		{
+			pgducklake_append_result_cast(buf, (Node *) expr);
 			return;
+		}
 	}
 
 	/*
@@ -10875,13 +10908,18 @@ get_func_expr(FuncExpr *expr, deparse_context *context,
 	nargs = 0;
 	foreach(l, expr->args)
 	{
+		int			duckdb_arg_start;
+
 		if (nargs++ > 0)
 			appendStringInfoString(buf, ", ");
 		if (use_variadic && lnext(expr->args, l) == NULL)
 			appendStringInfoString(buf, "VARIADIC ");
+		duckdb_arg_start = buf->len;
 		get_rule_expr((Node *) lfirst(l), context, true);
+		pgducklake_apply_numeric_rounding_arg(buf, duckdb_arg_start, expr, nargs - 1);
 	}
 	appendStringInfoChar(buf, ')');
+	pgducklake_append_result_cast(buf, (Node *) expr);
 }
 
 /*
@@ -11157,6 +11195,8 @@ get_windowfunc_expr_helper(WindowFunc *wfunc, deparse_context *context,
 			elog(ERROR, "could not find window clause for winref %u",
 				 wfunc->winref);
 	}
+
+	pgducklake_append_result_cast(buf, (Node *) wfunc);
 }
 
 /*
@@ -11459,6 +11499,9 @@ get_coercion_expr(Node *arg, deparse_context *context,
 		return;
 	}
 
+	if (pgducklake_append_numeric_cast(buf, arg, resulttype, resulttypmod))
+		return;
+
 	/*
 	 * Never emit resulttype(arg) functional notation. A pg_proc entry could
 	 * take precedence, and a resulttype in pg_temp would require schema
@@ -11495,6 +11538,8 @@ get_const_expr(Const *constval, deparse_context *context, int showtype)
 	bool		needlabel = false;
 
 	showtype = pgducklake_show_type(constval, showtype);
+	if (pgducklake_append_array_const(constval, buf, showtype))
+		return;
 
 	if (constval->constisnull)
 	{

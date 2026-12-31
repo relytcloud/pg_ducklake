@@ -27,7 +27,9 @@ extern "C" {
 #include "catalog/namespace.h"
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
+#include "commands/prepare.h"
 #include "executor/executor.h"
+#include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "nodes/parsenodes.h"
@@ -463,10 +465,9 @@ PlanDuckDBQuery(Query *parse, int cursor_options) {
 	foreach_node(TargetEntry, duckdb_tle, duckdb_plan->targetlist) {
 		Expr *expr = (Expr *)list_nth(pg_outputs, i);
 		if (expr == NULL) {
-			Var *var = (Var *)copyObjectImpl(duckdb_tle->expr);
-			var->varno = OUTER_VAR;
-			var->varattno = i + 1;
-			expr = (Expr *)var;
+			Node *duckdb_expr = (Node *)duckdb_tle->expr;
+			expr = (Expr *)makeVar(OUTER_VAR, i + 1, exprType(duckdb_expr), exprTypmod(duckdb_expr),
+			                       exprCollation(duckdb_expr), 0);
 		}
 		tlist = lappend(tlist, makeTargetEntry(expr, i + 1, duckdb_tle->resname, false));
 		i++;
@@ -727,6 +728,33 @@ RewriteDuckdbRowViewStmt(ViewStmt *stmt, PlannedStmt *pstmt, const char *query_s
 	MemoryContextSwitchTo(oldcontext);
 }
 
+/*
+ * A ducklake.row or ducklake.unresolved_type result column gets its actual type only when DuckDB plans the
+ * query, but a prepared statement describes its result with the placeholder type, so EXECUTE can never work.
+ */
+static void
+CheckPreparedStatementResultTypes(const char *name) {
+	TupleDesc result_desc = FetchPreparedStatement(name, true)->plansource->resultDesc;
+	if (!result_desc)
+		return;
+
+	for (int i = 0; i < result_desc->natts; i++) {
+		Form_pg_attribute attr = TupleDescAttr(result_desc, i);
+		if (attr->atttypid != pgducklake::DuckdbRowOid() && attr->atttypid != pgducklake::UnresolvedTypeOid())
+			continue;
+
+		char *column_name = pstrdup(NameStr(attr->attname));
+		char *type_name = format_type_be(attr->atttypid);
+		/* Prepared statements are not transactional, so it would stay around. */
+		DropPreparedStatement(name, false);
+		ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+		                errmsg("prepared statements cannot return column \"%s\" of type %s", column_name, type_name),
+		                errdetail("The actual type of such a column is only known when DuckDB executes the query."),
+		                errhint("Cast the column to its actual type, e.g. r['column']::int, and list the columns of a "
+		                        "DuckDB row instead of using *.")));
+	}
+}
+
 static void
 DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only_tree, ProcessUtilityContext context,
                     ParamListInfo params, struct QueryEnvironment *query_env, DestReceiver *dest, QueryCompletion *qc) {
@@ -876,9 +904,31 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 			Node *ctas_query_copy = NULL;
 			if (is_ctas) {
 				CreateTableAsStmt *cstmt = castNode(CreateTableAsStmt, parsetree);
+				/* Only CREATE TABLE [AS] fires the event trigger that creates and fills the table in DuckDB. */
+				if (cstmt->into->viewQuery != NULL) {
+					ereport(ERROR,
+					        (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					         errmsg("materialized views are not supported with the ducklake access method"),
+					         cstmt->into->accessMethod
+					             ? 0
+					             : errhint("default_table_access_method is set to ducklake, use CREATE MATERIALIZED "
+					                       "VIEW ... USING heap to store the materialized view in Postgres.")));
+				}
+				if (cstmt->is_select_into) {
+					ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					                errmsg("SELECT ... INTO is not supported for DuckLake tables"),
+					                errhint("Use CREATE TABLE ... AS SELECT instead.")));
+				}
 				if (!IsA(cstmt->query, Query))
 					elog(ERROR, "expected analyzed Query in DuckLake CTAS");
 				preserved_ctas_query = castNode(Query, cstmt->query);
+				/* The table is created and filled from the SELECT, which EXECUTE hides in a utility Query. */
+				if (preserved_ctas_query->commandType == CMD_UTILITY &&
+				    IsA(preserved_ctas_query->utilityStmt, ExecuteStmt)) {
+					ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					                errmsg("CREATE TABLE ... AS EXECUTE is not supported for DuckLake tables"),
+					                errhint("Use CREATE TABLE ... AS SELECT instead.")));
+				}
 				ctas_query_copy = (Node *)copyObjectImpl(preserved_ctas_query);
 			}
 
@@ -914,6 +964,9 @@ DucklakeUtilityHook(PlannedStmt *pstmt, const char *query_string, bool read_only
 	}
 
 	pgducklake::HandleDropSortedIndex(sorted_drops);
+
+	if (IsA(parsetree, PrepareStmt))
+		CheckPreparedStatementResultTypes(castNode(PrepareStmt, parsetree)->name);
 }
 
 } // namespace
@@ -922,6 +975,11 @@ namespace pgducklake {
 
 void
 InitHooks() {
+	/* pg_upgrade only restores catalog entries: nothing may be planned by or created in DuckDB. */
+	if (IsBinaryUpgrade) {
+		return;
+	}
+
 	// Install planner hook after pg_duckdb (LIFO: our hook runs first).
 	prev_planner_hook = planner_hook ? planner_hook : standard_planner;
 	planner_hook = DucklakePlannerHook;

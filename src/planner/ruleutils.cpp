@@ -12,6 +12,8 @@
 #include "pgducklake/types/ducklake_types.hpp"
 #include "pgducklake/write/volatile_buffer.hpp"
 
+#include <cfloat>
+
 extern "C" {
 #include "postgres.h"
 #include "pgducklake/planner/ruleutils.h"
@@ -23,6 +25,7 @@ extern "C" {
 #include "catalog/pg_collation.h"
 #include "catalog/pg_type.h"
 #include "commands/tablecmds.h"
+#include "datatype/timestamp.h"
 #include "lib/stringinfo.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
@@ -32,7 +35,9 @@ extern "C" {
 #include "parser/parse_expr.h"
 #include "parser/parse_node.h"
 #include "parser/parse_relation.h"
+#include "utils/array.h"
 #include "utils/builtins.h"
+#include "utils/fmgroids.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
@@ -67,31 +72,39 @@ pgducklake_function_name(Oid funcid, bool *use_variadic_p) {
 	return psprintf("system.main.%s", quote_identifier(func_name));
 }
 
-/*
- * DuckDB type that keeps the value of an unconstrained NUMERIC constant, given its numeric_out text; NULL for
- * NaN and the infinities. Follows DuckDB's rule for a decimal literal (width counts all digits, more than 38
- * digits is a DOUBLE), so a quoted constant gets the same type as a bare literal.
- */
-static const char *
-NumericConstTypeName(const char *value) {
+/* Raises integer_digits and scale to what the numeric_out text needs; false for NaN and the infinities. */
+static bool
+CountNumericDigits(const char *value, size_t *integer_digits, size_t *scale) {
 	/* numeric_out emits finite values in plain decimal notation: [-]digits[.digits] */
 	const char *digits = value + (*value == '-');
-	size_t integer_digits = strspn(digits, "0123456789");
-	if (integer_digits == 0) {
-		return NULL;
+	size_t value_integer_digits = strspn(digits, "0123456789");
+	if (value_integer_digits == 0) {
+		return false;
 	}
 
-	const char *end = digits + integer_digits;
-	size_t scale = 0;
+	const char *end = digits + value_integer_digits;
+	size_t value_scale = 0;
 	if (*end == '.') {
 		++end;
-		scale = strspn(end, "0123456789");
-		end += scale;
+		value_scale = strspn(end, "0123456789");
+		end += value_scale;
 	}
 	if (*end != '\0') {
-		return NULL;
+		return false;
 	}
 
+	*integer_digits = Max(*integer_digits, value_integer_digits);
+	*scale = Max(*scale, value_scale);
+	return true;
+}
+
+/*
+ * The DuckDB type that keeps an unconstrained NUMERIC constant with this many digits. Follows DuckDB's own rule for a
+ * decimal literal (the width counts every digit, including the leading zero of 0.0125, and more than 38 digits is a
+ * DOUBLE), so a quoted constant gets the same type as a bare literal.
+ */
+static const char *
+NumericTypeName(size_t integer_digits, size_t scale) {
 	size_t width = integer_digits + scale;
 	if (width > duckdb::Decimal::MAX_WIDTH_DECIMAL) {
 		return "double";
@@ -99,18 +112,395 @@ NumericConstTypeName(const char *value) {
 	return psprintf("decimal(%zu,%zu)", width, scale);
 }
 
+/* The DuckDB type for a cast of a value of this type to a NUMERIC without precision; NULL if it needs no cast. */
+static const char *
+BareNumericTypeName(Oid source_type) {
+	switch (getBaseType(source_type)) {
+	case NUMERICOID:
+		return NULL;
+	case INT2OID:
+		return "decimal(5,0)";
+	case INT4OID:
+		return "decimal(10,0)";
+	case INT8OID:
+		return "decimal(19,0)";
+	default:
+		return "double";
+	}
+}
+
+/*
+ * A NUMERIC without precision keeps all digits in Postgres, but DuckDB reads it as DECIMAL(18,3). DuckDB has no type
+ * that holds every NUMERIC, so the cast depends on the value: a numeric(p,s) gets none, an integer a DECIMAL that
+ * holds the type, everything else a DOUBLE (like a NUMERIC column without precision). A real goes through its text:
+ * 0.1::real is 0.1 as a NUMERIC, but 0.10000000149011612 as a DOUBLE.
+ */
+bool
+pgducklake_append_numeric_cast(StringInfo buf, const Node *arg, Oid result_type, int32 result_typmod) {
+	if (result_typmod >= 0 || (result_type != NUMERICOID && result_type != NUMERICARRAYOID)) {
+		return false;
+	}
+
+	Oid source_type = getBaseType(exprType(arg));
+	Oid source_element_type = get_element_type(source_type);
+	if (OidIsValid(source_element_type)) {
+		source_type = getBaseType(source_element_type);
+	}
+
+	const char *type_name = BareNumericTypeName(source_type);
+	if (!type_name) {
+		return true;
+	}
+
+	const char *array_suffix = result_type == NUMERICARRAYOID ? "[]" : "";
+	if (source_type == FLOAT4OID) {
+		appendStringInfo(buf, "::varchar%s", array_suffix);
+	}
+	appendStringInfo(buf, "::%s%s", type_name, array_suffix);
+	return true;
+}
+
+static bool IsDoubleNumeric(const Node *node);
+
+static bool
+AnyDoubleNumeric(const List *nodes) {
+	ListCell *lc;
+	foreach (lc, nodes) {
+		const Node *node = (const Node *)lfirst(lc);
+		if (IsA(node, TargetEntry)) {
+			node = (const Node *)((const TargetEntry *)node)->expr;
+		}
+		if (IsDoubleNumeric(node)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* Whether DuckDB evaluates this NUMERIC expression as a DOUBLE, because of pgducklake_append_numeric_cast. */
+static bool
+IsDoubleNumeric(const Node *node) {
+	if (!node || exprType(node) != NUMERICOID) {
+		return false;
+	}
+
+	const Node *cast_arg = NULL;
+	switch (nodeTag(node)) {
+	case T_RelabelType:
+		cast_arg = (const Node *)((const RelabelType *)node)->arg;
+		break;
+	case T_CoerceViaIO:
+		cast_arg = (const Node *)((const CoerceViaIO *)node)->arg;
+		break;
+	case T_FuncExpr: {
+		const FuncExpr *func = (const FuncExpr *)node;
+		if (func->funcformat != COERCE_EXPLICIT_CAST || exprIsLengthCoercion(node, NULL)) {
+			return false;
+		}
+		cast_arg = (const Node *)linitial(func->args);
+		break;
+	}
+	case T_OpExpr: {
+		const OpExpr *op = (const OpExpr *)node;
+		switch (get_opcode(op->opno)) {
+		case F_NUMERIC_ADD:
+		case F_NUMERIC_SUB:
+		case F_NUMERIC_MUL:
+		case F_NUMERIC_DIV:
+		case F_NUMERIC_MOD:
+		case F_NUMERIC_UMINUS:
+			return AnyDoubleNumeric(op->args);
+		default:
+			return false;
+		}
+	}
+	case T_Aggref: {
+		const Aggref *agg = (const Aggref *)node;
+		switch (agg->aggfnoid) {
+		case F_SUM_NUMERIC:
+		case F_AVG_NUMERIC:
+		case F_MIN_NUMERIC:
+		case F_MAX_NUMERIC:
+			return AnyDoubleNumeric(agg->args);
+		default:
+			return false;
+		}
+	}
+	case T_CoalesceExpr:
+		return AnyDoubleNumeric(((const CoalesceExpr *)node)->args);
+	default:
+		return false;
+	}
+
+	if (exprTypmod(node) >= 0) {
+		return false;
+	}
+	if (exprType(cast_arg) == NUMERICOID) {
+		return IsDoubleNumeric(cast_arg);
+	}
+	const char *type_name = BareNumericTypeName(exprType(cast_arg));
+	return type_name && strcmp(type_name, "double") == 0;
+}
+
+/*
+ * round(x::numeric, 2) is how a double precision is rounded to decimals in Postgres. Rounding the DOUBLE differs:
+ * 0.015 is stored as slightly less, so DuckDB gives 0.01 where Postgres gives 0.02. So the value is converted to a
+ * DECIMAL by its first 15 (DBL_DIG) digits, like Postgres does. For round() the DECIMAL has the requested scale, so
+ * the conversion rounds, and only once; the other functions need more digits than they return.
+ */
+void
+pgducklake_apply_numeric_rounding_arg(StringInfo buf, int arg_start, const FuncExpr *expr, int arg_index) {
+	if (arg_index != 0) {
+		return;
+	}
+
+	bool is_round = false;
+	switch (expr->funcid) {
+	case F_ROUND_NUMERIC:
+	case F_ROUND_NUMERIC_INT4:
+		is_round = true;
+		break;
+	case F_TRUNC_NUMERIC:
+	case F_TRUNC_NUMERIC_INT4:
+	case F_CEIL_NUMERIC:
+	case F_CEILING_NUMERIC:
+	case F_FLOOR_NUMERIC:
+		break;
+	default:
+		return;
+	}
+
+	if (!IsDoubleNumeric((const Node *)linitial(expr->args))) {
+		return;
+	}
+
+	int scale = DBL_DIG;
+	if (list_length(expr->args) == 1) {
+		scale = is_round ? 0 : DBL_DIG;
+	} else if (IsA(lsecond(expr->args), Const) && !((const Const *)lsecond(expr->args))->constisnull) {
+		int digits = DatumGetInt32(((const Const *)lsecond(expr->args))->constvalue);
+		if (digits >= 0) {
+			scale = Min(is_round ? digits : Max(digits, DBL_DIG), (int)duckdb::Decimal::MAX_WIDTH_DECIMAL);
+		}
+	}
+
+	char *arg = pstrdup(buf->data + arg_start);
+	buf->len = arg_start;
+	buf->data[buf->len] = '\0';
+	appendStringInfo(buf, "format('{:.%dg}', %s)::decimal(%d,%d)", DBL_DIG, arg,
+	                 (int)duckdb::Decimal::MAX_WIDTH_DECIMAL, scale);
+	pfree(arg);
+}
+
+/*
+ * Postgres drops a cast to the type an expression already has while parsing, so length(x)::integer can't fix the
+ * DuckDB type from SQL. Set-returning functions get no cast: a cast is a syntax error in the FROM clause.
+ */
+void
+pgducklake_append_result_cast(StringInfo buf, const Node *expr) {
+	if (IsA(expr, FuncExpr) && ((const FuncExpr *)expr)->funcretset) {
+		return;
+	}
+
+	switch (exprType(expr)) {
+	case INT2OID:
+		appendStringInfoString(buf, "::smallint");
+		break;
+	case INT4OID:
+		appendStringInfoString(buf, "::integer");
+		break;
+	default:
+		break;
+	}
+}
+
+/* Whether pgducklake_apply_length_coercion deparses this length coercion as another expression than the cast. */
+static bool
+IsRewrittenLengthCoercion(FuncExpr *expr, int32 typmod) {
+	switch (expr->funcresulttype) {
+	case VARCHAROID:
+	case BPCHAROID:
+		/* Only an explicit cast truncates; an assignment cast raises an error, which cannot be expressed. */
+		return expr->funcformat == COERCE_EXPLICIT_CAST && typmod >= (int32)VARHDRSZ;
+	case TIMESTAMPOID:
+	case TIMESTAMPTZOID:
+		return typmod >= 0 && typmod <= MAX_TIMESTAMP_PRECISION;
+	default:
+		return false;
+	}
+}
+
+int32
+pgducklake_length_coercion_cast_typmod(FuncExpr *expr, int32 typmod) {
+	return IsRewrittenLengthCoercion(expr, typmod) ? -1 : typmod;
+}
+
+/*
+ * DuckDB accepts a cast to varchar(n) or char(n) but ignores the length, where Postgres truncates the string to n
+ * characters. It rounds a timestamp(p) to 0, 3 or 6 fractional digits only and accepts no precision for
+ * timestamptz, where Postgres rounds to p digits. So the cast that was just deparsed at cast_start is replaced by
+ * an expression that does the same:
+ *
+ * s::varchar(2)     ->  left((s)::character varying, 2)
+ * s::char(2)        ->  rtrim(left((s)::bpchar, 2), ' ')
+ * t::timestamp(2)   ->  (CASE WHEN isfinite(T) THEN make_timestamp(round(epoch_us(T) - E, -4) + E) ELSE T END)
+ *                       where T is (t)::timestamp without time zone and E is 946684800000000
+ * t::timestamptz(2) ->  the same with make_timestamptz
+ *
+ * A char(n) is stripped of its trailing spaces like the char(n) values DuckDB reads from a Postgres table; a result
+ * column of that type is padded again when it gets back to Postgres.
+ *
+ * Postgres rounds a timestamp half away from its epoch 2000-01-01 (AdjustTimestampForTypmod), so that epoch (E, in
+ * microseconds since 1970) is subtracted before round() and added back.
+ */
+void
+pgducklake_apply_length_coercion(StringInfo buf, int cast_start, FuncExpr *expr, int32 typmod) {
+	if (!IsRewrittenLengthCoercion(expr, typmod)) {
+		return;
+	}
+
+	char *cast = pstrdup(buf->data + cast_start);
+	buf->len = cast_start;
+	buf->data[buf->len] = '\0';
+
+	switch (expr->funcresulttype) {
+	case VARCHAROID:
+		appendStringInfo(buf, "left(%s, %d)", cast, typmod - (int32)VARHDRSZ);
+		break;
+	case BPCHAROID:
+		appendStringInfo(buf, "rtrim(left(%s, %d), ' ')", cast, typmod - (int32)VARHDRSZ);
+		break;
+	case TIMESTAMPOID:
+	case TIMESTAMPTZOID: {
+		/* A timestamp has no more than microseconds. */
+		if (typmod == MAX_TIMESTAMP_PRECISION) {
+			appendStringInfoString(buf, cast);
+			break;
+		}
+
+		const char *make_timestamp = expr->funcresulttype == TIMESTAMPOID ? "make_timestamp" : "make_timestamptz";
+		int64 postgres_epoch = (int64)(POSTGRES_EPOCH_JDATE - UNIX_EPOCH_JDATE) * USECS_PER_DAY;
+		appendStringInfo(buf,
+		                 "(CASE WHEN isfinite(%s) THEN %s(round(epoch_us(%s) - " INT64_FORMAT ", %d) + " INT64_FORMAT
+		                 ") ELSE %s END)",
+		                 cast, make_timestamp, cast, postgres_epoch, typmod - MAX_TIMESTAMP_PRECISION, postgres_epoch,
+		                 cast);
+		break;
+	}
+	default:
+		break;
+	}
+
+	pfree(cast);
+}
+
 const char *
 pgducklake_const_type_name(Const *constval, const char *extval) {
 	// DuckDB reads plain "numeric" as DECIMAL(18,3), which rounds or overflows the constant.
 	if (constval->consttype == NUMERICOID && constval->consttypmod < 0) {
-		const char *type_name = NumericConstTypeName(extval);
-		if (type_name) {
-			return type_name;
+		size_t integer_digits = 0;
+		size_t scale = 0;
+		if (CountNumericDigits(extval, &integer_digits, &scale)) {
+			return NumericTypeName(integer_digits, scale);
 		}
 		// NaN and the infinities fit no DECIMAL.
 		return "double";
 	}
 	return format_type_with_typemod(constval->consttype, constval->consttypmod);
+}
+
+/*
+ * The type an array constant is cast to, without the extra dimensions only DuckDB has in its type names. All elements
+ * of a DuckDB list have the same type, so for NUMERIC without typmod it has to fit every one of them.
+ */
+static const char *
+ArrayConstTypeName(const Const *constval, Oid element_type, ArrayType *array) {
+	if (element_type != NUMERICOID || constval->consttypmod >= 0) {
+		return format_type_with_typemod(constval->consttype, constval->consttypmod);
+	}
+
+	size_t integer_digits = 0;
+	size_t scale = 0;
+	bool has_digits = false;
+	bool is_decimal = true;
+
+	ArrayIterator iterator = array_create_iterator(array, 0, NULL);
+	Datum value;
+	bool is_null;
+	while (is_decimal && array_iterate(iterator, &value, &is_null)) {
+		if (is_null) {
+			continue;
+		}
+		has_digits = true;
+		is_decimal = CountNumericDigits(OidOutputFunctionCall(F_NUMERIC_OUT, value), &integer_digits, &scale);
+	}
+	array_free_iterator(iterator);
+
+	if (!has_digits) {
+		return format_type_with_typemod(constval->consttype, constval->consttypmod);
+	}
+	// NaN and the infinities fit no DECIMAL.
+	return psprintf("%s[]", is_decimal ? NumericTypeName(integer_digits, scale) : "double");
+}
+
+/* Postgres writes an array constant as '{1,2}'; DuckDB only reads list literals, [1, 2]. */
+bool
+pgducklake_append_array_const(Const *constval, StringInfo buf, int showtype) {
+	if (!constval || constval->constisnull) {
+		return false;
+	}
+
+	Oid element_type = get_element_type(getBaseType(constval->consttype));
+	if (!OidIsValid(element_type)) {
+		return false;
+	}
+
+	ArrayType *array = DatumGetArrayTypeP(constval->constvalue);
+	int ndim = ARR_NDIM(array);
+	appendStringInfoChar(buf, '[');
+
+	if (ndim > 0) {
+		int slice_ndim = ndim > 1 ? ndim - 1 : 0;
+		int16 element_len;
+		bool element_byval;
+		char element_align;
+		get_typlenbyvalalign(element_type, &element_len, &element_byval, &element_align);
+
+		ArrayIterator iterator = array_create_iterator(array, slice_ndim, NULL);
+		Datum value;
+		bool is_null;
+		bool first = true;
+		while (array_iterate(iterator, &value, &is_null)) {
+			if (!first) {
+				appendStringInfoString(buf, ", ");
+			}
+			first = false;
+
+			if (slice_ndim == 0) {
+				Const *element = makeConst(element_type, constval->consttypmod, constval->constcollid, element_len,
+				                           value, is_null, element_byval);
+				appendStringInfoString(buf, pgducklake_deparse_expression((Node *)element, NIL, false, false));
+			} else {
+				/* A slice is part of the outer list literal: a cast would apply the outer element type to it. */
+				Const *slice = makeConst(constval->consttype, constval->consttypmod, constval->constcollid,
+				                         constval->constlen, value, is_null, constval->constbyval);
+				pgducklake_append_array_const(slice, buf, -1);
+			}
+		}
+
+		array_free_iterator(iterator);
+	}
+
+	appendStringInfoChar(buf, ']');
+	if (showtype >= 0) {
+		appendStringInfo(buf, "::%s", ArrayConstTypeName(constval, element_type, array));
+		/* Postgres has one array type for every dimensionality; DuckDB needs a [] per nested list. */
+		for (int dimension = 1; dimension < ndim; dimension++) {
+			appendStringInfoString(buf, "[]");
+		}
+	}
+
+	return true;
 }
 
 bool
@@ -232,7 +622,7 @@ pgducklake_is_not_default_expr(Node *node, void *context) {
 		return false;
 	}
 
-	if (IsA(node, Var)) {
+	if (IsA(node, Var) || IsA(node, Param)) {
 		return true;
 	} else if (IsA(node, Const)) {
 		/* If location is -1, it comes from the DEFAULT clause */
@@ -247,6 +637,28 @@ pgducklake_is_not_default_expr(Node *node, void *context) {
 #else
 	return expression_tree_walker(node, (bool (*)())((void *)pgducklake_is_not_default_expr), context);
 #endif
+}
+
+/*
+ * Whether the columns produced by the source of an INSERT (a SELECT or a
+ * multi-row VALUES) differ from the expressions assigned to the target
+ * columns. DuckDB matches the two by position, but the rewriter sorts the
+ * target list in table column order while the source keeps the user's order.
+ */
+bool
+pgducklake_insert_source_needs_reorder(List *exprs, RangeTblEntry *source_rte) {
+	AttrNumber attno = 0;
+
+	foreach_ptr(Node, expr, exprs) {
+		Node *source_expr = strip_implicit_coercions(expr);
+
+		attno++;
+		if (!IsA(source_expr, Var) || castNode(Var, source_expr)->varattno != attno) {
+			return true;
+		}
+	}
+
+	return attno != list_length(source_rte->eref->colnames);
 }
 
 static bool
@@ -279,10 +691,16 @@ struct PGDuckDBGetOperExprContext {
 	const char *escape_pattern;
 	bool is_likeish_op;
 	bool is_negated;
+	bool is_date_difference;
 };
 
+static bool
+IsIntegerType(Oid type_oid) {
+	return type_oid == INT2OID || type_oid == INT4OID || type_oid == INT8OID;
+}
+
 void *
-pg_duckdb_get_oper_expr_make_ctx(const char *op_name, Node **, Node **arg2) {
+pg_duckdb_get_oper_expr_make_ctx(const char *op_name, Node **arg1, Node **arg2) {
 	auto ctx = (PGDuckDBGetOperExprContext *)palloc0(sizeof(PGDuckDBGetOperExprContext));
 	ctx->pg_op_name = op_name;
 	ctx->is_likeish_op = false;
@@ -305,17 +723,25 @@ pg_duckdb_get_oper_expr_make_ctx(const char *op_name, Node **, Node **arg2) {
 		ctx->duckdb_op_name = "ILIKE";
 		ctx->is_likeish_op = true;
 		ctx->is_negated = true;
+	} else if (strcmp(op_name, "/") == 0 && IsIntegerType(exprType(*arg1)) && IsIntegerType(exprType(*arg2))) {
+		/* Postgres truncates towards zero; DuckDB's / is always a floating point division, // is the integer one. */
+		ctx->duckdb_op_name = "//";
+	} else if (strcmp(op_name, "-") == 0 && exprType(*arg1) == DATEOID && exprType(*arg2) == DATEOID) {
+		/* An integer in Postgres, but a BIGINT in DuckDB. */
+		ctx->is_date_difference = true;
 	}
 
 	if (ctx->is_likeish_op && IsA(*arg2, FuncExpr)) {
+		/*
+		 * Postgres parses "x LIKE p ESCAPE e" into "x ~~ like_escape(p, e)", for ILIKE too. Any other function call
+		 * is part of the pattern itself and keeps the default escape character.
+		 */
 		auto arg2_func = (FuncExpr *)*arg2;
-		auto func_name = get_func_name(arg2_func->funcid);
-		if (!func_name || (strcmp(func_name, "like_escape") != 0 && strcmp(func_name, "ilike_escape") != 0)) {
-			elog(ERROR, "Unexpected function in LIKE expression: '%s'", func_name);
+		if (arg2_func->funcid == F_LIKE_ESCAPE_TEXT_TEXT || arg2_func->funcid == F_LIKE_ESCAPE_BYTEA_BYTEA) {
+			*arg2 = (Node *)linitial(arg2_func->args);
+			ctx->escape_pattern =
+			    pgducklake_deparse_expression((Node *)lsecond(arg2_func->args), nullptr, false, false);
 		}
-
-		*arg2 = (Node *)linitial(arg2_func->args);
-		ctx->escape_pattern = pgducklake_deparse_expression((Node *)lsecond(arg2_func->args), nullptr, false, false);
 	}
 
 	return ctx;
@@ -326,6 +752,8 @@ pg_duckdb_get_oper_expr_prefix(StringInfo buf, void *vctx) {
 	auto ctx = static_cast<PGDuckDBGetOperExprContext *>(vctx);
 	if (ctx->is_likeish_op && ctx->is_negated) {
 		appendStringInfo(buf, "NOT (");
+	} else if (ctx->is_date_difference) {
+		appendStringInfoChar(buf, '(');
 	}
 }
 
@@ -345,6 +773,8 @@ pg_duckdb_get_oper_expr_suffix(StringInfo buf, void *vctx) {
 		if (ctx->is_negated) {
 			appendStringInfo(buf, ")");
 		}
+	} else if (ctx->is_date_difference) {
+		appendStringInfoString(buf, ")::integer");
 	}
 }
 

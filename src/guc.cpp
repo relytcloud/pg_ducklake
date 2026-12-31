@@ -266,6 +266,13 @@ InitGUCs() {
 	                        "A query is admitted only once its reserved pages are free and always makes progress on "
 	                        "them; the remaining pages are a shared overflow.",
 	                        &worker_reserved_pages, 1, 1, 1024, PGC_SIGHUP, 0, NULL, NULL, NULL);
+
+	/* PG14 can only warn about the placeholders that exist now; it does not reject a later SET. */
+#if PG_VERSION_NUM >= 150000
+	MarkGUCPrefixReserved("ducklake");
+#else
+	EmitWarningsOnPlaceholders("ducklake");
+#endif
 }
 
 } // namespace pgducklake

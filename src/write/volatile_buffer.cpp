@@ -1021,7 +1021,7 @@ PlanVolatileDml(Query *parse, const char *query_string, int cursor_options, Para
 		    parse->targetList, makeTargetEntry((Expr *)lfirst(output_cell), resno, psprintf("new_%d", resno), false));
 	}
 
-	PlannedStmt *stmt = pgducklake::PlanNode(parse, cursor_options, /*throw_error=*/true);
+	PlannedStmt *stmt = pgducklake::PlanNode(parse, cursor_options, /*throw_error=*/true, /*duckdb_types=*/true);
 	List *new_row = command == CMD_DELETE ? NIL : NewRowExprs(stmt->planTree, rel);
 	table_close(rel, NoLock);
 

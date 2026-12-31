@@ -67,7 +67,6 @@ public:
 		D_ASSERT(dimension < number_of_dimensions);
 		if (dimensions[dimension] == -1) {
 			dimensions[dimension] = to_append;
-			expected_values *= to_append;
 			if (pg_mul_u64_overflow(expected_values, static_cast<uint64>(to_append), &expected_values)) {
 				throw duckdb::InvalidInputException(
 				    "Multiplying %d expected values by %d new ones at dimension %d would overflow", expected_values,

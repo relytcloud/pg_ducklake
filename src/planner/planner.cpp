@@ -18,6 +18,7 @@ extern "C" {
 #include "optimizer/planner.h"
 #include "optimizer/planmain.h"
 #include "parser/parse_coerce.h"
+#include "parser/parse_collate.h"
 #include "rewrite/rewriteManip.h"
 #include "utils/syscache.h"
 #include "utils/guc.h"
@@ -348,8 +349,83 @@ CastExternParams(Node *node, void *context) {
 #endif
 }
 
+/*
+ * Casts each result column to the type, typmod and collation Postgres derived for it. DuckDB does not always derive
+ * the same (length(text) is a BIGINT, a varchar(10) is VARCHAR), but Postgres already described the result to the
+ * client and checks it when executing a prepared statement. The casts are explicit so that e.g. a cast to
+ * varchar(3) truncates instead of raising an error.
+ */
+static void
+CoerceTargetListToQueryTypes(Query *query, List *duckdb_targetlist) {
+	List *query_targetlist = NIL;
+	foreach_node(TargetEntry, query_target_entry, query->targetList) {
+		if (!query_target_entry->resjunk) {
+			query_targetlist = lappend(query_targetlist, query_target_entry);
+		}
+	}
+
+	/* DuckDB expands a ducklake.row to its columns, so the two lists do not line up. */
+	if (list_length(query_targetlist) != list_length(duckdb_targetlist)) {
+		return;
+	}
+
+	ListCell *query_cell;
+	ListCell *duckdb_cell;
+	forboth(query_cell, query_targetlist, duckdb_cell, duckdb_targetlist) {
+		Node *query_expr = (Node *)lfirst_node(TargetEntry, query_cell)->expr;
+		TargetEntry *target_entry = lfirst_node(TargetEntry, duckdb_cell);
+
+		Oid target_type = exprType(query_expr);
+		int32 target_typmod = exprTypmod(query_expr);
+		Oid target_collation = exprCollation(query_expr);
+
+		/* Only DuckDB knows the actual type of these columns. */
+		if (pgducklake_is_fake_type(target_type) || get_typtype(target_type) == TYPTYPE_PSEUDO) {
+			continue;
+		}
+
+		Oid source_type = exprType((Node *)target_entry->expr);
+		int32 source_typmod = exprTypmod((Node *)target_entry->expr);
+
+		/* pg_typeof() returns the DuckDB type name as text, which need not name a Postgres type (HUGEINT). */
+		if (target_type == REGTYPEOID && TypeCategory(source_type) == TYPCATEGORY_STRING) {
+			continue;
+		}
+
+		if (source_type != target_type || source_typmod != target_typmod) {
+			Node *coerced_expr;
+			if (target_type == NUMERICOID && target_typmod == -1 &&
+			    (source_type == FLOAT8OID || source_type == FLOAT4OID)) {
+				/* The float to numeric cast keeps only 15 (float4: 6) significant digits; the text form has all. */
+				CoerceViaIO *io_coercion = makeNode(CoerceViaIO);
+				io_coercion->arg = target_entry->expr;
+				io_coercion->resulttype = target_type;
+				io_coercion->resultcollid = InvalidOid;
+				io_coercion->coerceformat = COERCE_IMPLICIT_CAST;
+				io_coercion->location = -1;
+				coerced_expr = (Node *)io_coercion;
+			} else {
+				coerced_expr = coerce_to_target_type(NULL, (Node *)target_entry->expr, source_type, target_type,
+				                                     target_typmod, COERCION_EXPLICIT, COERCE_IMPLICIT_CAST, -1);
+			}
+
+			/* Without such a cast the column keeps the type of DuckDB. */
+			if (coerced_expr == NULL) {
+				continue;
+			}
+
+			assign_expr_collations(NULL, coerced_expr);
+			target_entry->expr = (Expr *)coerced_expr;
+		}
+
+		if (exprCollation((Node *)target_entry->expr) != target_collation) {
+			exprSetCollation((Node *)target_entry->expr, target_collation);
+		}
+	}
+}
+
 static Plan *
-CreatePlan(Query *query, bool throw_error) {
+CreatePlan(Query *query, bool throw_error, bool duckdb_types) {
 	int elevel = throw_error ? ERROR : WARNING;
 	/* Prepare so we can get the returned types and column names. */
 	ResultSchema schema;
@@ -424,6 +500,8 @@ CreatePlan(Query *query, bool throw_error) {
 		duckdb_node->scan.plan.targetlist =
 		    InsertTargetList(RelationGetDescr(rel), query, duckdb_node->scan.plan.targetlist);
 		RelationClose(rel);
+	} else if (query->commandType == CMD_SELECT && !duckdb_types) {
+		CoerceTargetListToQueryTypes(query, duckdb_node->scan.plan.targetlist);
 	}
 
 	duckdb_node->custom_private = list_make1(query);
@@ -500,12 +578,12 @@ check_view_perms_recursive(Query *query) {
 }
 
 PlannedStmt *
-PlanNode(Query *parse, int cursor_options, bool throw_error) {
+PlanNode(Query *parse, int cursor_options, bool throw_error, bool duckdb_types) {
 
 	/* Check perms if there's a view or WITH statement */
 	check_view_perms_recursive(parse);
 
-	Plan *duckdb_plan = InvokeCPPFunc(CreatePlan, parse, throw_error);
+	Plan *duckdb_plan = InvokeCPPFunc(CreatePlan, parse, throw_error, duckdb_types);
 	CustomScan *custom_scan = castNode(CustomScan, duckdb_plan);
 
 	if (!duckdb_plan) {

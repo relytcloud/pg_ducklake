@@ -400,6 +400,11 @@ DECLARE_PG_FUNCTION(ducklake_secret_fdw_handler) {
 }
 
 DECLARE_PG_FUNCTION(ducklake_secret_fdw_validator) {
+	/* pg_upgrade restores options the old cluster validated; the utility hook that records the server is off. */
+	if (IsBinaryUpgrade) {
+		PG_RETURN_VOID();
+	}
+
 	Oid catalog = PG_GETARG_OID(1);
 	List *options_list = untransformRelOptions(PG_GETARG_DATUM(0));
 

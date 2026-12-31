@@ -152,7 +152,6 @@ Duckdb_BeginCustomScan_Cpp(CustomScanState *cscanstate, EState *estate, int efla
 	duckdb_scan_state->is_explain_query = explain_only || explain_analyze;
 	duckdb_scan_state->is_executed = false;
 	duckdb_scan_state->fetch_next = true;
-	duckdb_scan_state->css.ss.ps.ps_ResultTupleDesc = duckdb_scan_state->css.ss.ss_ScanTupleSlot->tts_tupleDescriptor;
 
 	if (duckdb_scan_state->is_explain_query) {
 		// DuckDB's EXPLAIN ANALYZE returns no rows, so the INSERT would insert nothing.

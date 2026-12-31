@@ -29,6 +29,8 @@ struct PostgresScanFunctionData : public duckdb::TableFunctionData {
 	std::string table;
 	// Quoted, one per table column, in DuckDB column order.
 	duckdb::vector<duckdb::string> column_names;
+	// Whether Postgres compares the values of the column by their bytes, like DuckDB does; one per table column.
+	duckdb::vector<bool> byte_ordered_columns;
 	duckdb::vector<PostgresOrderBySpec> order_bys;
 	// Set when a Top-N (ORDER BY + LIMIT) is pushed: emit LIMIT/OFFSET in the scan query.
 	duckdb::optional_idx limit;
