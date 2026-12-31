@@ -3,6 +3,7 @@
 CREATE TABLE toast_dl (id int) USING ducklake;
 INSERT INTO toast_dl VALUES (1), (2), (3);
 
+SET default_toast_compression = pglz;
 CREATE TABLE toast_heap (id int, t text, b bytea, n numeric(38,2), a int[], j jsonb, c char(3000));
 ALTER TABLE toast_heap ALTER COLUMN b SET STORAGE EXTERNAL;
 -- 1: stored externally, t compressed as well; 2: compressed inline; 3: short headers
