@@ -84,7 +84,8 @@ CREATE PROCEDURE ducklake.flush_volatile_buffer(tbl regclass)
 -- from then on: maintenance deletes a file once compaction has replaced it.
 -- A file that the catalog already knows, in any table or snapshot, is refused:
 -- adding it twice would duplicate its rows and make deletes miss some of them.
--- Files that open transactions added, this one included, are not seen.
+-- Files that open transactions added or are writing, this one included, are not
+-- seen: only add files that nothing else is using.
 --   allow_missing: accept files that lack columns of the table; they read as
 --     the column's default.
 --   ignore_extra_columns: accept files with columns the table does not have.
